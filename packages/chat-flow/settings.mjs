@@ -30,6 +30,8 @@ export const CHAT_FLOW_DEFAULTS = Object.freeze({
   betaAiModel: '',
   betaAiTranslateModel: '',
   betaAiPredictModel: '',
+  longPasteAttach: false,
+  longPasteThreshold: 2000,
   chatModeBeta: false,
   homeStudio: false
 });

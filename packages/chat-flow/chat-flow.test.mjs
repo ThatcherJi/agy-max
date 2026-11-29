@@ -31,11 +31,14 @@ test('chat-flow package owns inline-images, workbench, chat-tree, and beta-ai sc
   const manifest = JSON.parse(readFileSync(join(import.meta.dirname, 'module.json'), 'utf8'));
   assert.equal(manifest.id, 'chat-flow');
   assert.equal(manifest.defaultInstalled, true);
-  assert.deepEqual(manifest.clientScripts, ['native-inline-images.js', 'prism-workbench.js', 'native-chat-tree.js', 'native-beta-ai.js']);
+  assert.deepEqual(manifest.clientScripts, ['native-inline-images.js', 'prism-workbench.js', 'native-chat-tree.js', 'native-beta-ai.js', 'native-long-paste.js']);
   assert.equal(existsSync(join(import.meta.dirname, 'native-inline-images.js')), true);
   assert.equal(existsSync(join(import.meta.dirname, 'prism-workbench.js')), true);
   assert.equal(existsSync(join(import.meta.dirname, 'native-chat-tree.js')), true);
   assert.equal(existsSync(join(import.meta.dirname, 'native-beta-ai.js')), true);
+  assert.equal(existsSync(join(import.meta.dirname, 'native-long-paste.js')), true);
+  assert.equal(CHAT_FLOW_DEFAULTS.longPasteAttach, false);
+  assert.equal(CHAT_FLOW_DEFAULTS.longPasteThreshold, 2000);
   assert.equal(CHAT_FLOW_DEFAULTS.inlineImages, true);
   assert.equal(CHAT_FLOW_DEFAULTS.conversationMove, true);
   assert.equal(CHAT_FLOW_DEFAULTS.btwSubtree, true);
