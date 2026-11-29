@@ -375,3 +375,60 @@ test('intent predictor strips noise, deduplicates concurrent calls, and chat-flo
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('intent predictor strips reasoning tags, never caches empty results, and survives failed requests', async () => {
+  assert.equal(parsePredictedIntent('<think>user wants tests</think>\n跑一下完整测试'), '跑一下完整测试');
+  assert.equal(parsePredictedIntent('<thought>still thinking'), '');
+
+  const unhandled = [];
+  const onUnhandled = err => unhandled.push(err);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    let calls = 0;
+    const bodies = [];
+    const replies = [
+      async () => ({ ok: false, status: 500, text: async () => 'boom' }),
+      async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: '' } }] }) }),
+      async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: '再检查一遍日志' } }] }) })
+    ];
+    const fetcher = async (_url, init) => { bodies.push(JSON.parse(init.body)); return replies[calls++](); };
+    const predictor = createIntentPredictor();
+    const args = { conversationId: 'c', turnId: 't', turns: [{ user: 'fix it', assistant: 'done' }], aiConfig: { provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'm', fetcher } };
+    assert.equal((await predictor.predict(args)).ok, false);
+    assert.equal((await predictor.predict(args)).suggestion, '');
+    assert.equal((await predictor.predict(args)).suggestion, '再检查一遍日志');
+    assert.equal(calls, 3, 'empty result must not be cached');
+    assert.equal(bodies[0].max_tokens, 256);
+    await new Promise(r => setTimeout(r, 10));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('completion requests drop rejected temperature and switch to max_completion_tokens', async () => {
+  const bodies = [];
+  const fetcher = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    if ('temperature' in body) {
+      return { ok: false, status: 400, text: async () => JSON.stringify({ error: { message: "Unsupported value: 'temperature' does not support 0.2" } }) };
+    }
+    if ('max_tokens' in body) {
+      return { ok: false, status: 400, text: async () => JSON.stringify({ error: { message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead." } }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'OK' } }] }) };
+  };
+  const text = await completeText({ provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'o4-mini', prompt: 'hi', temperature: 0.2, fetcher });
+  assert.equal(text, 'OK');
+  assert.equal(bodies.length, 3);
+  assert.equal(bodies[2].max_completion_tokens, 120);
+  assert.equal('temperature' in bodies[2], false);
+
+  const plain = [];
+  await completeText({ provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'm', prompt: 'hi', fetcher: async (_u, init) => { plain.push(JSON.parse(init.body)); return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'x' } }] }) }; } });
+  assert.equal('temperature' in plain[0], false, 'temperature is omitted unless the caller sets it');
+
+  const other = async () => ({ ok: false, status: 400, text: async () => '{"error":{"message":"bad model"}}' });
+  await assert.rejects(completeText({ provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'm', prompt: 'hi', temperature: 0.2, fetcher: other }), /bad model/);
+});
