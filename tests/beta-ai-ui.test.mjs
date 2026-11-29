@@ -586,4 +586,18 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   assert.ok(findByTestId(stripTree, 'agy-composer-quota-win-picker'), 'expected independent window picker inside popover');
 
   uiCtx.__agyPowertools.dispose();
+
+  // Dual-ring window: one trigger shows 5h (outer) and weekly (inner) with both percentages.
+  delete uiCtx.__agyPowertools;
+  mounted.length = 0;
+  uiCtx.__agyInitialSettings = { ...uiCtx.__agyInitialSettings, composerQuotaWindow: 'both', composerIndicatorCompact: false };
+  vm.runInContext(nativeUiSource, uiCtx);
+  await new Promise(r => setTimeout(r, 30));
+  const dualStrip = expand(mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'ring').tree);
+  const dualTrigger = findByTestId(dualStrip, 'agy-composer-quota-trigger');
+  assert.equal(dualTrigger.props['data-window'], 'both');
+  assert.equal(dualTrigger.props['data-percent'], '18', 'percent stays the lower window for compatibility');
+  assert.match(dualTrigger.props['aria-label'], /72% \/ 18%/);
+  assert.ok(findByTestId(dualStrip, 'agy-dual-quota-ring'), 'expected concentric dual ring');
+  uiCtx.__agyPowertools.dispose();
 });
