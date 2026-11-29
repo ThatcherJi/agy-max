@@ -539,6 +539,8 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   assert.ok(findByTestId(telTree, 'agy-setting-row-composerIndicatorCompact'));
   assert.ok(findByTestId(telTree, 'agy-setting-row-composerQuota'));
   assert.ok(findByTestId(telTree, 'agy-setting-row-composerQuotaWindow'));
+  assert.ok(findByTestId(telTree, 'agy-setting-row-composerCachePill'));
+  assert.ok(findByTestId(telTree, 'agy-setting-row-cacheKeepAlive'));
 
   // 2. Verify native-ui.js pinOverview narrow-window breakpoint override & Md3WavyBar quota trigger
   let overviewBp = 'small';
@@ -585,7 +587,11 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
     AbortController, URL, URLSearchParams, queueMicrotask, console,
     setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
     React: { createElement: h, Fragment: R.Fragment, useState: v => [typeof v === 'function' ? v() : v, () => {}], useEffect() {}, useId: () => 'id-1', useSyncExternalStore: (_s, g) => g() },
-    __agyDashboard: { cacheObservation: () => null },
+    __agyDashboard: {
+      cacheObservation: () => ({ model: 'Gemini 4 Carbon', lastRequestAtMs: Date.now() - 40_000, ageMs: 40_000, totalInputTokens: 90_000, hitPercent: 96.5, assumedWindowMs: 300_000, remainingMs: 260_000, estimated: true }),
+      evaluateCacheKeepAliveState: () => ({ stage: 'warm', remainingMs: 260_000, percent: 86.7, hitPercent: 96.5, pingCount: 2, maxPings: 5, compactedDone: false, pausedForTurn: false, tripReason: '', eligible: true, action: 'none' }),
+      verifyKeepAlivePingResult: () => ({ ok: true, tripReason: '', hitPercent: 96.5 })
+    },
     ReactDOM: {
       createRoot(mount) {
         const rec = { mount, tree: null };
@@ -653,6 +659,9 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   const ringMount = mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'ring');
   assert.ok(ringMount, 'expected composer under-strip root');
   const stripTree = expand(ringMount.tree);
+  assert.ok(findByTestId(stripTree, 'agy-cache-pill-trigger'), 'rendered composer thermal cache pill');
+  assert.ok(findByTestId(stripTree, 'agy-cache-popover'), 'rendered cache keep-alive popover');
+  assert.ok(findByTestId(stripTree, 'agy-cache-keepalive-toggle'), 'rendered auto keep-alive toggle inside popover');
   const ctxTrigger = findByTestId(stripTree, 'agy-context-ring-trigger');
   assert.equal(ctxTrigger.props['data-indicator-tone'], 'muted');
   assert.equal(ctxTrigger.props['data-indicator-compact'], 'true');

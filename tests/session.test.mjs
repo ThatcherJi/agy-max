@@ -267,3 +267,67 @@ test('parseSessionData reads max-telemetry.jsonl, gates interrupted tool resultT
   }
 });
 
+test('forked /btw database excludes inherited parent requests while same-cascade resume keeps own history, and trailing error gen does not clobber step cache', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-fork-ledger-'));
+  try {
+    mkdirSync(join(root, 'conversations'), { recursive: true });
+    const ctxBlob = concat(integer(1, 100000), integer(4, 512000));
+    const parentGen = concat(
+      integer(2, 10),
+      bytes(1, concat(bytes(4, concat(integer(2, 90000), integer(3, 500), integer(5, 0))), bytes(9, bytes(10, ctxBlob)), bytes(21, 'Gemini 4 Carbon (High)')))
+    );
+    const childGoodGen = concat(
+      integer(2, 22),
+      bytes(1, concat(bytes(4, concat(integer(2, 2000), integer(3, 300), integer(5, 98000))), bytes(9, bytes(10, ctxBlob)), bytes(21, 'Gemini 4 Carbon (High)')))
+    );
+    const childTrailingErrorGen = concat(
+      integer(2, 24),
+      bytes(5, 'stream aborted'),
+      bytes(1, concat(bytes(4, concat(integer(2, 100000), integer(3, 0), integer(5, 0))), bytes(9, bytes(10, ctxBlob)), bytes(21, 'Gemini 4 Carbon (High)')))
+    );
+
+    // 1) Cross-cascade /btw child forked from parent-conv at step 20
+    const childLogs = join(root, 'brain', 'btw-child', '.system_generated', 'logs');
+    mkdirSync(childLogs, { recursive: true });
+    writeFileSync(join(childLogs, 'transcript.jsonl'), [
+      JSON.stringify({ step_index: 21, type: 'USER_INPUT', created_at: '2026-11-30T00:00:00Z', content: '<USER_REQUEST>side question</USER_REQUEST>' }),
+      JSON.stringify({ step_index: 22, type: 'PLANNER_RESPONSE', created_at: '2026-11-30T00:00:05Z', input_tokens: 2000, cache_read_tokens: 98000, output_tokens: 300, content: 'answer' })
+    ].join('\n') + '\n');
+    const childDb = new DatabaseSync(join(root, 'conversations', 'btw-child.db'));
+    childDb.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB); CREATE TABLE parent_references(idx INTEGER PRIMARY KEY, data BLOB);');
+    childDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, parentGen);
+    childDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(1, childGoodGen);
+    childDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(2, childTrailingErrorGen);
+    childDb.prepare('INSERT INTO parent_references VALUES (?, ?)').run(0, concat(bytes(1, 'traj-p'), integer(2, 20), bytes(6, 'parent-conv')));
+    childDb.close();
+
+    const childState = parseSessionData('btw-child', { includeSessions: false, appDataDir: root });
+    // Inherited parentGen (step 10 <= 20) is excluded from child requests; only child's own 2 gens (steps 22, 24) remain
+    assert.equal(childState.requests.length, 2);
+    // Trailing failed gen (step 24) does not overwrite latest healthy step cache (98k / 100k = 98%)
+    assert.equal(childState.contextWindow.cacheReadTokens, 98000);
+    assert.equal(childState.contextWindow.inputTokens, 2000);
+    assert.equal(childState.telemetry.latestCacheHitPercent, 98);
+
+    // 2) Same-cascade resumed conversation (parentCascadeId === 'main-resumed') keeps ALL generations
+    const mainLogs = join(root, 'brain', 'main-resumed', '.system_generated', 'logs');
+    mkdirSync(mainLogs, { recursive: true });
+    writeFileSync(join(mainLogs, 'transcript.jsonl'), [
+      JSON.stringify({ step_index: 9, type: 'USER_INPUT', created_at: '2026-11-30T00:00:00Z', content: 'q1' }),
+      JSON.stringify({ step_index: 21, type: 'USER_INPUT', created_at: '2026-11-30T00:01:00Z', content: 'q2' })
+    ].join('\n') + '\n');
+    const mainDb = new DatabaseSync(join(root, 'conversations', 'main-resumed.db'));
+    mainDb.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB); CREATE TABLE parent_references(idx INTEGER PRIMARY KEY, data BLOB);');
+    mainDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, parentGen);
+    mainDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(1, childGoodGen);
+    mainDb.prepare('INSERT INTO parent_references VALUES (?, ?)').run(0, concat(bytes(1, 'traj-self'), integer(2, 20), bytes(6, 'main-resumed')));
+    mainDb.close();
+
+    const mainState = parseSessionData('main-resumed', { includeSessions: false, appDataDir: root });
+    assert.equal(mainState.requests.length, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+

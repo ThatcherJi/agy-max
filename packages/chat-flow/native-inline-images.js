@@ -1581,6 +1581,7 @@
     });
     installHook('contextScopePill', Original => function AgyContextScopePill(props) {
       const dc = props?.item?.scopeItem?.case === 'dynamicContext' ? props.item.scopeItem.value : null;
+      if (dc?.providerLabel === '__agy_tail_ctx__') return null;
       if (dc?.providerLabel === INLINE_IMG_PROVIDER) {
         return getReact().createElement(InlineImageMention, { props, dc, Original });
       }

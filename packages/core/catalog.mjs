@@ -15,6 +15,7 @@ export const MODULE_CATALOG = Object.freeze([
     settingsKeys: Object.freeze([
       'overviewRange', 'contextRing', 'speedStats', 'tokenUnit', 'currency',
       'composerIndicatorTone', 'composerIndicatorCompact', 'composerQuota', 'composerQuotaWindow',
+      'composerCachePill', 'cacheKeepAlive',
       'progress', 'overviewQuota', 'subagentTelemetry', 'timing', 'toolDetails'
     ]),
     clientHelpers: Object.freeze(['dashboard.mjs', 'cache.mjs', 'account-helpers.mjs']),
@@ -35,7 +36,7 @@ export const MODULE_CATALOG = Object.freeze([
     settingsKeys: Object.freeze([
       'compact', 'keepTurnOutline', 'keepOverviewOpen', 'pinOverview', 'responseBranch',
       'conversationMove', 'btwSubtree',
-      'copySessionMarkdown', 'messageEdit', 'inlineImages', 'goalBar',
+      'copySessionMarkdown', 'messageEdit', 'inlineImages', 'goalBar', 'prefixLock',
       'stageUpdates', 'efficientIO', 'pragmaticCoding', 'effortSlider',
       'effortMemory', 'codeBlockFold', 'railHoverOutline', 'inlineStepDiff',
       'omniViewer', 'linkTarget', 'quickContextMenu', 'contextLimit',

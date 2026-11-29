@@ -10,6 +10,7 @@ export const CHAT_FLOW_DEFAULTS = Object.freeze({
   messageEdit: true,
   inlineImages: true,
   goalBar: true,
+  prefixLock: true,
   stageUpdates: true,
   efficientIO: false,
   pragmaticCoding: false,

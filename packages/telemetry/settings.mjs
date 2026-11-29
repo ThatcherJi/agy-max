@@ -6,6 +6,8 @@ export const TELEMETRY_DEFAULTS = Object.freeze({
   composerIndicatorCompact: false,
   composerQuota: true,
   composerQuotaWindow: 'auto',
+  composerCachePill: true,
+  cacheKeepAlive: false,
   tokenUnit: 'compact',
   currency: 'USD',
   progress: true,

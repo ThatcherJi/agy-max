@@ -167,7 +167,7 @@ export function isSshModuleInstalled({ home = homedir() } = {}) {
     && existsSync(join(root, 'antigravity', 'plugin_data', 'agy-max', 'modules', 'ssh-remote', 'module.json'));
 }
 
-export function syncRuntimeModuleIntegrations({ installedPluginDir, sshActive, boundaryActive = sshActive }) {
+export function syncRuntimeModuleIntegrations({ installedPluginDir, sshActive, boundaryActive = sshActive, keepAliveHookActive = false }) {
   if (!installedPluginDir || !existsSync(join(installedPluginDir, 'plugin.json'))) return;
   try {
     const mcpPath = join(installedPluginDir, 'mcp_config.json');
@@ -181,14 +181,21 @@ export function syncRuntimeModuleIntegrations({ installedPluginDir, sshActive, b
     const hooksPath = join(installedPluginDir, 'hooks.json');
     if (existsSync(hooksPath) && !lstatSync(hooksPath).isSymbolicLink()) {
       const cur = readJsonSafe(hooksPath, null);
-      if (cur && typeof cur === 'object' && cur['agy-max-ssh-boundary']) {
-        const nextFlag = Boolean(boundaryActive);
-        if (cur['agy-max-ssh-boundary'].enabled !== nextFlag) {
-          writeAtomicJson(hooksPath, {
-            ...cur,
-            'agy-max-ssh-boundary': { ...cur['agy-max-ssh-boundary'], enabled: nextFlag }
-          }, 0o644);
+      if (cur && typeof cur === 'object') {
+        let nextHooks = null;
+        if (cur['agy-max-ssh-boundary']) {
+          const nextBoundary = Boolean(boundaryActive);
+          if (cur['agy-max-ssh-boundary'].enabled !== nextBoundary) {
+            nextHooks = { ...(nextHooks || cur), 'agy-max-ssh-boundary': { ...cur['agy-max-ssh-boundary'], enabled: nextBoundary } };
+          }
         }
+        if (cur['agy-max/cache-keepalive']) {
+          const nextKeepAlive = Boolean(keepAliveHookActive);
+          if (cur['agy-max/cache-keepalive'].enabled !== nextKeepAlive) {
+            nextHooks = { ...(nextHooks || cur), 'agy-max/cache-keepalive': { ...cur['agy-max/cache-keepalive'], enabled: nextKeepAlive } };
+          }
+        }
+        if (nextHooks) writeAtomicJson(hooksPath, nextHooks, 0o644);
       }
     }
   } catch { /* Never fail sidecar boot if installed dir is read-only. */ }
@@ -320,11 +327,14 @@ export function createModuleRegistry({
   function syncIntegrationsIfNeeded(manifest) {
     if (!syncIntegrations || !manifest) return;
     const targetDir = installedPluginDir || resolvedPluginRoot;
+    const curOpts = settingsStore?.get?.() || defaultSettings || {};
+    const telemetryActive = Boolean(resolveModuleState('telemetry', manifest)?.active);
     syncRuntimeModuleIntegrations({
       installedPluginDir: targetDir,
       sshActive: Boolean(resolveModuleState('ssh-remote', manifest)?.active),
       // Keep the local-execution guard while saved SSH projects exist, even with the module uninstalled.
-      boundaryActive: Boolean(resolveModuleState('ssh-remote', manifest)?.active) || hasSavedSshProjects()
+      boundaryActive: Boolean(resolveModuleState('ssh-remote', manifest)?.active) || hasSavedSshProjects(),
+      keepAliveHookActive: Boolean(curOpts.enabled !== false && curOpts.cacheKeepAlive === true && telemetryActive)
     });
   }
 
@@ -654,6 +664,7 @@ export function createModuleRegistry({
 
   return {
     ensureInitialized,
+    syncIntegrations: () => syncIntegrationsIfNeeded(ensureInitialized()),
     listModules,
     activeIds,
     isActive,
