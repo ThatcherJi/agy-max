@@ -120,7 +120,7 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().pinOverview, false);
     assert.equal(store.get().composerIndicatorTone, 'semantic');
     assert.equal(store.get().composerIndicatorCompact, false);
-    assert.equal(store.get().composerQuota, false);
+    assert.equal(store.get().composerQuota, true);
     assert.equal(store.get().composerQuotaWindow, 'auto');
     assert.equal(store.get().betaThinkingTranslate, false);
     assert.equal(store.get().betaComposerPredict, false);
@@ -128,7 +128,7 @@ test('settings persist, merge safely, and reject unknown options without changin
       pinOverview: true,
       composerIndicatorTone: 'muted',
       composerIndicatorCompact: true,
-      composerQuota: true,
+      composerQuota: false,
       composerQuotaWindow: 'weekly',
       betaThinkingTranslate: true,
       betaThinkingEngine: 'ai',
@@ -142,7 +142,7 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().pinOverview, true);
     assert.equal(store.get().composerIndicatorTone, 'muted');
     assert.equal(store.get().composerIndicatorCompact, true);
-    assert.equal(store.get().composerQuota, true);
+    assert.equal(store.get().composerQuota, false);
     assert.equal(store.get().composerQuotaWindow, 'weekly');
     assert.equal(store.get().betaAiModel, 'prov_1::gpt-4o-mini');
     store.set(DEFAULT_SETTINGS);
