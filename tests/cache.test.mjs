@@ -110,6 +110,21 @@ test('keep-alive state machine enforces configurable minContextTokens, maxPings,
   });
   assert.equal(sCompactOff.action, 'none');
 
+  // Window expiring after the last allowed ping is a normal cool-down; only a missed ping (pings left) trips the sleep fuse.
+  const cooledAt = lastTouch + 310_000;
+  const cooledObs = cacheObservation([{ ...baseReq, timestampMs: lastTouch }], cooledAt);
+  const sCooled = evaluateCacheKeepAliveState({
+    observation: cooledObs, contextTokens: 180_000, isForeground: true, isIdle: true, keepAliveEnabled: true,
+    sessionState: { anchorAtMs: 10_000, lastTouchAtMs: lastTouch, pingCount: 3 }, now: cooledAt
+  });
+  assert.equal(sCooled.stage, 'cold');
+  assert.equal(sCooled.tripReason, '');
+  const sMissed = evaluateCacheKeepAliveState({
+    observation: cooledObs, contextTokens: 180_000, isForeground: true, isIdle: true, keepAliveEnabled: true,
+    sessionState: { anchorAtMs: 10_000, lastTouchAtMs: lastTouch, pingCount: 1 }, now: cooledAt
+  });
+  assert.equal(sMissed.tripReason, 'expired_sleep');
+
   // Fuse checks: <50% hit rate and <15% quota
   assert.deepEqual(
     verifyKeepAlivePingResult({ pingRequest: { inputTokens: 80_000, cacheReadTokens: 20_000 } }),
@@ -180,7 +195,7 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
   const service = {
     forkConversation() {},
     async getCascadeTrajectory() {
-      return { trajectory: { steps: trajSteps, generatorMetadatas: genMetas } };
+      return { trajectory: { steps: trajSteps, generatorMetadata: genMetas } };
     },
     async sendUserCascadeMessage(p) {
       sentPayloads.push(structuredClone(p));
@@ -190,7 +205,8 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
           { metadata: { index: 2 }, step: { case: 'userInput' } },
           { metadata: { index: 3 }, step: { case: 'plannerResponse' } }
         ];
-        genMetas = [{ usage: { inputTokens: 1500, cacheReadTokens: 88500 } }];
+        // Shape captured from the live client's getCascadeTrajectory (usage counts are BigInt).
+        genMetas = [{ metadata: { case: 'chatModel', value: { usage: { inputTokens: 1500n, cacheReadTokens: 88500n } } }, error: '' }];
       }
       return p;
     }
@@ -347,6 +363,23 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
     assert.equal(blocked.reason, 'busy');
     assert.equal(reverted.length, prevRevertCount, 'must NEVER call revertToIndex while any step or tool loop is in progress');
   }
+
+  // Live client snapshot: an idle conversation keeps executorMetadata at its proto default (terminationReason 0)
+  // and a user-stopped turn ends on a CANCELED (6) plannerResponse. Both must count as idle.
+  let liveStatus = 1;
+  chatCtx.cascadeContext.state.agentStateProvider = {
+    getState: () => ({
+      conversationId: 'conv-lock', status: liveStatus, turns: [{ startStepIndex: 0 }],
+      executorMetadata: { terminationReason: 0 },
+      trajectorySlice: { stepsInSlice: [
+        { status: 3, step: { case: 'userInput' } },
+        { status: 6, step: { case: 'plannerResponse', value: { response: 'partial' } } }
+      ] }
+    })
+  };
+  assert.equal(adapter.isConversationIdleForKeepAlive('conv-lock'), true);
+  liveStatus = 2;
+  assert.equal(adapter.isConversationIdleForKeepAlive('conv-lock'), false);
 });
 
 test('normalizeSettings and readTranscriptLatestTokens validate configurable thresholds and post-compact transcripts', () => {
