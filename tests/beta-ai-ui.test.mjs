@@ -635,7 +635,7 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
       const req = JSON.parse(raw);
       queueMicrotask(() => uiCtx.__agyPowertoolsReceive(req.id, req.method === 'settings.get'
         ? uiCtx.__agyInitialSettings
-        : { conversationId: 'conv-pin', contextWindow: { usedPercent: 91, categories: [] }, telemetry: { latestTps: 88, tps: 60 }, turns: [],
+        : { conversationId: 'conv-pin', contextWindow: { usedPercent: 91, categories: [] }, telemetry: { latestTps: 88, tps: 60, totalTokens: 123456 }, costUsd: 1, turns: [],
             requests: [{ tps: 40, model: 'Gemini 4 Carbon', timestampMs: 1 }, { tps: null }, { tps: 52 }, { tps: 88 }] }));
     }
   });
@@ -672,7 +672,7 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   // Dual-ring window: one trigger shows 5h (outer) and weekly (inner) with both percentages.
   delete uiCtx.__agyPowertools;
   mounted.length = 0;
-  uiCtx.__agyInitialSettings = { ...uiCtx.__agyInitialSettings, composerQuotaWindow: 'both', composerIndicatorCompact: false };
+  uiCtx.__agyInitialSettings = { ...uiCtx.__agyInitialSettings, composerQuotaWindow: 'both', composerIndicatorCompact: false, tokenUnit: 'zh', currency: 'CNY' };
   vm.runInContext(nativeUiSource, uiCtx);
   await new Promise(r => setTimeout(r, 30));
   const dualStrip = expand(mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'ring').tree);
@@ -681,5 +681,9 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   assert.equal(dualTrigger.props['data-percent'], '18', 'percent stays the lower window for compatibility');
   assert.match(dualTrigger.props['aria-label'], /72% \/ 18%/);
   assert.ok(findByTestId(dualStrip, 'agy-dual-quota-ring'), 'expected concentric dual ring');
+  const allText = node => node == null || node === false ? '' : typeof node !== 'object' ? String(node) : Array.isArray(node) ? node.map(allText).join(' ') : allText(node.children);
+  const statsText = allText(dualStrip);
+  assert.match(statsText, /12\.3万/, 'Chinese token unit');
+  assert.match(statsText, /¥6\.70/, 'CNY at the fallback rate until the live rate arrives');
   uiCtx.__agyPowertools.dispose();
 });

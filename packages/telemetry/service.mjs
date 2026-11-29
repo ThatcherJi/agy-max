@@ -89,6 +89,7 @@ export async function registerModule(bus, ctx) {
   });
 
   bus.registerRpc('telemetry', 'pricing.refresh', () => pricing.refresh());
+  bus.registerRpc('telemetry', 'pricing.fxRate', () => pricing.fxRate());
 
   bus.registerRpc('telemetry', 'quota.observe', request =>
     quota.observe(

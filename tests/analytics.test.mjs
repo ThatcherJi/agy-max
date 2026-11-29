@@ -358,3 +358,20 @@ test('classifyCheckpoint treats only summary-bearing or superseded CHECKPOINT st
   assert.equal(classifyCheckpoint(null, { status: 3, hasStatus: true }).isCompaction, false);
   assert.equal(classifyCheckpoint(null, { hasPayload: false, hasStatus: true, status: 3 }).isCompaction, true);
 });
+
+test('USD->CNY rate: live fetch is cached for a day, bad or failed fetches fall back to 6.7', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-fx-'));
+  try {
+    let calls = 0;
+    const live = createPricingStore(dir, { fetcher: async () => { calls++; return { ok: true, text: async () => JSON.stringify({ rates: { CNY: 7.05 } }) }; } });
+    assert.deepEqual([(await live.fxRate()).rate, (await live.fxRate()).source], [7.05, 'cache']);
+    assert.equal(calls, 1);
+    const dir2 = mkdtempSync(join(tmpdir(), 'agy-fx-'));
+    try {
+      const bad = createPricingStore(dir2, { fetcher: async () => ({ ok: true, text: async () => '{"rates":{"CNY":700}}' }) });
+      assert.deepEqual(await bad.fxRate(), { rate: 6.7, at: null, source: 'fallback' });
+      const down = createPricingStore(dir2, { fetcher: async () => { throw new Error('offline'); } });
+      assert.equal((await down.fxRate()).rate, 6.7);
+    } finally { rmSync(dir2, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
