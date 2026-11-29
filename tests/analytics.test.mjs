@@ -8,7 +8,8 @@ import { parseChecklist } from '../lib/progress.mjs';
 import { createPricingStore, estimateCost, parseOfficialPricing, parsePartnerPricing } from '../lib/pricing.mjs';
 import { createQuotaTracker } from '../lib/quota.mjs';
 import { requestEvents, usageDashboard } from '../lib/analytics.mjs';
-import { readDatabase } from '../lib/database.mjs';
+import { classifyCheckpoint, readDatabase } from '../lib/database.mjs';
+import { annotateCacheAnomalies, summarizeRequests } from '../lib/dashboard.mjs';
 import { fields, string as protoString } from '../lib/protobuf.mjs';
 test('buffered provider responses use whole-request timing while streamed responses use pure decode timing',()=>{
  const events=requestEvents({generations:[
@@ -292,4 +293,68 @@ test('pricing refresh goes through the proxy-aware fetcher instead of bare fetch
     await assert.rejects(createPricingStore(dir, { fetcher }).refresh(), /格式已变化/);
     assert.equal(urls.length, 2);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('CHECKPOINT LLM calls count as compaction usage without changing context checkpoints or decode speed', () => {
+  const varint = value => { const a = []; let n = BigInt(value); do { let b = Number(n & 127n); n >>= 7n; if (n) b |= 128; a.push(b); } while (n); return Buffer.from(a); };
+  const integer = (n, value) => Buffer.concat([varint(n * 8), varint(value)]);
+  const bytes = (n, value) => { const b = Buffer.from(value); return Buffer.concat([varint(n * 8 + 2), varint(b.length), b]); };
+  const gen = Buffer.concat([bytes(1, Buffer.concat([bytes(4, Buffer.concat([integer(2, 100), integer(3, 42)])), bytes(19, 'Gemini 4 Neon')])), integer(2, 1)]);
+  const usage = (enumValue, input, output, cache, requestId) => Buffer.concat([integer(1, enumValue), integer(2, input), integer(3, output), integer(5, cache), bytes(7, requestId)]);
+  const at = sec => bytes(1, integer(1, sec));
+  const root = mkdtempSync(join(tmpdir(), 'agy-checkpoint-'));
+  try {
+    mkdirSync(join(root, 'conversations'), { recursive: true });
+    const db = new DatabaseSync(join(root, 'conversations', 'cp.db'));
+    db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY,data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,status INTEGER,metadata BLOB,step_payload BLOB);');
+    db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(0, gen);
+    const insert = db.prepare('INSERT INTO steps VALUES (?,?,?,?,?)');
+    insert.run(0, 14, 3, at(1735689600), null);
+    insert.run(1, 15, 3, at(1735689601), null);
+    // Compaction: summary in payload field 30.5, usage mirrored in metadata field 9.
+    insert.run(2, 23, 3, Buffer.concat([at(1735689700), bytes(9, usage(1401, 5000, 300, 4000, 'req-cp'))]), bytes(30, bytes(5, 'summary')));
+    // Non-compaction checkpoint (title summary without field 5): usage still counts, but not as compaction.
+    insert.run(3, 23, 3, Buffer.concat([at(1735689800), bytes(9, usage(1401, 100, 20, 0, 'req-title'))]), bytes(30, bytes(4, 'title')));
+    db.close();
+    const database = readDatabase(root, 'cp');
+    assert.deepEqual(database.checkpointSteps, [2, 3]);
+    assert.deepEqual(database.checkpoints.map(c => c.stepIndex), [2, 3]);
+    assert.deepEqual(database.checkpointRequests.map(c => [c.stepIndex, c.isCompaction, c.modelName, c.inputTokens, c.cacheReadTokens, c.outputTokens, c.requestId]), [
+      [2, true, 'Claude Opus 5.5 (Medium)', 5000, 4000, 300, 'req-cp'],
+      [3, false, 'Claude Opus 5.5 (Medium)', 100, 0, 20, 'req-title']
+    ]);
+    const events = requestEvents(database, 'cp');
+    assert.equal(events.length, 3);
+    const compaction = events.find(e => e.kind === 'compaction');
+    assert.equal(compaction.id, 'req-cp');
+    assert.equal(compaction.tps, null);
+    assert.equal(events.find(e => e.kind === 'checkpoint').role, 'checkpoint');
+    // Compaction usage counts toward the summary, but its prefill time must not drag down avg speed.
+    const summary = summarizeRequests([
+      { id: 'a', timestampMs: 1, model: 'Gemini 4 Neon', inputTokens: 0, cacheReadTokens: 0, outputTokens: 100, effectiveGenMs: 1000, tps: 100, status: 'success' },
+      { id: 'b', timestampMs: 2, model: 'Gemini 4 Neon', kind: 'compaction', role: 'compaction', inputTokens: 5000, cacheReadTokens: 0, outputTokens: 100, durationMs: 100000, status: 'success' }
+    ], { start: 0, end: 10 });
+    assert.equal(summary.requests.length, 2);
+    assert.equal(summary.tokens, 5200);
+    assert.equal(summary.models[0].requests, 2);
+    assert.equal(summary.models[0].avgTps, 100);
+    // A compaction rewrites the prompt prefix, so the request after it is not a cache anomaly.
+    const cacheA = { id: 'ca', conversationId: 'c', timestampMs: 0, model: 'Gemini 4 Neon', inputTokens: 0, cacheReadTokens: 90000, status: 'success' };
+    const compact = { id: 'cc', conversationId: 'c', timestampMs: 1000, model: 'Gemini 4 Neon', kind: 'compaction', role: 'compaction', inputTokens: 5000, cacheReadTokens: 0, status: 'success' };
+    const cacheB = { id: 'cb', conversationId: 'c', timestampMs: 2000, model: 'Gemini 4 Neon', inputTokens: 100000, cacheReadTokens: 0, status: 'success' };
+    assert.equal(annotateCacheAnomalies([cacheA, cacheB]).has('cb'), true);
+    assert.equal(annotateCacheAnomalies([cacheA, compact, cacheB]).has('cb'), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('classifyCheckpoint treats only summary-bearing or superseded CHECKPOINT steps as compactions', () => {
+  const varint = value => { const a = []; let n = BigInt(value); do { let b = Number(n & 127n); n >>= 7n; if (n) b |= 128; a.push(b); } while (n); return Buffer.from(a); };
+  const bytes = (n, value) => { const b = Buffer.from(value); return Buffer.concat([varint(n * 8 + 2), varint(b.length), b]); };
+  const withSummary = bytes(30, bytes(5, 'summary'));
+  const withoutSummary = bytes(30, bytes(4, 'title'));
+  assert.equal(classifyCheckpoint(withSummary, { status: 3, hasStatus: true }).isCompaction, true);
+  assert.equal(classifyCheckpoint(withoutSummary, { status: 3, hasStatus: true }).isCompaction, false);
+  assert.equal(classifyCheckpoint(null, { status: 5, hasStatus: true }).isCompaction, true);
+  assert.equal(classifyCheckpoint(null, { status: 3, hasStatus: true }).isCompaction, false);
+  assert.equal(classifyCheckpoint(null, { hasPayload: false, hasStatus: true, status: 3 }).isCompaction, true);
 });
