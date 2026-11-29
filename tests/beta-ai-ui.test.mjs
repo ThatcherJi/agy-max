@@ -687,3 +687,394 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   assert.match(statsText, /¥6\.70/, 'CNY at the fallback rate until the live rate arrives');
   uiCtx.__agyPowertools.dispose();
 });
+
+test('Settings enforces two-step confirmation on reset and supports cross-category keyword search', () => {
+  const storage = new Map([['agy-max:settings-cat', 'telemetry']]);
+  const localStorage = {
+    getItem: k => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v))
+  };
+  let states = [];
+  let cursor = 0;
+  const h = (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter(c => c != null && c !== false) });
+  const R = {
+    createElement: h,
+    Fragment: ({ children }) => children,
+    useState(init) {
+      const idx = cursor++;
+      if (!(idx in states)) states[idx] = typeof init === 'function' ? init() : init;
+      return [states[idx], v => { states[idx] = typeof v === 'function' ? v(states[idx]) : v; }];
+    },
+    useSyncExternalStore: (_s, g) => g(),
+    useEffect() {},
+    useRef: v => ({ current: v })
+  };
+  const expand = node => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === 'function') return expand(node.type({ ...(node.props || {}), children: node.children }));
+    return { ...node, children: (node.children || []).map(expand) };
+  };
+  const renderTree = (Comp, props = {}) => { cursor = 0; return expand(Comp(props)); };
+  const findByTestId = (node, id) => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) {
+      for (const item of node) { const f = findByTestId(item, id); if (f) return f; }
+      return null;
+    }
+    if (node.props?.['data-testid'] === id) return node;
+    for (const ch of node.children || []) { const f = findByTestId(ch, id); if (f) return f; }
+    return null;
+  };
+  const SimpleWrap = ({ children, ...rest }) => h('div', rest, ...(Array.isArray(children) ? children : [children]));
+  const panelCtx = vm.createContext({
+    React: R,
+    localStorage,
+    setTimeout,
+    clearTimeout,
+    document: { head: { append() {} }, createElement: () => ({ dataset: {}, style: {}, setAttribute() {}, remove() {} }) },
+    HC: SimpleWrap, IC: SimpleWrap, JC: SimpleWrap, KC: SimpleWrap, GC: SimpleWrap,
+    Uy: ({ children, ...p }) => h('button', p, ...(Array.isArray(children) ? children : [children])),
+    XP: p => h('input', { type: 'checkbox', ...p }),
+    UP: ({ label, description, rightElement, ...p }) => h('div', p, label, description, rightElement),
+    TP: SimpleWrap, VP: SimpleWrap,
+    dq: ({ name }) => h('span', null, name),
+    k0: SimpleWrap, Sy: SimpleWrap,
+    kT: SimpleWrap, lT: SimpleWrap, mT: SimpleWrap, nT: SimpleWrap
+  });
+  vm.runInContext(prismPanelsSource, panelCtx);
+  vm.runInContext(panelsSource, panelCtx);
+
+  const defaults = { enabled: true, language: 'zh-CN', keepOverviewOpen: true, proxyEnabled: false, composerQuota: false };
+  let curOpts = { ...defaults, composerQuota: true };
+  const changes = [];
+  const panels = panelCtx.__agyPanels({
+    t: s => s,
+    version: '1.4.3',
+    defaults,
+    hasModuleCenter: true,
+    hasModule: () => true,
+    activeModuleCount: () => 8,
+    modules: () => [],
+    options: () => curOpts,
+    state: () => ({ contextWindow: { maxTokens: 200000 } }),
+    dashboard: () => null,
+    account: () => null,
+    estimates: () => [],
+    settingsError: () => '',
+    change: patch => { changes.push(patch); curOpts = { ...curOpts, ...patch }; },
+    loadDashboard: async () => {},
+    betaProviders: () => [],
+    subscribe: () => () => {},
+    revision: () => 1
+  });
+
+  // 1. Two-step reset confirmation prevents accidental one-click wipe
+  let tree = renderTree(panels.Settings);
+  const resetBtn1 = findByTestId(tree, 'agy-settings-reset-btn');
+  assert.ok(resetBtn1);
+  assert.equal(resetBtn1.props['data-confirm'], undefined);
+  resetBtn1.props.onClick();
+  assert.equal(changes.length, 0, 'first click must only arm confirmation');
+
+  tree = renderTree(panels.Settings);
+  assert.equal(findByTestId(tree, 'agy-settings-reset-btn').props['data-confirm'], 'true');
+  const cancelBtn = findByTestId(tree, 'agy-settings-reset-cancel');
+  assert.ok(cancelBtn, 'armed state should show cancel button');
+  cancelBtn.props.onClick();
+  assert.equal(changes.length, 0, 'canceling reset must not apply defaults');
+
+  tree = renderTree(panels.Settings);
+  assert.equal(findByTestId(tree, 'agy-settings-reset-btn').props['data-confirm'], undefined);
+  findByTestId(tree, 'agy-settings-reset-btn').props.onClick();
+  tree = renderTree(panels.Settings);
+  findByTestId(tree, 'agy-settings-reset-btn').props.onClick();
+  assert.equal(changes.length, 1, 'second click confirms and restores defaults');
+  assert.deepEqual(JSON.parse(JSON.stringify(changes[0])), defaults);
+
+  // 2. Typing into settings search expands across categories (excluding About release notes)
+  tree = renderTree(panels.Settings);
+  const searchInput = findByTestId(tree, 'agy-settings-search');
+  assert.ok(searchInput);
+  searchInput.props.onChange({ target: { value: '代理' } });
+  tree = renderTree(panels.Settings);
+  assert.equal(findByTestId(tree, 'agy-settings-sections').props['data-searching'], 'true');
+  assert.ok(findByTestId(tree, 'agy-setting-row-proxyEnabled'), 'cross-category search exposes proxy section');
+  assert.ok(findByTestId(tree, 'agy-setting-row-keepOverviewOpen'), 'cross-category search exposes display section');
+  assert.equal(findByTestId(tree, 'agy-setting-row-project'), null, 'search excludes About updates card');
+  assert.ok(findByTestId(tree, 'agy-settings-search-clear'));
+
+  // Escape clears search back to active category
+  findByTestId(tree, 'agy-settings-search').props.onKeyDown({ key: 'Escape', stopPropagation() {} });
+  tree = renderTree(panels.Settings);
+  assert.equal(findByTestId(tree, 'agy-settings-sections').props['data-searching'], undefined);
+  assert.equal(findByTestId(tree, 'agy-setting-row-proxyEnabled'), null);
+
+  // 3. DOM search filter accurately matches multi-token queries, hides non-matching rows/sections, and resets cleanly
+  const makeEl = (attrs = {}, textContent = '', children = []) => {
+    const map = new Map(Object.entries(attrs));
+    return {
+      children,
+      textContent,
+      getAttribute: k => map.get(k) ?? null,
+      setAttribute: (k, v) => map.set(k, String(v)),
+      removeAttribute: k => map.delete(k),
+      querySelector: sel => {
+        if (sel === '.agy-card') return children.find(c => c.getAttribute('class') === 'agy-card') || null;
+        if (sel === '[data-testid^="agy-setting-row-"]') return children.find(c => String(c.getAttribute('data-testid') || '').startsWith('agy-setting-row-')) || null;
+        return null;
+      }
+    };
+  };
+  const rowBell = makeEl({ 'data-testid': 'agy-setting-row-sidebarFocusBell' }, '侧栏运行中会话铃铛 展开优先事项');
+  const rowTint = makeEl({ 'data-testid': 'agy-setting-row-userBubbleTint' }, '用户消息气泡着色 气泡底色');
+  const cardDisplay = makeEl({ class: 'agy-card' }, '', [rowBell, rowTint]);
+  const secDisplay = makeEl({ 'data-agy-settings-section': '界面与显示' }, '', [cardDisplay]);
+
+  const rowProxy = makeEl({ 'data-testid': 'agy-setting-row-proxyEnabled' }, '启用本地代理 HTTP SOCKS5');
+  const cardProxy = makeEl({ class: 'agy-card' }, '', [rowProxy]);
+  const secProxy = makeEl({ 'data-agy-settings-section': '网络代理' }, '', [cardProxy]);
+
+  const allNodes = [secDisplay, cardDisplay, rowBell, rowTint, secProxy, cardProxy, rowProxy];
+  const mockRoot = {
+    querySelectorAll: sel => {
+      if (sel === '[data-agy-search-hidden="1"]') return allNodes.filter(n => n.getAttribute('data-agy-search-hidden') === '1');
+      if (sel === '[data-agy-settings-section]') return [secDisplay, secProxy];
+      return [];
+    }
+  };
+
+  assert.equal(panels.applySettingsSearchDom(mockRoot, '侧栏 铃铛'), 1);
+  assert.equal(rowBell.getAttribute('data-agy-search-hidden'), null);
+  assert.equal(rowTint.getAttribute('data-agy-search-hidden'), '1');
+  assert.equal(secDisplay.getAttribute('data-agy-search-hidden'), null);
+  assert.equal(secProxy.getAttribute('data-agy-search-hidden'), '1');
+
+  assert.equal(panels.applySettingsSearchDom(mockRoot, '不存在的关键词xyz'), 0);
+  assert.equal(secDisplay.getAttribute('data-agy-search-hidden'), '1');
+  assert.equal(secProxy.getAttribute('data-agy-search-hidden'), '1');
+
+  assert.equal(panels.applySettingsSearchDom(mockRoot, ''), null);
+  assert.equal(allNodes.every(n => n.getAttribute('data-agy-search-hidden') == null), true);
+});
+
+test('Inline Codex-style quota ring mounts beside model-selector-trigger with pure SVG ring, portal tooltip, and no duplicate under-strip trigger', async () => {
+  const h = (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter(c => c != null && c !== false) });
+  const R = { createElement: h, Fragment: ({ children }) => children };
+  const SimpleWrap = ({ children, ...p }) => h('div', p, ...(Array.isArray(children) ? children : [children]));
+  const expand = node => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === 'function') return expand(node.type({ ...(node.props || {}), children: node.children }));
+    return { ...node, children: (node.children || []).map(expand) };
+  };
+  const findByTestId = (node, id) => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) {
+      for (const item of node) { const f = findByTestId(item, id); if (f) return f; }
+      return null;
+    }
+    if (node.props?.['data-testid'] === id) return node;
+    return findByTestId(node.children || [], id);
+  };
+  const collectNodes = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const item of node) collectNodes(item, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    for (const c of node.children || []) collectNodes(c, pred, out);
+    return out;
+  };
+  const collectText = node => {
+    if (node == null || node === false) return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(collectText).join(' ');
+    return collectText(node.children || []);
+  };
+
+  const mounted = [];
+  const leftControls = {
+    isConnected: true,
+    children: [],
+    insertBefore(m) { m.isConnected = true; this.children.push(m); },
+    contains: el => el === modelTrigger
+  };
+  const composerCard = {
+    isConnected: true,
+    parentElement: { insertBefore(m) { m.isConnected = true; } },
+    nextSibling: null,
+    querySelector: () => null
+  };
+  leftControls.parentElement = composerCard;
+  const modelTrigger = {
+    isConnected: true,
+    textContent: 'Gemini 4 Neon Extra High',
+    parentElement: leftControls,
+    nextSibling: null,
+    closest: s => (s === '.surface-composer-card' ? composerCard : null)
+  };
+  const uiDoc = {
+    readyState: 'complete',
+    title: 'Antigravity',
+    head: { append() {} },
+    body: {},
+    documentElement: {
+      style: { setProperty() {}, removeProperty() {} },
+      toggleAttribute() {},
+      removeAttribute() {}
+    },
+    createElement: () => ({ dataset: {}, style: {}, remove() {} }),
+    addEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: sel => (sel === '[data-testid="model-selector-trigger"]' ? [modelTrigger] : [])
+  };
+  const resetFutureSec = Math.floor((Date.now() + 2 * 3600 * 1000) / 1000);
+  const uiCtx = vm.createContext({
+    document: uiDoc,
+    window: { addEventListener() {} },
+    getComputedStyle: el => (el === leftControls ? { display: 'flex', flexDirection: 'row' } : { display: 'block', flexDirection: 'column' }),
+    location: { pathname: '/c/conv-inline-quota', search: '' },
+    navigator: { userAgent: 'Antigravity/2.36.0' },
+    MutationObserver: class { observe() {} disconnect() {} },
+    AbortController, URL, URLSearchParams, queueMicrotask, console,
+    setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
+    React: { createElement: h, Fragment: R.Fragment, useState: v => [typeof v === 'function' ? v() : v, () => {}], useEffect() {}, useId: () => 'q1', useSyncExternalStore: (_s, g) => g() },
+    __agyDashboard: { cacheObservation: () => null },
+    ReactDOM: {
+      createRoot(mount) {
+        const rec = { mount, tree: null };
+        mounted.push(rec);
+        return { render(el) { rec.tree = el; }, unmount() {} };
+      }
+    },
+    HC: SimpleWrap, IC: SimpleWrap, JC: SimpleWrap, KC: SimpleWrap, GC: SimpleWrap,
+    Uy: ({ children, ...p }) => h('button', p, ...(Array.isArray(children) ? children : [children])),
+    dq: ({ name }) => h('span', null, name),
+    k0: SimpleWrap, Sy: SimpleWrap,
+    __agyInitialSettings: {
+      enabled: true,
+      composerQuota: true,
+      composerQuotaWindow: 'auto',
+      composerIndicatorTone: 'semantic'
+    },
+    __agyNativeAdapter: {
+      wrap: el => el,
+      installPage: () => true,
+      composerCascadeId: () => 'conv-inline-quota',
+      service: () => ({
+        retrieveUserQuotaSummary: async () => ({
+          response: {
+            groups: [{
+              displayName: 'Gemini Models',
+              buckets: [
+                { bucketId: 'gemini-5h', window: '5h', remaining: { case: 'remainingFraction', value: 0.78 }, resetTime: { seconds: resetFutureSec, nanos: 0 } },
+                { bucketId: 'gemini-weekly', window: 'weekly', remaining: { case: 'remainingFraction', value: 0.92 } }
+              ]
+            }, {
+              displayName: 'Claude/GPT Models',
+              buckets: [
+                { bucketId: 'claude-5h', window: '5h', remaining: { case: 'remainingFraction', value: 1 } },
+                { bucketId: 'claude-weekly', window: 'weekly', remaining: { case: 'remainingFraction', value: 0.95 } }
+              ]
+            }]
+          }
+        })
+      })
+    },
+    __agyPowertoolsHost(raw) {
+      const req = JSON.parse(raw);
+      queueMicrotask(() => uiCtx.__agyPowertoolsReceive?.(req.id, req.method === 'settings.get'
+        ? uiCtx.__agyInitialSettings
+        : { conversationId: 'conv-inline-quota', contextWindow: { usedPercent: 35, categories: [] }, telemetry: { latestTps: 65 }, turns: [] }));
+    }
+  });
+  vm.runInContext(nativeUiSource, uiCtx);
+  await new Promise(r => setTimeout(r, 30));
+
+  const inlineMount = mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'composer-quota');
+  assert.ok(inlineMount, 'expected inline composer-quota root beside model-selector-trigger');
+  assert.ok(leftControls.children.includes(inlineMount.mount), 'inline quota mount must insert into left flex controls');
+
+  const inlineTree = expand(inlineMount.tree);
+  const trigger = findByTestId(inlineTree, 'agy-composer-quota-trigger');
+  assert.ok(trigger, 'expected inline quota trigger button');
+  assert.equal(trigger.props['data-placement'], 'composer-inline');
+  assert.equal(trigger.props['data-percent'], '78');
+  assert.equal(trigger.props['data-window'], '5h');
+  assert.equal(trigger.props['data-tone-level'], 'normal');
+  assert.equal(trigger.props['data-tooltip-id'], 'agy-quota-tip-q1');
+  assert.ok(String(trigger.props['data-tip'] || '').includes('78%'), 'tooltip data-tip should include remaining %');
+
+  // Verify pure Codex Kc0j SVG ring geometry (2 circles with pathLength=100, no inner lightning path)
+  const svgs = collectNodes(trigger, n => n.type === 'svg');
+  assert.equal(svgs.length, 1);
+  const circles = collectNodes(svgs[0], n => n.type === 'circle');
+  const paths = collectNodes(svgs[0], n => n.type === 'path');
+  assert.equal(circles.length, 2, 'Codex ring uses exactly track + progress circles');
+  assert.equal(paths.length, 0, 'Codex ring omits inner lightning path');
+  assert.equal(circles[1].props.pathLength, 100);
+  assert.equal(circles[1].props.strokeDashoffset, 22);
+
+  // Portal tooltip & animated Bezier wavy bar popover are rendered cleanly
+  const tipNode = findByTestId(inlineTree, 'agy-composer-quota-tooltip');
+  assert.ok(tipNode, 'expected portal tooltip content');
+  assert.ok(collectText(tipNode).includes('78%'));
+
+  const activeGroup = findByTestId(inlineTree, 'agy-composer-quota-group-0');
+  const inactiveGroup = findByTestId(inlineTree, 'agy-composer-quota-group-1');
+  assert.equal(activeGroup?.props['data-active'], 'true');
+  assert.equal(inactiveGroup?.props['data-active'], 'false');
+
+  const trackedBucket = findByTestId(inlineTree, 'agy-composer-quota-bucket-0-5h');
+  const secondaryBucket = findByTestId(inlineTree, 'agy-composer-quota-bucket-0-weekly');
+  assert.equal(trackedBucket?.props['data-tracked'], 'true', 'auto mode should mark the tracked lower bucket');
+  assert.equal(secondaryBucket?.props['data-tracked'], undefined);
+
+  const trackedBar = findByTestId(trackedBucket, 'agy-md3-wavy-bar');
+  assert.equal(trackedBar?.props['data-percent'], '78');
+  assert.equal(trackedBar?.props['data-active'], 'true');
+  assert.equal(trackedBar?.props['data-animated'], 'true');
+  assert.equal(trackedBar?.props['data-tracked'], 'true');
+  const trackedSvg = collectNodes(trackedBar, n => n.type === 'svg')[0];
+  assert.equal(trackedSvg?.props.preserveAspectRatio, 'xMinYMid meet', 'wave SVG must preserve exact aspect ratio');
+  const trackedPath = collectNodes(trackedSvg, n => n.type === 'path')[0];
+  assert.ok(String(trackedPath?.props.d || '').includes(' Q ') && String(trackedPath?.props.d || '').includes(' T '), 'wave should use smooth periodic Bezier curves');
+  assert.equal(collectNodes(trackedBar, n => n.type === 'circle').length, 0, 'must not render colliding end stop-dot');
+  assert.equal(collectNodes(trackedBar, n => n.props?.className === 'agy-wavy-rest').length, 1);
+
+  const fullInactiveBar = findByTestId(findByTestId(inlineTree, 'agy-composer-quota-bucket-1-5h'), 'agy-md3-wavy-bar');
+  assert.equal(fullInactiveBar?.props['data-percent'], '100');
+  assert.equal(fullInactiveBar?.props['data-active'], 'false');
+  assert.equal(fullInactiveBar?.props['data-animated'], 'false');
+  assert.equal(collectNodes(fullInactiveBar, n => n.props?.className === 'agy-wavy-rest').length, 0, '100% bar should omit remainder track');
+
+  const highInactiveBar = findByTestId(findByTestId(inlineTree, 'agy-composer-quota-bucket-1-weekly'), 'agy-md3-wavy-bar');
+  assert.equal(highInactiveBar?.props['data-percent'], '95');
+  assert.equal(collectNodes(highInactiveBar, n => n.props?.className === 'agy-wavy-rest').length, 1);
+  assert.equal(collectNodes(highInactiveBar, n => n.type === 'circle').length, 0);
+
+  // Bottom action row removes accidental underline and uses full-row pill styling
+  const openBtn = findByTestId(inlineTree, 'agy-composer-quota-open-tab');
+  assert.ok(String(openBtn?.props.className || '').includes('agy-qpop-footer-btn'));
+  assert.equal(openBtn?.props.style?.textDecoration, 'none');
+
+  // Under-strip must NOT render a duplicate quota trigger when inline ring is mounted
+  const underMount = mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'ring');
+  assert.ok(underMount);
+  const underTree = expand(underMount.tree);
+  assert.equal(findByTestId(underTree, 'agy-composer-quota-trigger'), null, 'must not duplicate quota trigger in under-strip');
+
+  uiCtx.__agyPowertools.dispose();
+
+  // Dual-ring window also applies to the inline ring.
+  delete uiCtx.__agyPowertools;
+  mounted.length = 0;
+  uiCtx.__agyInitialSettings = { ...uiCtx.__agyInitialSettings, composerQuotaWindow: 'both' };
+  vm.runInContext(nativeUiSource, uiCtx);
+  await new Promise(r => setTimeout(r, 30));
+  const dualInline = expand(mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'composer-quota').tree);
+  const dualInlineTrigger = findByTestId(dualInline, 'agy-composer-quota-trigger');
+  assert.equal(dualInlineTrigger.props['data-window'], 'both');
+  assert.ok(findByTestId(dualInline, 'agy-dual-quota-ring'), 'inline dual ring');
+  assert.match(String(dualInlineTrigger.props['data-tip']), /5h 78% · /);
+  uiCtx.__agyPowertools.dispose();
+});
