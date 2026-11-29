@@ -283,3 +283,13 @@ test('usageDashboard caches >12 SQLite DBs incrementally even with force:true, p
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('pricing refresh goes through the proxy-aware fetcher instead of bare fetch', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-pricing-fetch-'));
+  try {
+    const urls = [];
+    const fetcher = async url => { urls.push(String(url)); return { ok: true, status: 200, text: async () => 'no tables here' }; };
+    await assert.rejects(createPricingStore(dir, { fetcher }).refresh(), /格式已变化/);
+    assert.equal(urls.length, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
