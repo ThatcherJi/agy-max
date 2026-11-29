@@ -802,6 +802,15 @@ test('Settings enforces two-step confirmation on reset and supports cross-catego
   assert.ok(findByTestId(tree, 'agy-setting-row-proxyEnabled'), 'cross-category search exposes proxy section');
   assert.ok(findByTestId(tree, 'agy-setting-row-keepOverviewOpen'), 'cross-category search exposes display section');
   assert.equal(findByTestId(tree, 'agy-setting-row-project'), null, 'search excludes About updates card');
+  const findNode = (node, pred) => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) { for (const item of node) { const f = findNode(item, pred); if (f) return f; } return null; }
+    if (pred(node)) return node;
+    for (const ch of node.children || []) { const f = findNode(ch, pred); if (f) return f; }
+    return null;
+  };
+  const providersWrap = findNode(tree, n => String(n.props?.['data-agy-settings-section'] || '').includes('自定义供应商'));
+  assert.ok(providersWrap && findByTestId(providersWrap, 'agy-ai-providers-section'), 'providers block is a searchable section so search can hide it');
   assert.ok(findByTestId(tree, 'agy-settings-search-clear'));
 
   // Escape clears search back to active category
