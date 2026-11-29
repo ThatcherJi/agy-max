@@ -6,5 +6,5 @@
   "displayName": { "zh-CN": "工作区与会话导航", "en": "Workspace & Navigation" },
   "serverEntry": "./service.mjs",
   "settingsSchema": "./settings.mjs",
-  "clientScripts": ["aux-file-tree.js", "native-project-partitions.js"]
+  "clientScripts": ["aux-file-tree.js"]
 }

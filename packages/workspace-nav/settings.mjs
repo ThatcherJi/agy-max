@@ -6,7 +6,6 @@ export const WORKSPACE_NAV_DEFAULTS = Object.freeze({
   sessionSearch: true,
   sessionSearchShortcut: true,
   sidebarProjectPin: true,
-  sidebarProjectPartitions: false,
   sidebarProjectLimit: 0,
   sidebarFocusBell: true,
   priorityWindow: '24h',

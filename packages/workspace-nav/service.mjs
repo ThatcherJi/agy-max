@@ -11,8 +11,7 @@ export async function registerModule(bus, ctx) {
     { readDatabase },
     { copyLocalFile, openInExternalEditor, openLocalFile, readLocalFileForAttach, resolveVerifiedLocalFilePath },
     { parseRemoteUri },
-    { resolveRemotePosixPath },
-    { createProjectPartitionStore }
+    { resolveRemotePosixPath }
   ] = await Promise.all([
     importCoreLib('priority.mjs'),
     importCoreLib('transcript-search.mjs'),
@@ -21,14 +20,12 @@ export async function registerModule(bus, ctx) {
     importCoreLib('database.mjs'),
     importCoreLib('launcher.mjs'),
     importCoreLib('ssh-runner.mjs'),
-    importCoreLib('ssh-remote.mjs'),
-    importCoreLib('project-partitions.mjs')
+    importCoreLib('ssh-remote.mjs')
   ]);
 
   const priorityScopeFor = sshHost => sshHost ? `ssh:${sshHost}` : 'local';
   const priority = createPriorityStore(ctx.dataDir);
   const explorer = createWorkspaceExplorer({ dataDir: ctx.dataDir, appDir: ctx.appDir });
-  const partitions = createProjectPartitionStore(ctx.dataDir);
 
   bus.on('priority.initialState', 'workspace-nav', (_cur, { sshHost }) =>
     priority.get(priorityScopeFor(sshHost))
@@ -45,10 +42,6 @@ export async function registerModule(bus, ctx) {
     const sshHost = await rpcCtx.resolveHost();
     return priority.save(priorityScopeFor(sshHost), { open: request.open, entries: request.entries });
   });
-
-  bus.registerRpc('workspace-nav', 'partitions.get', async () => partitions.get());
-
-  bus.registerRpc('workspace-nav', 'partitions.save', async request => partitions.save(request?.partitions));
 
   bus.registerRpc('workspace-nav', 'sessions.search', async (request, rpcCtx) => {
     if (!ctx.settings.get().sessionSearch) throw new Error('会话搜索已关闭');
