@@ -462,10 +462,12 @@ test('prism-panels.js renders CategoryFilter, ScenePresetBar, Optics, and Workbe
     onChange: next => { pickedCategory = next; }
   });
   assert.equal(h.findByTestId(catTree, 'agy-settings-cat-all'), null);
-  for (const cat of ['updates', 'optics', 'workbench', 'thought', 'telemetry', 'accounts', 'beta']) {
+  for (const cat of ['updates', 'optics', 'workbench', 'context', 'thought', 'telemetry', 'accounts', 'beta']) {
     const btn = h.findByTestId(catTree, `agy-settings-cat-${cat}`);
     assert.ok(btn, `Missing category button ${cat}`);
   }
+  assert.equal(h.findByTestId(catTree, 'agy-settings-cat-context').children[0], '上下文与缓存');
+  assert.equal(h.findByTestId(catTree, 'agy-settings-cat-beta').children[0], '数据');
   h.findByTestId(catTree, 'agy-settings-cat-thought').props.onClick();
   assert.equal(pickedCategory, 'thought');
 
@@ -500,18 +502,18 @@ test('prism-panels.js renders CategoryFilter, ScenePresetBar, Optics, and Workbe
   h.findByTestId(filteredWbTree, 'agy-settings-cat-workbench').props.onKeyDown({
     key: 'ArrowRight',
     preventDefault() {},
-    currentTarget: { parentElement: { children: makeChildren(6) } }
+    currentTarget: { parentElement: { children: makeChildren(7) } }
   });
-  assert.equal(hiddenPicked, 'telemetry');
+  assert.equal(hiddenPicked, 'context');
   assert.deepEqual(hiddenFocusCalls, [3]);
 
   h.findByTestId(filteredWbTree, 'agy-settings-cat-workbench').props.onKeyDown({
     key: 'End',
     preventDefault() {},
-    currentTarget: { parentElement: { children: makeChildren(6) } }
+    currentTarget: { parentElement: { children: makeChildren(7) } }
   });
   assert.equal(hiddenPicked, 'beta');
-  assert.deepEqual(hiddenFocusCalls, [3, 5]);
+  assert.deepEqual(hiddenFocusCalls, [3, 6]);
 
   const filteredTelemetryTree = h.render(h.panels.SettingsCategoryFilter, {
     value: 'telemetry',
@@ -521,10 +523,10 @@ test('prism-panels.js renders CategoryFilter, ScenePresetBar, Optics, and Workbe
   h.findByTestId(filteredTelemetryTree, 'agy-settings-cat-telemetry').props.onKeyDown({
     key: 'ArrowLeft',
     preventDefault() {},
-    currentTarget: { parentElement: { children: makeChildren(6) } }
+    currentTarget: { parentElement: { children: makeChildren(7) } }
   });
-  assert.equal(hiddenPicked, 'workbench');
-  assert.deepEqual(hiddenFocusCalls, [3, 5, 2]);
+  assert.equal(hiddenPicked, 'context');
+  assert.deepEqual(hiddenFocusCalls, [3, 6, 3]);
 
   // Re-render preset bar confirms active state follows options
   const activePresetTree = h.render(h.panels.ScenePresetBar);
@@ -673,8 +675,10 @@ test('BetaAndArchiveSection & ConfigBackupSection invoke archive, export, and im
     }
   });
 
-  // Beta & Archive
+  // Data & Archive (Labs toggles removed)
   const betaTree = h.render(h.panels.BetaAndArchiveSection);
+  assert.equal(h.findByTestId(betaTree, 'agy-setting-row-homeStudio'), null);
+  assert.equal(h.findByTestId(betaTree, 'agy-setting-row-chatModeBeta'), null);
   h.findByTestId(betaTree, 'agy-archive-scan-btn').props.onClick();
   await h.flushMicrotasks();
   let betaAfterScan = h.render(h.panels.BetaAndArchiveSection);

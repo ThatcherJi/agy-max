@@ -10,8 +10,12 @@ import {
   KEEPALIVE_DEADLINE_MS,
   HOT_COMPACT_TOTAL_MS
 } from '../lib/cache.mjs';
-import { evaluateCacheKeepAliveHook } from '../lib/cache-keepalive-hook.mjs';
+import { evaluateCacheKeepAliveHook, readTranscriptLatestTokens } from '../lib/cache-keepalive-hook.mjs';
 import { runKeepAliveHook } from '../scripts/cache-keepalive-hook.mjs';
+import { normalizeSettings } from '../lib/settings.mjs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 test('cache observation countdown is explicitly estimated and never invents server expiration', () => {
   const request = { timestampMs: 1000, model: 'Gemini 4 Carbon', inputTokens: 10, cacheReadTokens: 90, conversationId: 'c-1' };
@@ -32,54 +36,79 @@ test('cache observation countdown is explicitly estimated and never invents serv
   assert.equal(cacheObservation([request, { ...request, timestampMs: 2000, cacheReadTokens: 0 }], 61000).hitPercent, 0);
 });
 
-test('keep-alive state machine enforces >=50K foreground idle gate, typing deferral, 5-ping cap, 25m compact, and fuses', () => {
-  const baseReq = { timestampMs: 10_000, model: 'Gemini 4 Neon', inputTokens: 5_000, cacheReadTokens: 95_000 };
+test('keep-alive state machine enforces configurable minContextTokens, maxPings, hotCompactMinTokens, typing deferral, and fuses', () => {
+  const baseReq = { timestampMs: 10_000, model: 'Gemini 4 Neon', inputTokens: 5_000, cacheReadTokens: 195_000 };
 
   // Warm -> Expiring -> Ping at 4m15s
   const warmObs = cacheObservation([baseReq], 10_000 + 60_000);
   const sWarm = evaluateCacheKeepAliveState({
-    observation: warmObs, contextTokens: 100_000, isForeground: true, isIdle: true,
+    observation: warmObs, contextTokens: 200_000, isForeground: true, isIdle: true,
     keepAliveEnabled: true, now: 10_000 + 60_000
   });
   assert.equal(sWarm.stage, 'warm');
   assert.equal(sWarm.action, 'none');
 
-  // Below 50K never fires ping
+  // Below default 150K (e.g. 87K) never fires ping unless custom minContextTokens is lowered
   const atPingTime = 10_000 + KEEPALIVE_INTERVAL_MS;
   const expObs = cacheObservation([baseReq], atPingTime);
   const sSmall = evaluateCacheKeepAliveState({
-    observation: expObs, contextTokens: 32_000, isForeground: true, isIdle: true,
+    observation: expObs, contextTokens: 87_000, isForeground: true, isIdle: true,
     keepAliveEnabled: true, now: atPingTime
   });
   assert.equal(sSmall.stage, 'expiring');
   assert.equal(sSmall.eligible, false);
   assert.equal(sSmall.action, 'none');
 
+  const sCustomMin = evaluateCacheKeepAliveState({
+    observation: expObs, contextTokens: 87_000, minContextTokens: 50_000, isForeground: true, isIdle: true,
+    keepAliveEnabled: true, now: atPingTime
+  });
+  assert.equal(sCustomMin.eligible, true);
+  assert.equal(sCustomMin.action, 'ping');
+
   // Typing within last 15s defers before 4m50s deadline, then fires at deadline
   const sDefer = evaluateCacheKeepAliveState({
-    observation: expObs, contextTokens: 80_000, isForeground: true, isIdle: true,
+    observation: expObs, contextTokens: 180_000, isForeground: true, isIdle: true,
     keepAliveEnabled: true, lastTypingAtMs: atPingTime - 5_000, now: atPingTime
   });
   assert.equal(sDefer.action, 'defer_typing');
 
   const atDeadline = 10_000 + KEEPALIVE_DEADLINE_MS;
   const sForce = evaluateCacheKeepAliveState({
-    observation: cacheObservation([baseReq], atDeadline), contextTokens: 80_000, isForeground: true, isIdle: true,
+    observation: cacheObservation([baseReq], atDeadline), contextTokens: 180_000, isForeground: true, isIdle: true,
     keepAliveEnabled: true, lastTypingAtMs: atDeadline - 3_000, now: atDeadline
   });
   assert.equal(sForce.action, 'ping');
 
-  // After 5 pings and >= 25m total idle -> triggers hot compact
-  const after5At = 10_000 + HOT_COMPACT_TOTAL_MS;
-  const lastTouch = after5At - 180_000;
-  const obs5 = cacheObservation([{ ...baseReq, timestampMs: lastTouch }], after5At);
-  const sCompact = evaluateCacheKeepAliveState({
-    observation: obs5, contextTokens: 120_000, isForeground: true, isIdle: true,
+  // Mid-band (180K >= 150K keep-alive, but < 280K hot-compact): stops after 3 pings without auto-compacting
+  const after3At = 10_000 + HOT_COMPACT_TOTAL_MS;
+  const lastTouch = after3At - KEEPALIVE_INTERVAL_MS;
+  const obs3 = cacheObservation([{ ...baseReq, timestampMs: lastTouch }], after3At);
+  const sMidNoCompact = evaluateCacheKeepAliveState({
+    observation: obs3, contextTokens: 180_000, isForeground: true, isIdle: true,
     keepAliveEnabled: true,
-    sessionState: { anchorAtMs: 10_000, lastTouchAtMs: lastTouch, pingCount: 5 },
-    now: after5At
+    sessionState: { anchorAtMs: 10_000, lastTouchAtMs: lastTouch, pingCount: 3 },
+    now: after3At
+  });
+  assert.equal(sMidNoCompact.eligible, false);
+  assert.equal(sMidNoCompact.action, 'none');
+
+  // Large context (>= 280K) after 3 pings triggers hot compact (unless hotCompactMinTokens === 0)
+  const sCompact = evaluateCacheKeepAliveState({
+    observation: obs3, contextTokens: 320_000, isForeground: true, isIdle: true,
+    keepAliveEnabled: true,
+    sessionState: { anchorAtMs: 10_000, lastTouchAtMs: lastTouch, pingCount: 3 },
+    now: after3At
   });
   assert.equal(sCompact.action, 'compact');
+
+  const sCompactOff = evaluateCacheKeepAliveState({
+    observation: obs3, contextTokens: 320_000, hotCompactMinTokens: 0, isForeground: true, isIdle: true,
+    keepAliveEnabled: true,
+    sessionState: { anchorAtMs: 10_000, lastTouchAtMs: lastTouch, pingCount: 3 },
+    now: after3At
+  });
+  assert.equal(sCompactOff.action, 'none');
 
   // Fuse checks: <50% hit rate and <15% quota
   assert.deepEqual(
@@ -96,31 +125,46 @@ test('keep-alive state machine enforces >=50K foreground idle gate, typing defer
   );
 });
 
-test('PreToolUse cache keep-alive hook injects NotificationTimeoutSeconds=210 only on >=50K non-daemon run_command', () => {
+test('PreToolUse cache keep-alive hook honors configurable cacheKeepAliveMinTokens and post-compact transcript token counts', () => {
   const payload = {
     hookEventName: 'PreToolUse',
     transcriptPath: '/tmp/fake-transcript.jsonl',
     toolCall: { name: 'run_command', args: { CommandLine: 'pytest -q', WaitMsBeforeAsync: 5000 } }
   };
   assert.deepEqual(
-    evaluateCacheKeepAliveHook(payload, { settings: { enabled: true, cacheKeepAlive: true }, statSize: () => 180_000 }),
+    evaluateCacheKeepAliveHook(payload, {
+      settings: { enabled: true, cacheKeepAlive: true, cacheKeepAliveMinTokens: 150_000 },
+      readLatestTokens: () => 185_000
+    }),
+    { decision: 'allow', overwrite: { NotificationTimeoutSeconds: 210 } }
+  );
+  // Post-compact short context (e.g. 62K < 150K) is skipped even if old transcript file is huge on disk
+  assert.deepEqual(
+    evaluateCacheKeepAliveHook(payload, {
+      settings: { enabled: true, cacheKeepAlive: true, cacheKeepAliveMinTokens: 150_000 },
+      statSize: () => 950_000,
+      readLatestTokens: () => 62_000
+    }),
+    { decision: 'allow' }
+  );
+  // Custom lowered threshold (50K) activates for 62K
+  assert.deepEqual(
+    evaluateCacheKeepAliveHook(payload, {
+      settings: { enabled: true, cacheKeepAlive: true, cacheKeepAliveMinTokens: 50_000 },
+      readLatestTokens: () => 62_000
+    }),
     { decision: 'allow', overwrite: { NotificationTimeoutSeconds: 210 } }
   );
   // Daemon process is untouched
   assert.deepEqual(
     evaluateCacheKeepAliveHook(
       { ...payload, toolCall: { name: 'run_command', args: { CommandLine: 'npm run dev', IsDaemon: true } } },
-      { settings: { enabled: true, cacheKeepAlive: true }, statSize: () => 180_000 }
+      { settings: { enabled: true, cacheKeepAlive: true }, readLatestTokens: () => 250_000 }
     ),
     { decision: 'allow' }
   );
-  // Small session or disabled setting is untouched
   assert.deepEqual(
-    evaluateCacheKeepAliveHook(payload, { settings: { enabled: true, cacheKeepAlive: true }, statSize: () => 12_000 }),
-    { decision: 'allow' }
-  );
-  assert.deepEqual(
-    runKeepAliveHook(JSON.stringify(payload), 'PreToolUse', { settings: { enabled: true, cacheKeepAlive: false }, statSize: () => 180_000 }),
+    runKeepAliveHook(JSON.stringify(payload), 'PreToolUse', { settings: { enabled: true, cacheKeepAlive: false }, readLatestTokens: () => 250_000 }),
     { decision: 'allow' }
   );
 });
@@ -250,4 +294,100 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
   assert.equal(compactRes.ok, true);
   assert.equal(sentPayloads.at(-1).items[0].chunk.case, 'slashCommand');
   assert.equal(sentPayloads.at(-1).items[0].chunk.value.name, 'compact');
+
+  // Native chatCtx.sendMessage path is preferred when mounted on conversation context
+  let nativeSent = null;
+  chatCtx.sendMessage = async req => {
+    nativeSent = req;
+    await service.sendUserCascadeMessage({
+      metadata: { apiKey: 'test-token' },
+      cascadeId: req.cascadeId,
+      items: req.items
+    });
+  };
+  const pingViaCtx = await adapter.sendKeepAlivePing('conv-lock', { pollMs: 10, timeoutMs: 1000 });
+  assert.equal(pingViaCtx.ok, true);
+  assert.equal(nativeSent?.cascadeId, 'conv-lock');
+  assert.equal(nativeSent?.resend, 'edit');
+  assert.equal(sentPayloads.at(-1).metadata?.apiKey, 'test-token');
+
+  // Regression guards: ALL non-idle mid-execution states MUST block keep-alive and NEVER call revertToIndex!
+  const prevRevertCount = reverted.length;
+  const busyTrajectories = [
+    // 1. Model streaming / generating (GENERATING=8 or RUNNING=2)
+    [
+      { metadata: { index: 0 }, status: 3, step: { case: 'userInput' } },
+      { metadata: { index: 1 }, status: 8, step: { case: 'plannerResponse' } }
+    ],
+    // 2. User sent message, waiting on slow cold-start TTFT (tail is userInput)
+    [
+      { metadata: { index: 0 }, status: 3, step: { case: 'userInput' } }
+    ],
+    // 3. Model emitted tool call (status=3 DONE), waiting 5+ minutes for slow command/MCP tool to finish
+    [
+      { metadata: { index: 0 }, status: 3, step: { case: 'userInput' } },
+      { metadata: { index: 1 }, status: 3, step: { case: 'plannerResponse', value: { toolCalls: [{ name: 'run_command' }] } } }
+    ],
+    // 4. Tool result step ('generic') just landed, waiting for next LLM turn (exact Image #1 bug!)
+    [
+      { metadata: { index: 0 }, status: 3, step: { case: 'userInput' } },
+      { metadata: { index: 1 }, status: 3, step: { case: 'plannerResponse', value: { toolCalls: [{ name: 'apply_edits' }] } } },
+      { metadata: { index: 2 }, status: 3, step: { case: 'generic' } }
+    ],
+    // 5. Step waiting on user permission/approval (WAITING=9) or PENDING=1
+    [
+      { metadata: { index: 0 }, status: 3, step: { case: 'userInput' } },
+      { metadata: { index: 1 }, status: 9, step: { case: 'runCommand' } }
+    ]
+  ];
+  for (const stepsCase of busyTrajectories) {
+    trajSteps = stepsCase;
+    const blocked = await adapter.sendKeepAlivePing('conv-lock', { pollMs: 10, timeoutMs: 200 });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.reason, 'busy');
+    assert.equal(reverted.length, prevRevertCount, 'must NEVER call revertToIndex while any step or tool loop is in progress');
+  }
+});
+
+test('normalizeSettings and readTranscriptLatestTokens validate configurable thresholds and post-compact transcripts', () => {
+  const defaults = normalizeSettings({});
+  assert.equal(defaults.cacheKeepAliveMinTokens, 150_000);
+  assert.equal(defaults.cacheKeepAliveMaxPings, 3);
+  assert.equal(defaults.cacheHotCompactMinTokens, 280_000);
+
+  const custom = normalizeSettings({
+    cacheKeepAliveMinTokens: 200_000,
+    cacheKeepAliveMaxPings: 5,
+    cacheHotCompactMinTokens: 0
+  });
+  assert.equal(custom.cacheKeepAliveMinTokens, 200_000);
+  assert.equal(custom.cacheKeepAliveMaxPings, 5);
+  assert.equal(custom.cacheHotCompactMinTokens, 0);
+
+  const invalid = normalizeSettings({
+    cacheKeepAliveMinTokens: 500,
+    cacheKeepAliveMaxPings: 99,
+    cacheHotCompactMinTokens: -10
+  });
+  assert.equal(invalid.cacheKeepAliveMinTokens, 150_000);
+  assert.equal(invalid.cacheKeepAliveMaxPings, 3);
+  assert.equal(invalid.cacheHotCompactMinTokens, 280_000);
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-tx-'));
+  try {
+    const tx = join(dir, 'transcript.jsonl');
+    writeFileSync(tx, [
+      JSON.stringify({ step_index: 10, type: 'PLANNER_RESPONSE', input_tokens: 4000, cache_read_tokens: 210000 }),
+      JSON.stringify({ step_index: 11, type: 'GENERIC', content: 'ok' })
+    ].join('\n') + '\n');
+    assert.equal(readTranscriptLatestTokens(tx), 214_000);
+
+    writeFileSync(tx, [
+      JSON.stringify({ step_index: 10, type: 'PLANNER_RESPONSE', input_tokens: 4000, cache_read_tokens: 210000 }),
+      JSON.stringify({ step_index: 12, type: 'CHECKPOINT', status: 'DONE' })
+    ].join('\n') + '\n');
+    assert.equal(readTranscriptLatestTokens(tx), 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

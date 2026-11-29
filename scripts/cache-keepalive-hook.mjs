@@ -4,14 +4,18 @@ import { fileURLToPath } from 'node:url';
 import { createSettingsStore } from '../lib/settings.mjs';
 import { evaluateCacheKeepAliveHook } from '../lib/cache-keepalive-hook.mjs';
 
-export function runKeepAliveHook(raw, cliEvent = 'PreToolUse', { settings = null, statSize } = {}) {
+export function runKeepAliveHook(raw, cliEvent = 'PreToolUse', { settings = null, statSize, readLatestTokens } = {}) {
   try {
     const payload = JSON.parse(raw || '{}');
     if (payload && typeof payload === 'object' && !payload.hookEventName && cliEvent) {
       payload.hookEventName = cliEvent;
     }
     const resolvedSettings = settings || createSettingsStore().get();
-    return evaluateCacheKeepAliveHook(payload, { settings: resolvedSettings, ...(statSize ? { statSize } : {}) });
+    return evaluateCacheKeepAliveHook(payload, {
+      settings: resolvedSettings,
+      ...(statSize ? { statSize } : {}),
+      ...(readLatestTokens ? { readLatestTokens } : {})
+    });
   } catch {
     return cliEvent === 'PreToolUse' ? { decision: 'allow' } : {};
   }

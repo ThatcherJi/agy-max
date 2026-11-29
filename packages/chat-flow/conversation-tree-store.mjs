@@ -226,12 +226,64 @@ function readAnnotations(annDir, files) {
   return parsedById;
 }
 
-export function readBtwMetadata(appDir, detachedIds = [], proto = null) {
+export function pruneSideQuestionFromPbtxtText(text, sqId) {
+  const src = String(text || '');
+  if (!src || !sqId) return src;
+  const escaped = sqId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const idRe = new RegExp(`\\s*side_question_cascade_ids:\\s*"${escaped}"`, 'g');
+  const titleRe = new RegExp(`\\s*side_question_titles:\\s*\\{\\s*key:\\s*"${escaped}"\\s+value:\\s*"(?:\\\\.|[^"\\\\])*"\\s*\\}`, 'g');
+  const next = src.replace(idRe, '').replace(titleRe, '');
+  if (next === src) return src;
+  return next.trim() ? `${next.trim()}\n` : '';
+}
+
+export function removeAsideFromAppDir(appDir, sqId, parentId = '') {
+  if (!appDir || !VALID_ID_RE.test(sqId)) return false;
+  let touched = false;
+  const convDir = join(appDir, 'conversations');
+  for (const suffix of ['.db', '.db-wal', '.db-shm']) {
+    const p = join(convDir, `${sqId}${suffix}`);
+    if (existsSync(p)) {
+      try { unlinkSync(p); touched = true; } catch {}
+    }
+  }
+  const annDir = join(appDir, 'annotations');
+  if (existsSync(annDir)) {
+    const ownAnn = join(annDir, `${sqId}.pbtxt`);
+    if (existsSync(ownAnn)) {
+      try { unlinkSync(ownAnn); touched = true; } catch {}
+    }
+    let files = [];
+    try { files = readdirSync(annDir).filter(f => f.endsWith('.pbtxt')); } catch {}
+    const ordered = parentId && VALID_ID_RE.test(parentId)
+      ? [`${parentId}.pbtxt`, ...files.filter(f => f !== `${parentId}.pbtxt`)]
+      : files;
+    for (const file of ordered) {
+      const fullPath = join(annDir, file);
+      if (!existsSync(fullPath)) continue;
+      try {
+        const raw = readFileSync(fullPath, 'utf8');
+        if (!raw.includes(sqId)) continue;
+        const next = pruneSideQuestionFromPbtxtText(raw, sqId);
+        if (next !== raw) {
+          const tmp = `${fullPath}.${process.pid}.${Date.now()}.tmp`;
+          writeFileSync(tmp, next, 'utf8');
+          renameSync(tmp, fullPath);
+          touched = true;
+        }
+      } catch {}
+    }
+    annotationCache.delete(annDir);
+  }
+  return touched;
+}
+
+export function readBtwMetadata(appDir, excludedIds = [], proto = null) {
   const btwMeta = {};
   if (!appDir) return btwMeta;
   const annDir = join(appDir, 'annotations');
   if (!existsSync(annDir)) return btwMeta;
-  const detached = new Set(Array.isArray(detachedIds) ? detachedIds : []);
+  const excluded = new Set(Array.isArray(excludedIds) ? excludedIds : []);
 
   let files = [];
   try { files = readdirSync(annDir); } catch { return btwMeta; }
@@ -240,7 +292,7 @@ export function readBtwMetadata(appDir, detachedIds = [], proto = null) {
   for (const [parentId, parsed] of parsedById.entries()) {
     if (!parsed.sideQuestionIds.length) continue;
     for (const sqId of parsed.sideQuestionIds) {
-      if (detached.has(sqId)) continue;
+      if (excluded.has(sqId)) continue;
       const ownAnn = parsedById.get(sqId);
       const dbStats = readSideQuestionDbStats(appDir, sqId, proto);
       // Only include side questions whose trajectory still exists on disk or has a recorded title
@@ -311,7 +363,9 @@ function sanitizeState(raw) {
   return {
     projectOverrides,
     foldedAsides: cleanIdList(raw?.foldedAsides),
-    detachedAsides: cleanIdList(raw?.detachedAsides)
+    detachedAsides: cleanIdList(raw?.detachedAsides),
+    archivedAsides: cleanIdList(raw?.archivedAsides),
+    deletedAsides: cleanIdList(raw?.deletedAsides)
   };
 }
 
@@ -362,11 +416,14 @@ export function createChatTreeStore(dataDir, { appDir = '', proto = null } = {})
   return {
     get() {
       const state = readStateSafe();
+      const excluded = [...state.detachedAsides, ...state.deletedAsides];
       return {
         projectOverrides: { ...state.projectOverrides },
         foldedAsides: [...state.foldedAsides],
         detachedAsides: [...state.detachedAsides],
-        btwMeta: readBtwMetadata(appDir, state.detachedAsides, proto)
+        archivedAsides: [...state.archivedAsides],
+        deletedAsides: [...state.deletedAsides],
+        btwMeta: readBtwMetadata(appDir, excluded, proto)
       };
     },
     projectOverride(conversationId) {
@@ -375,7 +432,7 @@ export function createChatTreeStore(dataDir, { appDir = '', proto = null } = {})
     },
     btwMeta() {
       const state = readStateSafe();
-      return { btwMeta: readBtwMetadata(appDir, state.detachedAsides, proto) };
+      return { btwMeta: readBtwMetadata(appDir, [...state.detachedAsides, ...state.deletedAsides], proto) };
     },
     moveProject(conversationId, rawProjectId) {
       const cid = String(conversationId || '').trim();
@@ -413,6 +470,38 @@ export function createChatTreeStore(dataDir, { appDir = '', proto = null } = {})
       set.add(cid);
       const next = writeState({ ...cur, detachedAsides: [...set] });
       return { ok: true, conversationId: cid, detachedAsides: [...next.detachedAsides] };
+    },
+    setAsideArchived(conversationId, archived = true) {
+      const cid = String(conversationId || '').trim();
+      if (!VALID_ID_RE.test(cid)) throw new Error('侧边会话 ID 无效');
+      const cur = readState();
+      const set = new Set(cur.archivedAsides);
+      const nextArchived = Boolean(archived);
+      if (nextArchived) set.add(cid);
+      else set.delete(cid);
+      const next = writeState({ ...cur, archivedAsides: [...set] });
+      return { ok: true, conversationId: cid, archived: nextArchived, archivedAsides: [...next.archivedAsides] };
+    },
+    deleteAside(conversationId, parentConversationId = '') {
+      const cid = String(conversationId || '').trim();
+      if (!VALID_ID_RE.test(cid)) throw new Error('侧边会话 ID 无效');
+      const pid = String(parentConversationId || '').trim();
+      const cur = readState();
+      const deleted = new Set(cur.deletedAsides);
+      deleted.add(cid);
+      const archived = cur.archivedAsides.filter(x => x !== cid);
+      const detached = cur.detachedAsides.filter(x => x !== cid);
+      const nextOverrides = { ...cur.projectOverrides };
+      delete nextOverrides[cid];
+      const next = writeState({
+        ...cur,
+        projectOverrides: nextOverrides,
+        detachedAsides: detached,
+        archivedAsides: archived,
+        deletedAsides: [...deleted]
+      });
+      removeAsideFromAppDir(appDir, cid, pid);
+      return { ok: true, conversationId: cid, deletedAsides: [...next.deletedAsides], archivedAsides: [...next.archivedAsides] };
     }
   };
 }

@@ -125,6 +125,25 @@ test('chat-flow tree store & RPCs persist project moves, SQLite metadata field 1
     assert.equal(loaded.btwMeta['btw-disk']?.parentId, 'conv-main');
     assert.equal(loaded.btwMeta['btw-disk']?.title, '后台生成的侧边对话概述');
 
+    // Archive, restore, and permanent delete of /btw side chats persist & prune parent .pbtxt
+    writeFileSync(join(appDir, 'conversations', 'btw-disk.db'), 'sqlite-stub', 'utf8');
+    const archRes = await bus.dispatchRpc('chatTree.setAsideArchived', { conversationId: 'btw-disk', archived: true }, {});
+    assert.equal(archRes.reply.archived, true);
+    assert.deepEqual(archRes.reply.archivedAsides, ['btw-disk']);
+
+    const unarchRes = await bus.dispatchRpc('chatTree.setAsideArchived', { conversationId: 'btw-disk', archived: false }, {});
+    assert.equal(unarchRes.reply.archived, false);
+    assert.deepEqual(unarchRes.reply.archivedAsides, []);
+
+    const delRes = await bus.dispatchRpc('chatTree.deleteAside', { conversationId: 'btw-disk', parentConversationId: 'conv-main' }, {});
+    assert.equal(delRes.reply.ok, true);
+    assert.deepEqual(delRes.reply.deletedAsides, ['btw-disk']);
+    const afterMeta = await bus.dispatchRpc('chatTree.btwMeta', {}, {});
+    assert.equal(afterMeta.reply.btwMeta['btw-disk'], undefined);
+    const parentPbtxtAfter = readFileSync(join(appDir, 'annotations', 'conv-main.pbtxt'), 'utf8');
+    assert.equal(parentPbtxtAfter.includes('btw-disk'), false);
+    assert.equal(parentPbtxtAfter.includes('主对话'), true);
+
     curSettings.conversationMove = false;
     await assert.rejects(
       () => bus.dispatchRpc('chatTree.moveProject', { conversationId: 'conv-main', projectId: 'proj-2' }, {}),
@@ -634,6 +653,42 @@ test('sidebar /btw child conversation tree nests under parent, preserves active 
   assert.ok(detachItem);
   await detachItem.onClick();
   assert.equal(forkedCalls.length, 1);
+
+  // 5b. /btw child Archive, Restore, and Delete override native broken handlers and never resurrect as zombies
+  let nativeArchiveCalled = false, nativeDeleteCalled = false;
+  const btw2Menu = chatTree.extendConversationMenu('btw-2', {}, [
+    { id: 'rename', label: 'Rename' },
+    { id: 'pin', label: 'Pin' },
+    { id: 'archive', label: 'Archive', onClick: () => { nativeArchiveCalled = true; } },
+    { id: 'delete', label: 'Delete', onClick: () => { nativeDeleteCalled = true; } }
+  ]);
+  assert.equal(btw2Menu.some(x => x.id === 'pin'), false, 'pin hidden on nested /btw row');
+  await btw2Menu.find(x => x.id === 'archive').onClick();
+  await new Promise(r => setImmediate(r));
+  assert.equal(nativeArchiveCalled, false, 'must intercept native archive so code=5 not-on-disk never fires');
+  assert.ok(rpcCalls.some(c => c.method === 'chatTree.setAsideArchived' && c.payload.conversationId === 'btw-2' && c.payload.archived === true));
+  const flatAfterArch = sandbox.VWc({ groupBy: 'project', groups, onlyShowFirstFewConvos: {} });
+  assert.equal(flatAfterArch.some(x => x.cascadeId === 'btw-2'), false, 'archived /btw hidden from active sidebar');
+  const flatArchivedView = sandbox.VWc({ groupBy: 'project', groups: [], archivedOnly: true, onlyShowFirstFewConvos: {} });
+  assert.equal(flatArchivedView.some(x => x.cascadeId === 'btw-2'), true, 'archived /btw appears in archivedOnly view');
+
+  const btw2ArchivedMenu = chatTree.extendConversationMenu('btw-2', { isArchived: true }, [
+    { id: 'restore', label: 'Restore', onClick: () => { nativeArchiveCalled = true; } },
+    { id: 'delete', label: 'Delete Permanently', onClick: () => { nativeDeleteCalled = true; } }
+  ]);
+  await btw2ArchivedMenu.find(x => x.id === 'restore').onClick();
+  await new Promise(r => setImmediate(r));
+  assert.equal(nativeArchiveCalled, false);
+  const flatAfterRestore = sandbox.VWc({ groupBy: 'project', groups, onlyShowFirstFewConvos: {} });
+  assert.equal(flatAfterRestore.some(x => x.cascadeId === 'btw-2'), true, 'restored /btw returns to active sidebar');
+
+  await btw2Menu.find(x => x.id === 'delete').onClick();
+  await new Promise(r => setImmediate(r));
+  assert.equal(nativeDeleteCalled, false);
+  assert.ok(rpcCalls.some(c => c.method === 'chatTree.deleteAside' && c.payload.conversationId === 'btw-2'));
+  adapter.hydrateBtwSummaries();
+  const flatAfterDelete = sandbox.VWc({ groupBy: 'project', groups, onlyShowFirstFewConvos: {} });
+  assert.equal(flatAfterDelete.some(x => x.cascadeId === 'btw-2'), false, 'deleted /btw never resurrects after hydrate');
   assert.equal(forkedCalls[0].sourceCascadeId, 'btw-1');
   assert.ok(deletedIds.includes('btw-1'));
   assert.equal(navigations.at(-1)?.newId, 'promoted-btw-1');

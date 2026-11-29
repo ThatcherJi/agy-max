@@ -13,6 +13,8 @@
     let projectOverrides = {};
     let foldedSet = new Set();
     let detachedSet = new Set();
+    let archivedSet = new Set();
+    let deletedSet = new Set();
     let btwMetaMap = {};
     let knownSideQuestions = new Set();
     let seededInitialSideQuestions = false;
@@ -86,6 +88,9 @@
           margin-left: 16px !important;
           width: calc(100% - 16px) !important;
           padding-left: 8px !important;
+        }
+        [data-sidebar-row-id][data-agy-btw-child="1"] [data-testid="conversation-pin-button"] {
+          display: none !important;
         }
         [data-sidebar-row-id][data-agy-btw-parent="1"]:not([style*="position"]) {
           position: relative;
@@ -188,9 +193,24 @@
       const prevSync = inStoreSync;
       inStoreSync = true;
       try {
+        env.adapter?.setBtwPersistenceHooks?.({
+          onArchiveAside: (sqId, archived) => {
+            if (archived) archivedSet.add(sqId);
+            else archivedSet.delete(sqId);
+            return env.request?.('chatTree.setAsideArchived', { conversationId: sqId, archived: Boolean(archived) });
+          },
+          onDeleteAside: (sqId, parentId) => {
+            deletedSet.add(sqId);
+            archivedSet.delete(sqId);
+            delete btwMetaMap[sqId];
+            return env.request?.('chatTree.deleteAside', { conversationId: sqId, parentConversationId: parentId || '' });
+          }
+        });
         env.adapter?.setBtwTreeState?.({
           foldedIds: [...foldedSet],
           detachedIds: [...detachedSet],
+          archivedIds: [...archivedSet],
+          deletedIds: [...deletedSet],
           btwMeta: btwMetaMap
         });
         if (enabledBtw) {
@@ -222,7 +242,11 @@
       try {
         const res = await env.request('chatTree.btwMeta', {});
         if (disposed || !res?.btwMeta) return;
-        btwMetaMap = { ...btwMetaMap, ...res.btwMeta };
+        const nextMeta = {};
+        for (const [k, v] of Object.entries({ ...btwMetaMap, ...res.btwMeta })) {
+          if (!deletedSet.has(k) && !detachedSet.has(k)) nextMeta[k] = v;
+        }
+        btwMetaMap = nextMeta;
         env.adapter?.setBtwTreeState?.({ btwMeta: btwMetaMap });
         env.adapter?.hydrateBtwSummaries?.(btwMetaMap);
         scheduleDecorate();
@@ -249,7 +273,10 @@
         projectOverrides = res?.projectOverrides && typeof res.projectOverrides === 'object' ? { ...res.projectOverrides } : {};
         foldedSet = new Set(Array.isArray(res?.foldedAsides) ? res.foldedAsides : []);
         detachedSet = new Set(Array.isArray(res?.detachedAsides) ? res.detachedAsides : []);
+        archivedSet = new Set(Array.isArray(res?.archivedAsides) ? res.archivedAsides : []);
+        deletedSet = new Set(Array.isArray(res?.deletedAsides) ? res.deletedAsides : []);
         btwMetaMap = res?.btwMeta && typeof res.btwMeta === 'object' ? { ...res.btwMeta } : {};
+        for (const id of deletedSet) delete btwMetaMap[id];
         for (const id of Object.keys(btwMetaMap)) knownSideQuestions.add(id);
         hydrated = true;
         pushAdapterState();
@@ -500,6 +527,69 @@
           title: ui('移动会话失败', 'Failed to move conversation'),
           message: err?.message || '',
           tag: 'agy-move-project-err'
+        });
+        return false;
+      }
+    }
+
+    async function archiveSideConversation(sqId, archived = true) {
+      if (!sqId) return false;
+      const snap = env.adapter?.btwTreeSnapshot?.() || {};
+      const parentId = snap.parentByChild?.[sqId] || btwMetaMap[sqId]?.parentId || '';
+      const nextArch = Boolean(archived);
+      try {
+        if (nextArch) {
+          closeRightSideQuestionTab(sqId, parentId);
+          archivedSet.add(sqId);
+        } else {
+          archivedSet.delete(sqId);
+        }
+        await env.adapter?.archiveBtwConversation?.(sqId, nextArch);
+        pushAdapterState();
+        await env.request?.('chatTree.setAsideArchived', { conversationId: sqId, archived: nextArch }).catch(() => {});
+        scheduleDecorate();
+        env.notify?.({
+          title: nextArch
+            ? ui('已归档侧边对话', 'Archived side chat')
+            : ui('已恢复侧边对话', 'Restored side chat'),
+          tag: 'agy-btw-archive-ok'
+        });
+        return true;
+      } catch (err) {
+        env.notify?.({
+          title: nextArch
+            ? ui('归档侧边对话失败', 'Failed to archive side chat')
+            : ui('恢复侧边对话失败', 'Failed to restore side chat'),
+          message: err?.message || '',
+          tag: 'agy-btw-archive-err'
+        });
+        return false;
+      }
+    }
+
+    async function deleteSideConversation(sqId) {
+      if (!sqId) return false;
+      const snap = env.adapter?.btwTreeSnapshot?.() || {};
+      const parentId = snap.parentByChild?.[sqId] || btwMetaMap[sqId]?.parentId || '';
+      try {
+        closeRightSideQuestionTab(sqId, parentId);
+        deletedSet.add(sqId);
+        archivedSet.delete(sqId);
+        delete btwMetaMap[sqId];
+        await env.adapter?.deleteBtwConversation?.(sqId, parentId);
+        pushAdapterState();
+        await env.request?.('chatTree.deleteAside', { conversationId: sqId, parentConversationId: parentId }).catch(() => {});
+        scheduleDecorate();
+        env.notify?.({
+          title: ui('已删除侧边对话', 'Deleted side chat'),
+          tag: 'agy-btw-delete-ok'
+        });
+        return true;
+      } catch (err) {
+        env.notify?.({
+          title: ui('删除侧边对话失败', 'Failed to delete side chat'),
+          message: err?.message || '',
+          tag: 'agy-btw-delete-err'
         });
         return false;
       }
@@ -974,9 +1064,44 @@
         return;
       }
       if (disposed || !enabledBtw) return;
+      const anyRowWrap = e.target?.closest?.('[data-sidebar-row-id]');
+      if (anyRowWrap) {
+        const rawRowId = anyRowWrap.getAttribute('data-sidebar-row-id') || '';
+        const sqCid = rawRowId.endsWith('__pinned') ? rawRowId.slice(0, -8) : rawRowId;
+        const snap = env.adapter?.btwTreeSnapshot?.() || {};
+        const isBtwRow = anyRowWrap.getAttribute('data-agy-btw-child') === '1'
+          || Boolean(sqCid && (snap.parentByChild?.[sqCid] || archivedSet.has(sqCid) || btwMetaMap[sqCid]));
+        if (isBtwRow && sqCid) {
+          const archBtn = e.target?.closest?.('[data-testid="conversation-archive-button"]');
+          if (archBtn) {
+            e.preventDefault?.();
+            e.stopPropagation?.();
+            e.stopImmediatePropagation?.();
+            void archiveSideConversation(sqCid, true);
+            return;
+          }
+          const restoreBtn = e.target?.closest?.('[data-testid="conversation-restore-button"]');
+          if (restoreBtn) {
+            e.preventDefault?.();
+            e.stopPropagation?.();
+            e.stopImmediatePropagation?.();
+            void archiveSideConversation(sqCid, false);
+            return;
+          }
+          const delBtn = e.target?.closest?.('[data-testid="conversation-delete-button"]');
+          if (delBtn) {
+            e.preventDefault?.();
+            e.stopPropagation?.();
+            e.stopImmediatePropagation?.();
+            void deleteSideConversation(sqCid);
+            return;
+          }
+        }
+      }
       const rowWrap = e.target?.closest?.('[data-sidebar-row-id][data-agy-btw-child="1"]');
       if (!rowWrap || e.target?.closest?.('.agy-row-actions, [role="menu"]')) return;
-      const sqId = rowWrap.getAttribute('data-sidebar-row-id') || '';
+      const rawId = rowWrap.getAttribute('data-sidebar-row-id') || '';
+      const sqId = rawId.endsWith('__pinned') ? rawId.slice(0, -8) : rawId;
       if (!sqId) return;
       const snap = env.adapter?.btwTreeSnapshot?.() || {};
       const parentId = snap.parentByChild?.[sqId] || '';
@@ -1034,15 +1159,34 @@
       clearDropHighlight();
     }
 
-    // Only /btw child conversations get extra menu actions ("独立为主对话" / "回到主对话").
-    // Project reassignment uses direct sidebar drag-and-drop only — no right-click Move submenu.
+    // Only /btw child conversations get extra menu actions ("独立为主对话" / "回到主对话")
+    // and override native Archive / Restore / Delete (since Antigravity omits SIDE_QUESTION from conversation_summaries.db).
     function extendConversationMenu(id, menuOptions, items) {
-      if (!id || !Array.isArray(items) || menuOptions?.isArchived) return items;
+      if (!id || !Array.isArray(items)) return items;
+      const snap = enabledBtw ? (env.adapter?.btwTreeSnapshot?.() || {}) : {};
+      const parentId = enabledBtw ? (snap.parentByChild?.[id] || btwMetaMap[id]?.parentId || '') : '';
+      const isBtw = Boolean(enabledBtw && (parentId || archivedSet.has(id)));
+
+      if (menuOptions?.isArchived) {
+        if (!isBtw) return items;
+        return items.map(it => {
+          if (it?.id === 'restore') return { ...it, onClick: () => { void archiveSideConversation(id, false); } };
+          if (it?.id === 'delete') return { ...it, onClick: () => { void deleteSideConversation(id); } };
+          return it;
+        });
+      }
+
       let result = enabledMove ? items.filter(it => it?.id !== 'move-to-project') : items;
 
-      if (enabledBtw) {
-        const snap = env.adapter?.btwTreeSnapshot?.() || {};
-        const parentId = snap.parentByChild?.[id] || '';
+      if (isBtw) {
+        result = result
+          .filter(it => it?.id !== 'pin')
+          .map(it => {
+            if (it?.id === 'archive') return { ...it, onClick: () => { void archiveSideConversation(id, true); } };
+            if (it?.id === 'restore') return { ...it, onClick: () => { void archiveSideConversation(id, false); } };
+            if (it?.id === 'delete') return { ...it, onClick: () => { void deleteSideConversation(id); } };
+            return it;
+          });
         if (parentId) {
           const btwItems = [];
           if (!result.some(it => it?.id === 'agy-btw-detach')) {
@@ -1108,6 +1252,8 @@
       sync,
       toggleParentFolded,
       moveConversation,
+      archiveSideConversation,
+      deleteSideConversation,
       detachSideConversation,
       extendConversationMenu,
       dispose() {
@@ -1121,6 +1267,7 @@
         unsubStore = null;
         styleEl?.remove?.();
         styleEl = null;
+        env.adapter?.setBtwPersistenceHooks?.(null);
         env.adapter?.setBtwSubtree?.(false);
       }
     };

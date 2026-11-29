@@ -248,6 +248,14 @@ export async function registerModule(bus, ctx) {
     return chatTree.detachAside(request.conversationId);
   });
 
+  bus.registerRpc('chat-flow', 'chatTree.setAsideArchived', request => {
+    return chatTree.setAsideArchived(request.conversationId, request.archived);
+  });
+
+  bus.registerRpc('chat-flow', 'chatTree.deleteAside', request => {
+    return chatTree.deleteAside(request.conversationId, request.parentConversationId);
+  });
+
   bus.registerRpc('chat-flow', 'beta.', async (request, rpcCtx = {}) => {
     const clientKey = rpcCtx.clientId || 'default';
     const clientTranslateAborts = getClientMap(translateAbortsByClient, clientKey);

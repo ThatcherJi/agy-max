@@ -530,7 +530,7 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   assert.ok(findByTestId(pageTree, 'agy-ai-providers-list'), 'rendered saved Anthropic provider row');
   assert.equal(collectText(pageTree).includes('\u00b7'), false, 'must never contain middle dot separator');
 
-  // Telemetry category exposes quiet/compact composer controls & quota window selector
+  // Telemetry category exposes quiet/compact composer controls & quota window selector (cache moved to 'context')
   storage.set('agy-max:settings-cat', 'telemetry');
   states = [];
   const p2 = makePanels();
@@ -539,8 +539,43 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   assert.ok(findByTestId(telTree, 'agy-setting-row-composerIndicatorCompact'));
   assert.ok(findByTestId(telTree, 'agy-setting-row-composerQuota'));
   assert.ok(findByTestId(telTree, 'agy-setting-row-composerQuotaWindow'));
-  assert.ok(findByTestId(telTree, 'agy-setting-row-composerCachePill'));
-  assert.ok(findByTestId(telTree, 'agy-setting-row-cacheKeepAlive'));
+  assert.equal(findByTestId(telTree, 'agy-setting-row-composerCachePill'), null);
+
+  // Dedicated 'context' category ('上下文与缓存') unifies cache warmth, Page-1 prefixLock, keep-alive thresholds, and contextLimit
+  storage.set('agy-max:settings-cat', 'context');
+  states = [];
+  const pCtx = makePanels();
+  const ctxCatTree = renderTree(pCtx.Settings);
+  assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-composerCachePill'));
+  assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-prefixLock'));
+  assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-cacheKeepAlive'));
+  assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-cacheKeepAliveMinTokens'));
+  assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-cacheKeepAliveMaxPings'));
+  assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-cacheHotCompactMinTokens'));
+  assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-contextLimit'));
+  assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-actualMaxTokens'));
+  assert.equal(collectText(ctxCatTree).includes('\u00b7'), false);
+
+  // Verify the 3 numeric fill-in inputs pre-fill recommended defaults and commit custom values (including 0 for off)
+  const minInput = findByTestId(ctxCatTree, 'agy-cache-keepalive-min-tokens');
+  const pingsInput = findByTestId(ctxCatTree, 'agy-cache-keepalive-max-pings');
+  const compactInput = findByTestId(ctxCatTree, 'agy-cache-hot-compact-min-tokens');
+  assert.equal(minInput.props.defaultValue, '150');
+  assert.equal(pingsInput.props.defaultValue, '3');
+  assert.equal(compactInput.props.defaultValue, '280');
+  minInput.props.onBlur({ target: { value: '185' } });
+  assert.equal(curOpts.cacheKeepAliveMinTokens, 185000);
+  pingsInput.props.onBlur({ target: { value: '4' } });
+  assert.equal(curOpts.cacheKeepAliveMaxPings, 4);
+  compactInput.props.onBlur({ target: { value: '0' } });
+  assert.equal(curOpts.cacheHotCompactMinTokens, 0);
+
+  // Renamed 'beta' category ('数据') no longer holds contextLimit
+  storage.set('agy-max:settings-cat', 'beta');
+  states = [];
+  const pBeta = makePanels();
+  const betaCatTree = renderTree(pBeta.Settings);
+  assert.equal(findByTestId(betaCatTree, 'agy-setting-row-contextLimit'), null);
 
   // 2. Verify native-ui.js pinOverview narrow-window breakpoint override & Md3WavyBar quota trigger
   let overviewBp = 'small';
@@ -660,8 +695,10 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   assert.ok(ringMount, 'expected composer under-strip root');
   const stripTree = expand(ringMount.tree);
   assert.ok(findByTestId(stripTree, 'agy-cache-pill-trigger'), 'rendered composer thermal cache pill');
-  assert.ok(findByTestId(stripTree, 'agy-cache-popover'), 'rendered cache keep-alive popover');
-  assert.ok(findByTestId(stripTree, 'agy-cache-keepalive-toggle'), 'rendered auto keep-alive toggle inside popover');
+  assert.ok(findByTestId(stripTree, 'agy-cache-popover'), 'rendered cache warmth popover');
+  assert.ok(findByTestId(stripTree, 'agy-cache-pop-desc'), 'rendered plain-language implicit cache explanation');
+  assert.equal(findByTestId(stripTree, 'agy-cache-keepalive-toggle'), null, 'no settings toggle inside status popover');
+  assert.equal(findByTestId(stripTree, 'agy-cache-pop-config'), null, 'no settings selects inside status popover');
   const ctxTrigger = findByTestId(stripTree, 'agy-context-ring-trigger');
   assert.equal(ctxTrigger.props['data-indicator-tone'], 'muted');
   assert.equal(ctxTrigger.props['data-indicator-compact'], 'true');
