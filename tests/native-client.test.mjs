@@ -1169,9 +1169,21 @@ test('installRequestOverrides fails soft when conversation service is unmounted 
   assert.equal(sentPayloads.length, 1);
   assert.equal(sentPayloads[0].cascadeConfig.checkpointConfig.maxTokenLimit, 500000);
   assert.deepEqual(
-    Array.from(sentPayloads[0].cascadeConfig.plannerConfig.promptSectionCustomizationConfig.appendPromptSections, p => p.title),
+    Array.from(sentPayloads[0].plannerConfig?.promptSectionCustomizationConfig?.appendPromptSections || sentPayloads[0].cascadeConfig.plannerConfig.promptSectionCustomizationConfig.appendPromptSections, p => p.title),
     ['powertools_stage_updates', 'powertools_efficient_io', 'powertools_pragmatic_coding']
   );
+
+  // If React recreates the conversation service provider after cold-start auth hydration, ensureRequestHook rebinds cleanly
+  const rebuiltPayloads = [];
+  const rebuiltService = {
+    forkConversation() {},
+    async sendUserCascadeMessage(payload) { rebuiltPayloads.push(payload); return payload; }
+  };
+  currentElement = { '__reactFiber$rebuilt': { tag: 10, type: {}, memoizedProps: { value: rebuiltService }, return: null } };
+  adapter.ensureRequestHook(currentElement);
+  await rebuiltService.sendUserCascadeMessage({ cascadeId: 'conv-rebuilt', items: [{ chunk: { case: 'text', value: 'after-auth' } }] });
+  assert.equal(rebuiltPayloads.length, 1);
+  assert.equal(rebuiltPayloads[0].cascadeConfig.checkpointConfig.maxTokenLimit, 500000);
 
   adapter.dispose();
   assert.equal(context.sjc, nativeResolve);
