@@ -102,6 +102,19 @@ export async function registerModule(bus, ctx) {
     };
   };
 
+  // Shared by thinking and activity translation: engine name plus AI config when the engine is 'ai'.
+  const resolveTranslateEngine = cur => {
+    const engine = cur.betaThinkingEngine === 'ai' ? 'ai' : 'free';
+    if (engine !== 'ai') return { ok: true, engine, aiConfig: null };
+    const resolved = resolveModelConfig((cur.betaAiTranslateModel || cur.betaAiModel || '').trim());
+    if (!resolved.ok) return { ok: false, engine, code: resolved.code, error: resolved.error };
+    return {
+      ok: true,
+      engine,
+      aiConfig: { provider: resolved.protocol, baseUrl: resolved.baseUrl, model: resolved.model, apiKey: resolved.apiKey }
+    };
+  };
+
   const resolveProviderEndpoint = request => {
     const providerId = typeof request?.providerId === 'string' ? request.providerId.trim() : '';
     let protocol;
@@ -376,20 +389,9 @@ export async function registerModule(bus, ctx) {
         ? request.targetLang.trim()
         : (cur.language || 'zh-CN');
       const contextPrev = typeof request.contextPrev === 'string' ? request.contextPrev : '';
-      const engine = cur.betaThinkingEngine === 'ai' ? 'ai' : 'free';
-      let aiConfig = null;
-      if (engine === 'ai') {
-        const aiModelRef = (cur.betaAiTranslateModel || cur.betaAiModel || '').trim();
-        const resolved = resolveModelConfig(aiModelRef);
-        if (!resolved.ok) {
-          return { ok: false, text: '', cached: false, engineUsed: engine, code: resolved.code, error: resolved.error };
-        }
-        aiConfig = {
-          provider: resolved.protocol,
-          baseUrl: resolved.baseUrl,
-          model: resolved.model,
-          apiKey: resolved.apiKey
-        };
+      const { ok: engineOk, engine, aiConfig, code, error } = resolveTranslateEngine(cur);
+      if (!engineOk) {
+        return { ok: false, text: '', cached: false, engineUsed: engine, code, error };
       }
       const { ctrl, release } = registerClientAbort(clientTranslateAborts, reqId);
       let pendingAcc = '';
@@ -460,6 +462,56 @@ export async function registerModule(bus, ctx) {
         aborted = true;
       }
       return { ok: true, aborted };
+    }
+
+    if (request.method === 'beta.translateBatch') {
+      const cur = ctx.settings.get();
+      if (cur.betaThinkingTranslate !== true || cur.betaActivityTranslate !== true) {
+        return { ok: false, results: [], code: 'disabled', error: '同步翻译步骤与命令摘要未启用' };
+      }
+      // Trust boundary: the renderer sends at most 16 short rows per request.
+      const texts = (Array.isArray(request.texts) ? request.texts : [])
+        .slice(0, 16)
+        .map(t => (typeof t === 'string' ? t.slice(0, 500) : ''));
+      if (!texts.length) return { ok: true, results: [], engineUsed: '' };
+      const reqId = typeof request.reqId === 'string' && request.reqId.trim() ? request.reqId.trim() : `trb-${Date.now()}`;
+      const targetLang = typeof request.targetLang === 'string' && request.targetLang.trim()
+        ? request.targetLang.trim()
+        : (cur.language || 'zh-CN');
+      const { ok: engineOk, engine, aiConfig, code, error } = resolveTranslateEngine(cur);
+      if (!engineOk) return { ok: false, results: [], engineUsed: engine, code, error };
+      const { ctrl, release } = registerClientAbort(clientTranslateAborts, reqId);
+      try {
+        const res = await thinkingTranslator.translateBatch({
+          items: texts,
+          targetLang,
+          engine,
+          aiConfig,
+          signal: ctrl.signal
+        });
+        return {
+          ok: true,
+          results: (Array.isArray(res?.results) ? res.results : []).map(r => ({
+            text: typeof r?.text === 'string' ? r.text : '',
+            cached: Boolean(r?.cached),
+            skipped: Boolean(r?.skipped)
+          })),
+          engineUsed: engine
+        };
+      } catch (err) {
+        if (err?.name === 'AbortError' || err?.code === 'ABORT_ERR' || ctrl.signal.aborted) {
+          return { ok: false, aborted: true, results: [], engineUsed: engine, error: 'Request aborted' };
+        }
+        return {
+          ok: false,
+          results: [],
+          engineUsed: engine,
+          code: err?.code || 'translate-failed',
+          error: redactSecret(err?.message || '翻译失败', aiConfig?.apiKey || '')
+        };
+      } finally {
+        release();
+      }
     }
 
     if (request.method === 'beta.clearTranslateCache') {

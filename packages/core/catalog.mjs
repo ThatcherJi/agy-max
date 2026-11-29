@@ -39,7 +39,7 @@ export const MODULE_CATALOG = Object.freeze([
       'stageUpdates', 'efficientIO', 'pragmaticCoding', 'effortSlider',
       'effortMemory', 'codeBlockFold', 'railHoverOutline', 'inlineStepDiff',
       'omniViewer', 'linkTarget', 'quickContextMenu', 'contextLimit',
-      'betaThinkingTranslate', 'betaThinkingEngine', 'betaThinkingDisplay', 'betaThinkingTrigger',
+      'betaThinkingTranslate', 'betaActivityTranslate', 'betaThinkingEngine', 'betaThinkingDisplay', 'betaThinkingTrigger',
       'betaComposerPredict', 'betaAiModel', 'betaAiTranslateModel', 'betaAiPredictModel',
       'chatModeBeta', 'homeStudio'
     ]),
