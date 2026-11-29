@@ -867,6 +867,109 @@ test('conversationDirectory and workspaceUri classify running, unread, projects,
   assert.equal(dir.projects.length, 2);
 });
 
+test('hydrateBtwSummaries clears running status once /btw finishes and conversationDirectory respects split panes', () => {
+  const summaries = {
+    'main-parent': {
+      status: 1,
+      summary: 'Daily upstream check',
+      lastModifiedTime: { seconds: 500 },
+      annotations: {
+        lastUserViewTime: { seconds: 500 },
+        sideQuestionCascadeIds: ['btw-sec'],
+        sideQuestionTitles: { 'btw-sec': 'Security scan fix' }
+      },
+      trajectoryMetadata: { projectId: 'proj-a' }
+    },
+    'split-right': {
+      status: 1,
+      summary: 'Second pane chat',
+      lastModifiedTime: { seconds: 600 },
+      annotations: { lastUserViewTime: { seconds: 300 } },
+      trajectoryMetadata: { projectId: 'proj-a' }
+    }
+  };
+  let btwExecStatus = 2;
+  let btwMounted = true;
+  const reduxState = {
+    trajectorySummaries: { summaries, externalSummaries: {} },
+    conversation: { localLastViewedTimes: {} },
+    multiConvoLayout: {
+      rootNode: {
+        type: 'split',
+        children: [
+          { type: 'pane', id: 'p1', cascadeId: 'main-parent' },
+          { type: 'pane', id: 'p2', cascadeId: 'split-right' }
+        ]
+      }
+    }
+  };
+  const reduxStore = {
+    getState: () => reduxState,
+    dispatch(action) {
+      if (action.type === 'trajectorySummaries/applyStreamBatch') {
+        for (const [cid, proto] of action.payload.updates) summaries[cid] = proto;
+      }
+    }
+  };
+  const storeFiber = { tag: 10, type: {}, memoizedProps: { value: { store: reduxStore } }, return: null };
+  const makeBtwInput = () => ({
+    '__reactFiber$btw': {
+      tag: 10,
+      type: {},
+      memoizedProps: {
+        value: {
+          store: reduxStore,
+          cascadeContext: {
+            state: {
+              agentStateProvider: {
+                getState: () => ({
+                  conversationId: 'btw-sec',
+                  status: btwExecStatus,
+                  turns: [{ startStepIndex: 0 }]
+                })
+              }
+            }
+          }
+        }
+      },
+      return: null
+    }
+  });
+  const context = vm.createContext({
+    document: {
+      querySelector: () => ({ '__reactFiber$f': storeFiber }),
+      querySelectorAll: sel => (btwMounted && sel.includes('Message input') ? [makeBtwInput()] : [])
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+  adapter.setBtwSubtree(true);
+
+  // 1. While /btw is actively running (status 2), both summary and directory report it running
+  let dir = adapter.conversationDirectory('main-parent', true);
+  assert.equal(summaries['btw-sec'].status, 2);
+  assert.deepEqual(Array.from(dir.running, r => r.id), ['btw-sec']);
+  // Split-view second pane ('split-right') is actively visible, so it is marked viewing and excluded from unread
+  assert.equal(dir.byId['split-right'].viewing, true);
+  assert.equal(dir.byId['split-right'].unread, false);
+  assert.equal(adapter.unreadCount('main-parent', true), 0);
+
+  // 2. When /btw finishes (status 1), conversationDirectory refreshes hydrateBtwSummaries and clears running status (no self-latch!)
+  btwExecStatus = 1;
+  dir = adapter.conversationDirectory('main-parent', true);
+  assert.equal(summaries['btw-sec'].status, 1);
+  assert.deepEqual(Array.from(dir.running, r => r.id), []);
+
+  // 3. Even if /btw unmounts while previously synthesized as running, it falls back to idle once unmounted
+  btwExecStatus = 2;
+  adapter.hydrateBtwSummaries();
+  assert.equal(summaries['btw-sec'].status, 2);
+  btwMounted = false;
+  dir = adapter.conversationDirectory('main-parent', true);
+  assert.equal(summaries['btw-sec'].status, 1);
+  assert.deepEqual(Array.from(dir.running, r => r.id), []);
+});
+
 test('recent workspaces deduplicate Windows drive letter case and retain the latest raw URI', () => {
   const summaries = Object.fromEntries([
     ['older', 'file:///C:/repo', 10],

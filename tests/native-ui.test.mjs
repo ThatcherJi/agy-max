@@ -961,6 +961,124 @@ test('Priority view records conversations within selected past time window wheth
   }
 });
 
+test('clicking a hover-prefetched unread Priority item clears its unread dot immediately and stays read on quick switch', async () => {
+  const p = page(true);
+  p.context.location.pathname = '/c/conv-current';
+  let activeIdInRouter = 'conv-current';
+  const renderedTrees = new Map();
+  p.context.React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    useSyncExternalStore: () => 0,
+    useEffect: () => {},
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useRef: v => ({ current: v })
+  };
+  p.context.ReactDOM = {
+    createRoot(mount) {
+      return {
+        render(tree) { renderedTrees.set(mount.dataset?.agyPowertoolsRoot, tree); },
+        unmount() { renderedTrees.delete(mount.dataset?.agyPowertoolsRoot); }
+      };
+    }
+  };
+  const records = {
+    'conv-current': { id: 'conv-current', title: 'Current chat', projectName: 'agy-max', running: false, unread: false, updatedAtMs: Date.now() - 20_000 },
+    'conv-daily': { id: 'conv-daily', title: 'Agy-max 上游分支每日更新检查', projectId: 'proj-daily', projectName: 'agy-max', running: false, unread: true, updatedAtMs: Date.now() - 60_000 },
+    'conv-split': { id: 'conv-split', title: 'Split pane chat', projectName: 'agy-max', running: false, unread: false, viewing: true, updatedAtMs: Date.now() - 30_000 }
+  };
+  p.context.__agyInitialPriorityState = {
+    open: true,
+    entries: [
+      ['conv-daily', { attentionState: 'unread', updatedAtMs: records['conv-daily'].updatedAtMs, retainedSinceMs: records['conv-daily'].updatedAtMs, nativeUnread: false, title: records['conv-daily'].title, projectId: 'proj-daily', projectName: 'agy-max' }],
+      ['conv-split', { attentionState: 'unread', updatedAtMs: records['conv-split'].updatedAtMs, retainedSinceMs: records['conv-split'].updatedAtMs, nativeUnread: false, title: records['conv-split'].title, projectName: 'agy-max' }]
+    ]
+  };
+  p.context.__agyInitialSettings = { enabled: true, sidebarFocusBell: true, priorityWindow: '24h', priorityMaxItems: 5 };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    if (req.method === 'state') {
+      queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, {
+        conversationId: req.conversationId,
+        turns: [{ stepIndexStart: 0, stepIndexEnd: 2, promptTitle: 'Daily check', assistantPreview: '已经全部搞定啦' }]
+      }));
+    } else if (req.method === 'settings.get') {
+      queueMicrotask(() => p.context.__agyPowertoolsReceive?.(req.id, { enabled: true, sidebarFocusBell: true, priorityWindow: '24h', priorityMaxItems: 5 }));
+    }
+  };
+  p.context.__agyNativeAdapter = {
+    wrap: el => el,
+    installPage: () => true,
+    onEditChange: () => () => {},
+    onGoalDetected: () => () => {},
+    activateConversationPane: () => true,
+    router: () => ({
+      state: { location: { search: {} } },
+      navigate: async ({ params }) => {
+        activeIdInRouter = params.cascadeId;
+        p.context.location.pathname = `/c/${params.cascadeId}`;
+      }
+    }),
+    conversationDirectory: (aid, focused) => ({
+      running: [],
+      unread: focused && aid === 'conv-daily' ? [] : [records['conv-daily']],
+      byId: {
+        ...records,
+        'conv-daily': { ...records['conv-daily'], unread: !(focused && aid === 'conv-daily') }
+      },
+      projects: [],
+      subagentIds: []
+    })
+  };
+  const headerRow = { insertBefore(child) { child.isConnected = true; } };
+  const searchBtn = { id: 'search', isConnected: true, parentElement: headerRow, nextSibling: null };
+  const navBlockParent = { insertBefore(child) { child.isConnected = true; } };
+  const navBlock = { isConnected: true, parentElement: navBlockParent, nextSibling: null };
+  const sidebarEl = {
+    querySelector: sel => {
+      if (sel.includes('Search')) return searchBtn;
+      if (sel === '[data-testid="sidebar-navigation-items"]') return navBlock;
+      return null;
+    }
+  };
+  p.context.getComputedStyle = () => ({ display: 'flex' });
+  p.document.querySelector = sel => {
+    if (sel.includes('Open Conversation Picker')) return searchBtn;
+    if (sel.includes('Sidebar')) return sidebarEl;
+    return null;
+  };
+
+  vm.runInContext(source, p.context);
+  p.context.__agyPowertools.syncPriorityItems({ activeId: 'conv-current', focused: true });
+
+  // Split-pane visible chat ('conv-split' with viewing=true) is immediately cleared to idle
+  const renderFocus = () => renderedTrees.get('sidebar-focus').type(renderedTrees.get('sidebar-focus').props);
+  let rows = renderFocus().children[1].children[0];
+  const splitRow = rows.find(r => r.props['data-conversation-id'] === 'conv-split');
+  assert.equal(splitRow.props['data-attention-state'], 'idle');
+
+  // Hover-prefetch 'conv-daily' so stateCache already contains it before clicking
+  let dailyRow = rows.find(r => r.props['data-conversation-id'] === 'conv-daily');
+  assert.equal(dailyRow.props['data-attention-state'], 'unread');
+  dailyRow.props.onPointerEnter();
+  await new Promise(r => setTimeout(r, 5));
+
+  // Clicking 'conv-daily' synchronously clears its unread dot on the same tick without waiting for 2s poll
+  dailyRow.props.onClick();
+  rows = renderFocus().children[1].children[0];
+  dailyRow = rows.find(r => r.props['data-conversation-id'] === 'conv-daily');
+  assert.equal(dailyRow.props['data-attention-state'], 'idle');
+  assert.equal(dailyRow.children[0].children.some(c => c?.props?.['data-testid'] === 'agy-priority-unread-dot'), false);
+
+  // Even if the user immediately clicks away (<2s) while native lastUserViewTime has not settled yet, 'conv-daily' stays idle
+  await new Promise(r => setTimeout(r, 5));
+  assert.equal(activeIdInRouter, 'conv-daily');
+  p.context.location.pathname = '/c/conv-current';
+  const afterSwitch = p.context.__agyPowertools.syncPriorityItems({ activeId: 'conv-current', focused: true });
+  assert.equal(afterSwitch.items.find(i => i.id === 'conv-daily')?.attentionState, 'idle');
+
+  p.context.__agyPowertools.dispose();
+});
+
 test('composer under-card status strip mounts outside .surface-composer-card after card and renders Git + telemetry cleanly', async () => {
   const p = page(true);
   p.context.location.pathname = '/c/conv-under';
