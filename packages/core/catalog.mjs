@@ -60,13 +60,13 @@ export const MODULE_CATALOG = Object.freeze([
     }),
     settingsKeys: Object.freeze([
       'auxFileTree', 'gitStatusPill', 'fileContextMenu', 'externalEditor',
-      'sessionSearch', 'sessionSearchShortcut', 'sidebarProjectPin',
+      'sessionSearch', 'sessionSearchShortcut', 'sidebarProjectPin', 'sidebarProjectPartitions',
       'sidebarProjectLimit', 'sidebarFocusBell', 'priorityWindow',
       'priorityMaxItems', 'priorityVisibleRows', 'taskbarBadge', 'agyFast'
     ]),
     clientHelpers: Object.freeze([]),
-    clientScripts: Object.freeze(['aux-file-tree.js']),
-    dataFiles: Object.freeze(['priority.json', 'recent-workspaces.json'])
+    clientScripts: Object.freeze(['aux-file-tree.js', 'native-project-partitions.js']),
+    dataFiles: Object.freeze(['priority.json', 'recent-workspaces.json', 'project-partitions.json'])
   }),
   Object.freeze({
     id: 'i18n',
