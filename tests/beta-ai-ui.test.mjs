@@ -556,7 +556,8 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
       const req = JSON.parse(raw);
       queueMicrotask(() => uiCtx.__agyPowertoolsReceive(req.id, req.method === 'settings.get'
         ? uiCtx.__agyInitialSettings
-        : { conversationId: 'conv-pin', contextWindow: { usedPercent: 91, categories: [] }, telemetry: { latestTps: 88 }, turns: [] }));
+        : { conversationId: 'conv-pin', contextWindow: { usedPercent: 91, categories: [] }, telemetry: { latestTps: 88, tps: 60 }, turns: [],
+            requests: [{ tps: 40, model: 'Gemini 4 Carbon', timestampMs: 1 }, { tps: null }, { tps: 52 }, { tps: 88 }] }));
     }
   });
   vm.runInContext(nativeUiSource, uiCtx);
@@ -584,6 +585,8 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   assert.equal(quotaTrigger.props['data-percent'], '18');
   assert.ok(findByTestId(stripTree, 'agy-md3-wavy-bar'), 'expected Material 3 wavy quota bar inside popover');
   assert.ok(findByTestId(stripTree, 'agy-composer-quota-win-picker'), 'expected independent window picker inside popover');
+  assert.ok(findByTestId(stripTree, 'agy-throughput-sparkline'), 'expected recent speed sparkline in session stats');
+  assert.ok(findByTestId(stripTree, 'agy-spark-avg-line'), 'expected dashed average line');
 
   uiCtx.__agyPowertools.dispose();
 
