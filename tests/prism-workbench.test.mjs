@@ -2238,5 +2238,22 @@ test('Codex PowerSlider: deduplicates pointerup+click on ticks and prevents back
   wb.sync();
   assert.equal(slider.querySelector('.agy-effort-val')?.textContent, '极高');
 
+  // Stage 2 (models) CSS must preserve native separator and View Usage footer while hiding slider & inline effort buttons
+  const wbStyle = document.querySelector('style[data-agy-workbench-style="1"]')?.textContent || '';
+  assert.equal(
+    wbStyle.includes('[data-agy-codex-stage="models"] > div:nth-of-type(n+2)'),
+    false,
+    'Stage 2 CSS must not hide native View Usage footer div'
+  );
+  assert.equal(
+    wbStyle.includes('[data-agy-codex-stage="models"] > [role="separator"]{display:none'),
+    false,
+    'Stage 2 CSS must not hide native footer separator'
+  );
+  assert.ok(
+    wbStyle.includes('[data-agy-codex-stage="models"] [data-testid="model-selector-effort-option"]{display:none!important}'),
+    'Stage 2 CSS should hide inline effort fallback options'
+  );
+
   wb.dispose();
 });
