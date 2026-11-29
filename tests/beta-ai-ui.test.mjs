@@ -284,6 +284,8 @@ test('native-beta-ai translates thinking blocks without touching responses, and 
   const translatedRoot = thinkBody.querySelector('[data-agy-translate-root="thinking"]');
   assert.ok(translatedRoot, 'expected thinking translation root');
   assert.ok(translatedRoot.textContent.includes('正在重试前检查代理套接字状态。'));
+  assert.equal(thinkBody.children[0], translatedRoot, 'translation must sit above the host-capped original');
+  assert.equal(translatedRoot.children[0].className, 'agy-beta-translate-bar', 'controls stay visible at the top');
   assert.equal(answerText.textContent, '代理模块检查完毕。');
 
   // Guard 1: If an inline image chip is inside editor, finishing turn MUST NOT show ghost text

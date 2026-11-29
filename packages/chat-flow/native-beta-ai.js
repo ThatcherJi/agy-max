@@ -868,9 +868,9 @@
   function buildStylesheet() {
     return `
       [${HIDDEN_SRC_ATTR}="true"]{display:none!important}
-      [${BILINGUAL_SRC_ATTR}="true"]{opacity:0.58;margin-bottom:6px;padding-bottom:6px;border-bottom:1px dashed var(--border,rgba(128,128,128,.28))}
+      [${BILINGUAL_SRC_ATTR}="true"]{opacity:0.58;margin-top:6px;padding-top:6px;border-top:1px dashed var(--border,rgba(128,128,128,.28))}
       [${TRANSLATE_ROOT_ATTR}="thinking"]{display:block;font:inherit;color:inherit;line-height:inherit}
-      [${TRANSLATE_ROOT_ATTR}="thinking"][data-agy-translate-mode="bilingual"]{margin-top:2px}
+      [${TRANSLATE_ROOT_ATTR}="thinking"][data-agy-translate-mode="bilingual"]{margin-bottom:2px}
       .agy-beta-translate-body{font:inherit;line-height:inherit;color:inherit;word-break:break-word}
       .agy-beta-translate-body > :first-child{margin-top:0}
       .agy-beta-translate-body > :last-child{margin-bottom:0}
@@ -889,7 +889,7 @@
       .agy-beta-translate-body .agy-md-pre{margin:6px 0;padding:8px 10px;border-radius:6px;background:var(--muted,rgba(128,128,128,.14));overflow-x:auto;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:.88em;line-height:1.45}
       .agy-beta-translate-body .agy-md-code{font-family:inherit;white-space:pre}
       .agy-beta-translate-body .agy-md-link{color:var(--primary,#3b82f6);text-decoration:underline;text-underline-offset:2px}
-      .agy-beta-translate-bar{display:flex;align-items:center;gap:6px;margin-top:3px;flex-wrap:wrap}
+      .agy-beta-translate-bar{display:flex;align-items:center;gap:6px;margin-bottom:3px;flex-wrap:wrap}.agy-beta-translate-bar:empty{display:none}
       .agy-beta-pill{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;margin-left:-6px;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--muted-foreground,inherit);font-size:11.5px;line-height:1.5;font-weight:var(--agy-fw-medium,500);cursor:pointer;opacity:.76;transition:opacity .15s ease,background-color .15s ease,border-color .15s ease}
       .agy-beta-pill:hover,.agy-beta-pill:focus-visible{opacity:1;background:var(--muted,rgba(128,128,128,.12));border-color:var(--border,rgba(128,128,128,.24))}
       .agy-beta-translate-bar .agy-beta-pill ~ .agy-beta-pill,.agy-beta-translate-bar .agy-beta-error ~ .agy-beta-pill{margin-left:0}
@@ -1237,12 +1237,13 @@
       const barEl = doc.createElement('div');
       barEl.className = 'agy-beta-translate-bar';
 
-      appendChildSafe(rootEl, bodyEl);
       appendChildSafe(rootEl, barEl);
+      appendChildSafe(rootEl, bodyEl);
 
+      // Host 2.36 caps thinking bodies in a scroll box; anything after the original is hidden below the fold.
       const parent = block.nativeMd.parentElement;
       if (parent && typeof parent.insertBefore === 'function') {
-        parent.insertBefore(rootEl, block.nativeMd.nextSibling || null);
+        parent.insertBefore(rootEl, block.nativeMd);
       } else {
         appendChildSafe(parent, rootEl);
       }
