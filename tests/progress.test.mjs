@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,rmSync,statSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {classifyRetryReason,readProgress,resolveTurnExecution} from '../lib/progress.mjs';
+import {classifyRetryReason,parseUpdateSteps,readProgress,resolveTurnExecution} from '../lib/progress.mjs';
 
 test('native execution outranks request errors and intermediate text, with conversation and turn guards',()=>{
   const turn={stepIndexStart:10,status:'error',completedAtMs:2000},execution={conversationId:'current',turnStartStepIndex:10,status:2,terminationReason:1};
@@ -190,5 +190,31 @@ test('readProgress reports subagent, background, and woken live phases accuratel
       live:{waiting:false,lastCase:'plannerResponse',lastStatus:2,hasThinking:true,hasResponse:true,toolCallCount:0,toolName:''}
     });
     assert.equal(pWokenLive.phase,'streaming');
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('native update_steps checklist is parsed and wins over task.md only when more recent',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'agy-native-steps-'));
+  try{
+    mkdirSync(join(dir,'brain','conv'),{recursive:true});
+    const mdPath=join(dir,'brain','conv','task.md');
+    writeFileSync(mdPath,'- [ ] Markdown item\n');
+    const mdMs=statSync(mdPath).mtimeMs;
+    const update=steps=>[{step_index:3,type:'PLANNER_RESPONSE',tool_calls:[{name:'update_steps',args:{steps}}]}];
+    const native=update([{title:'Plan',status:'done'},{title:'Build',status:'in_progress'},{title:'Skip me',status:'skipped'},{title:' ',status:'done'}]);
+    assert.deepEqual(parseUpdateSteps(native).tasks,[{title:'Plan',status:'complete'},{title:'Build',status:'running'},{title:'Skip me',status:'skipped'}]);
+    // Arguments may arrive as a JSON string; an unparsable list is ignored.
+    const encoded=update(JSON.stringify([{title:'Json',status:'failed'}]));
+    assert.deepEqual(parseUpdateSteps(encoded).tasks,[{title:'Json',status:'failed'}]);
+    assert.deepEqual(parseUpdateSteps(update('{bad json')).tasks,[]);
+    const older=readProgress(dir,'conv',[],native,Date.now(),{times:new Map([[3,{createdMs:mdMs-60000}]])});
+    assert.equal(older.source,'task.md');
+    assert.deepEqual(older.tasks,[{title:'Markdown item',status:'pending'}]);
+    const newer=readProgress(dir,'conv',[],native,Date.now(),{times:new Map([[3,{createdMs:mdMs+60000}]])});
+    assert.equal(newer.source,'update_steps');
+    assert.deepEqual(newer.tasks.map(t=>t.status),['complete','running','skipped']);
+    assert.equal(newer.updatedAtMs,mdMs+60000);
+    // Without any timing the native checklist cannot prove it is newer, so task.md keeps winning.
+    assert.equal(readProgress(dir,'conv',[],encoded,Date.now(),null).source,'task.md');
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
