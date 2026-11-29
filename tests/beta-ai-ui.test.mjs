@@ -585,3 +585,211 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
 
   uiCtx.__agyPowertools.dispose();
 });
+
+test('Inline Codex-style quota ring mounts beside model-selector-trigger with pure SVG ring, portal tooltip, and no duplicate under-strip trigger', async () => {
+  const h = (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter(c => c != null && c !== false) });
+  const R = { createElement: h, Fragment: ({ children }) => children };
+  const SimpleWrap = ({ children, ...p }) => h('div', p, ...(Array.isArray(children) ? children : [children]));
+  const expand = node => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === 'function') return expand(node.type({ ...(node.props || {}), children: node.children }));
+    return { ...node, children: (node.children || []).map(expand) };
+  };
+  const findByTestId = (node, id) => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) {
+      for (const item of node) { const f = findByTestId(item, id); if (f) return f; }
+      return null;
+    }
+    if (node.props?.['data-testid'] === id) return node;
+    return findByTestId(node.children || [], id);
+  };
+  const collectNodes = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const item of node) collectNodes(item, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    for (const c of node.children || []) collectNodes(c, pred, out);
+    return out;
+  };
+  const collectText = node => {
+    if (node == null || node === false) return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(collectText).join(' ');
+    return collectText(node.children || []);
+  };
+
+  const mounted = [];
+  const leftControls = {
+    isConnected: true,
+    children: [],
+    insertBefore(m) { m.isConnected = true; this.children.push(m); },
+    contains: el => el === modelTrigger
+  };
+  const composerCard = {
+    isConnected: true,
+    parentElement: { insertBefore(m) { m.isConnected = true; } },
+    nextSibling: null,
+    querySelector: () => null
+  };
+  leftControls.parentElement = composerCard;
+  const modelTrigger = {
+    isConnected: true,
+    textContent: 'Gemini 4 Neon Extra High',
+    parentElement: leftControls,
+    nextSibling: null,
+    closest: s => (s === '.surface-composer-card' ? composerCard : null)
+  };
+  const uiDoc = {
+    readyState: 'complete',
+    title: 'Antigravity',
+    head: { append() {} },
+    body: {},
+    documentElement: {
+      style: { setProperty() {}, removeProperty() {} },
+      toggleAttribute() {},
+      removeAttribute() {}
+    },
+    createElement: () => ({ dataset: {}, style: {}, remove() {} }),
+    addEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: sel => (sel === '[data-testid="model-selector-trigger"]' ? [modelTrigger] : [])
+  };
+  const resetFutureSec = Math.floor((Date.now() + 2 * 3600 * 1000) / 1000);
+  const uiCtx = vm.createContext({
+    document: uiDoc,
+    window: { addEventListener() {} },
+    getComputedStyle: el => (el === leftControls ? { display: 'flex', flexDirection: 'row' } : { display: 'block', flexDirection: 'column' }),
+    location: { pathname: '/c/conv-inline-quota', search: '' },
+    navigator: { userAgent: 'Antigravity/2.36.0' },
+    MutationObserver: class { observe() {} disconnect() {} },
+    AbortController, URL, URLSearchParams, queueMicrotask, console,
+    setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
+    React: { createElement: h, Fragment: R.Fragment, useState: v => [typeof v === 'function' ? v() : v, () => {}], useEffect() {}, useId: () => 'q1', useSyncExternalStore: (_s, g) => g() },
+    __agyDashboard: { cacheObservation: () => null },
+    ReactDOM: {
+      createRoot(mount) {
+        const rec = { mount, tree: null };
+        mounted.push(rec);
+        return { render(el) { rec.tree = el; }, unmount() {} };
+      }
+    },
+    HC: SimpleWrap, IC: SimpleWrap, JC: SimpleWrap, KC: SimpleWrap, GC: SimpleWrap,
+    Uy: ({ children, ...p }) => h('button', p, ...(Array.isArray(children) ? children : [children])),
+    dq: ({ name }) => h('span', null, name),
+    k0: SimpleWrap, Sy: SimpleWrap,
+    __agyInitialSettings: {
+      enabled: true,
+      composerQuota: true,
+      composerQuotaWindow: 'auto',
+      composerIndicatorTone: 'semantic'
+    },
+    __agyNativeAdapter: {
+      wrap: el => el,
+      installPage: () => true,
+      composerCascadeId: () => 'conv-inline-quota',
+      service: () => ({
+        retrieveUserQuotaSummary: async () => ({
+          response: {
+            groups: [{
+              displayName: 'Gemini Models',
+              buckets: [
+                { bucketId: 'gemini-5h', window: '5h', remaining: { case: 'remainingFraction', value: 0.78 }, resetTime: { seconds: resetFutureSec, nanos: 0 } },
+                { bucketId: 'gemini-weekly', window: 'weekly', remaining: { case: 'remainingFraction', value: 0.92 } }
+              ]
+            }, {
+              displayName: 'Claude/GPT Models',
+              buckets: [
+                { bucketId: 'claude-5h', window: '5h', remaining: { case: 'remainingFraction', value: 1 } },
+                { bucketId: 'claude-weekly', window: 'weekly', remaining: { case: 'remainingFraction', value: 0.95 } }
+              ]
+            }]
+          }
+        })
+      })
+    },
+    __agyPowertoolsHost(raw) {
+      const req = JSON.parse(raw);
+      queueMicrotask(() => uiCtx.__agyPowertoolsReceive?.(req.id, req.method === 'settings.get'
+        ? uiCtx.__agyInitialSettings
+        : { conversationId: 'conv-inline-quota', contextWindow: { usedPercent: 35, categories: [] }, telemetry: { latestTps: 65 }, turns: [] }));
+    }
+  });
+  vm.runInContext(nativeUiSource, uiCtx);
+  await new Promise(r => setTimeout(r, 30));
+
+  const inlineMount = mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'composer-quota');
+  assert.ok(inlineMount, 'expected inline composer-quota root beside model-selector-trigger');
+  assert.ok(leftControls.children.includes(inlineMount.mount), 'inline quota mount must insert into left flex controls');
+
+  const inlineTree = expand(inlineMount.tree);
+  const trigger = findByTestId(inlineTree, 'agy-composer-quota-trigger');
+  assert.ok(trigger, 'expected inline quota trigger button');
+  assert.equal(trigger.props['data-placement'], 'composer-inline');
+  assert.equal(trigger.props['data-percent'], '78');
+  assert.equal(trigger.props['data-window'], '5h');
+  assert.equal(trigger.props['data-tone-level'], 'normal');
+  assert.equal(trigger.props['data-tooltip-id'], 'agy-quota-tip-q1');
+  assert.ok(String(trigger.props['data-tip'] || '').includes('78%'), 'tooltip data-tip should include remaining %');
+
+  // Verify pure Codex Kc0j SVG ring geometry (2 circles with pathLength=100, no inner lightning path)
+  const svgs = collectNodes(trigger, n => n.type === 'svg');
+  assert.equal(svgs.length, 1);
+  const circles = collectNodes(svgs[0], n => n.type === 'circle');
+  const paths = collectNodes(svgs[0], n => n.type === 'path');
+  assert.equal(circles.length, 2, 'Codex ring uses exactly track + progress circles');
+  assert.equal(paths.length, 0, 'Codex ring omits inner lightning path');
+  assert.equal(circles[1].props.pathLength, 100);
+  assert.equal(circles[1].props.strokeDashoffset, 22);
+
+  // Portal tooltip & animated Bezier wavy bar popover are rendered cleanly
+  const tipNode = findByTestId(inlineTree, 'agy-composer-quota-tooltip');
+  assert.ok(tipNode, 'expected portal tooltip content');
+  assert.ok(collectText(tipNode).includes('78%'));
+
+  const activeGroup = findByTestId(inlineTree, 'agy-composer-quota-group-0');
+  const inactiveGroup = findByTestId(inlineTree, 'agy-composer-quota-group-1');
+  assert.equal(activeGroup?.props['data-active'], 'true');
+  assert.equal(inactiveGroup?.props['data-active'], 'false');
+
+  const trackedBucket = findByTestId(inlineTree, 'agy-composer-quota-bucket-0-5h');
+  const secondaryBucket = findByTestId(inlineTree, 'agy-composer-quota-bucket-0-weekly');
+  assert.equal(trackedBucket?.props['data-tracked'], 'true', 'auto mode should mark the tracked lower bucket');
+  assert.equal(secondaryBucket?.props['data-tracked'], undefined);
+
+  const trackedBar = findByTestId(trackedBucket, 'agy-md3-wavy-bar');
+  assert.equal(trackedBar?.props['data-percent'], '78');
+  assert.equal(trackedBar?.props['data-active'], 'true');
+  assert.equal(trackedBar?.props['data-animated'], 'true');
+  assert.equal(trackedBar?.props['data-tracked'], 'true');
+  const trackedSvg = collectNodes(trackedBar, n => n.type === 'svg')[0];
+  assert.equal(trackedSvg?.props.preserveAspectRatio, 'xMinYMid meet', 'wave SVG must preserve exact aspect ratio');
+  const trackedPath = collectNodes(trackedSvg, n => n.type === 'path')[0];
+  assert.ok(String(trackedPath?.props.d || '').includes(' Q ') && String(trackedPath?.props.d || '').includes(' T '), 'wave should use smooth periodic Bezier curves');
+  assert.equal(collectNodes(trackedBar, n => n.type === 'circle').length, 0, 'must not render colliding end stop-dot');
+  assert.equal(collectNodes(trackedBar, n => n.props?.className === 'agy-wavy-rest').length, 1);
+
+  const fullInactiveBar = findByTestId(findByTestId(inlineTree, 'agy-composer-quota-bucket-1-5h'), 'agy-md3-wavy-bar');
+  assert.equal(fullInactiveBar?.props['data-percent'], '100');
+  assert.equal(fullInactiveBar?.props['data-active'], 'false');
+  assert.equal(fullInactiveBar?.props['data-animated'], 'false');
+  assert.equal(collectNodes(fullInactiveBar, n => n.props?.className === 'agy-wavy-rest').length, 0, '100% bar should omit remainder track');
+
+  const highInactiveBar = findByTestId(findByTestId(inlineTree, 'agy-composer-quota-bucket-1-weekly'), 'agy-md3-wavy-bar');
+  assert.equal(highInactiveBar?.props['data-percent'], '95');
+  assert.equal(collectNodes(highInactiveBar, n => n.props?.className === 'agy-wavy-rest').length, 1);
+  assert.equal(collectNodes(highInactiveBar, n => n.type === 'circle').length, 0);
+
+  // Bottom action row removes accidental underline and uses full-row pill styling
+  const openBtn = findByTestId(inlineTree, 'agy-composer-quota-open-tab');
+  assert.ok(String(openBtn?.props.className || '').includes('agy-qpop-footer-btn'));
+  assert.equal(openBtn?.props.style?.textDecoration, 'none');
+
+  // Under-strip must NOT render a duplicate quota trigger when inline ring is mounted
+  const underMount = mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'ring');
+  assert.ok(underMount);
+  const underTree = expand(underMount.tree);
+  assert.equal(findByTestId(underTree, 'agy-composer-quota-trigger'), null, 'must not duplicate quota trigger in under-strip');
+
+  uiCtx.__agyPowertools.dispose();
+});

@@ -4,7 +4,7 @@ export const TELEMETRY_DEFAULTS = Object.freeze({
   speedStats: true,
   composerIndicatorTone: 'semantic',
   composerIndicatorCompact: false,
-  composerQuota: false,
+  composerQuota: true,
   composerQuotaWindow: 'auto',
   progress: true,
   overviewQuota: false,
