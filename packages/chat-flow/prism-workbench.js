@@ -61,9 +61,12 @@
     // Effort state
     let applyingEffortMemory = false;
     let pendingModelOverride = null;
+    let pendingModelOverrideAt = 0;
     let lastHostSelectedLabel = '';
+    let deferredWorkbenchSync = false;
     const appliedPanelModelMap = new WeakMap();
     const observedEffortPanels = new WeakSet();
+    const effortControllers = new Map();
 
     // Thought translation state
     const thoughtStateMap = new WeakMap(); // container -> { text, translated, status, key, showOriginal, box, bodyEl }
@@ -280,60 +283,121 @@
       styleEl.setAttribute?.('data-agy-workbench-style', '1');
       styleEl.id = styleId;
       styleEl.textContent = `
-        /* Effort Slider (1:1 Codex Two-Stage Popover & Smooth Glide Track) */
-        @keyframes agy-effort-pop{0%{transform:translateY(2px);opacity:.55}100%{transform:none;opacity:1}}
+        /* Effort Slider (1:1 Codex PowerSlider: Two-Stage Popover, Spring Physics, WebGL Aurora, Particles & Burst) */
+        @property --agy-max-reveal{syntax:"<percentage>";inherits:false;initial-value:0%}
+        @keyframes agy-codex-stage-in{0%{opacity:0;transform:translateY(6px)}100%{opacity:1;transform:none}}
+        @keyframes agy-effort-pop{0%{transform:translateY(2px) scale(.96);opacity:.55}100%{transform:none;opacity:1}}
+        @keyframes agy-max-reveal{0%{--agy-max-reveal:100%}100%{--agy-max-reveal:0%}}
+        @keyframes agy-max-shimmer{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
+        @keyframes agy-particle-burst{0%{opacity:0;transform:translate(-50%,-50%) scale(.25)}22%{opacity:1;transform:translate(-50%,-50%) scale(1.28)}100%{opacity:0;transform:translate(var(--agy-p-end)) scale(.55)}}
         .agy-effort-sep{display:none!important}
-        .agy-effort-bar{margin:0;padding:2px 2px 3px;border:0;border-radius:14px;background:transparent;display:flex;flex-direction:column;align-items:stretch;gap:9px;font-size:13px;color:var(--foreground);user-select:none}
-        .agy-codex-model-switch{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;align-self:center;min-width:128px;max-width:100%;margin:0 auto;padding:2px 10px 3px;border:0;border-radius:10px;background:transparent;color:var(--foreground);font:inherit;cursor:pointer;outline:none;transition:transform 120ms ease}
-        .agy-codex-model-switch:hover,.agy-codex-model-switch:focus-visible{background:transparent}
-        .agy-codex-model-switch:hover .agy-codex-model-sub,.agy-codex-model-switch:focus-visible .agy-codex-model-sub{color:color-mix(in srgb,var(--foreground) 82%,transparent)}
+        .agy-effort-bar{margin:0;padding:4px 4px 4px;border:0;border-radius:14px;background:transparent;display:flex;flex-direction:column;align-items:stretch;gap:8px;font-size:13px;color:var(--foreground);user-select:none;animation:agy-codex-stage-in 260ms cubic-bezier(.19,1,.22,1)}
+        .agy-codex-model-switch{display:flex;flex-direction:column;align-items:center;justify-content:center;align-self:center;width:auto;max-width:100%;margin:0 auto;padding:4px 12px 5px;border:0;border-radius:10px;background:transparent;color:var(--foreground);font:inherit;cursor:pointer;outline:none!important;box-shadow:none!important;transition:background-color 140ms ease,transform 120ms cubic-bezier(.23,1,.32,1)}
+        .agy-codex-model-switch-inner{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;max-width:100%}
+        .agy-codex-model-switch:focus{outline:none!important;box-shadow:none!important}
+        .agy-codex-model-switch:hover{background:color-mix(in srgb,var(--foreground) 6.5%,transparent)!important}
+        .agy-codex-model-switch:focus-visible{outline:none!important;background:color-mix(in srgb,var(--foreground) 6.5%,transparent)!important;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--foreground) 16%,transparent)!important}
+        .agy-codex-model-switch:hover .agy-codex-model-sub,.agy-codex-model-switch:focus-visible .agy-codex-model-sub{color:color-mix(in srgb,var(--foreground) 84%,transparent)}
         .agy-codex-model-switch:active{transform:scale(.98)}
-        .agy-effort-val{font-size:14px;line-height:1.28;font-weight:600;color:#0066cc;transition:color 140ms ease}
-        .dark .agy-effort-val{color:#4da3ff}
-        .agy-effort-val[data-pop="1"]{animation:agy-effort-pop 180ms cubic-bezier(.22,1,.36,1)}
+        .agy-codex-back-btn{display:flex;align-items:center;justify-content:flex-start;gap:8px;width:100%;margin:0 0 4px;padding:6px 10px;border:0;border-bottom:1px solid color-mix(in srgb,var(--foreground) 8%,transparent);border-radius:10px 10px 4px 4px;background:transparent;color:var(--foreground);font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;outline:none!important;box-shadow:none!important;transition:background-color 140ms ease}
+        .dark .agy-codex-back-btn{border-bottom-color:rgba(255,255,255,.09)}
+        .agy-codex-back-btn:focus{outline:none!important;box-shadow:none!important}
+        .agy-codex-back-btn:hover,.agy-codex-back-btn:focus-visible{background:color-mix(in srgb,var(--foreground) 6%,transparent)!important;outline:none!important;box-shadow:none!important}
+        .agy-codex-back-left{display:inline-flex;align-items:center;gap:5px;min-width:0;color:var(--foreground)}
+        .agy-codex-back-chev{width:11px;height:11px;flex-shrink:0;opacity:.72;transform:rotate(180deg)}
+        .agy-effort-val{font-size:14px;line-height:1.28;font-weight:600;color:#0169cc;transition:color 180ms cubic-bezier(.23,1,.32,1)}
+        .dark .agy-effort-val{color:#339cff}
+        .agy-effort-bar[data-max="true"] .agy-effort-val{color:#924ff7}
+        .dark .agy-effort-bar[data-max="true"] .agy-effort-val{color:#ad7bf9}
+        .agy-effort-bar[data-locked="true"] .agy-effort-val{color:color-mix(in srgb,var(--foreground) 58%,transparent)}
+        .agy-effort-val[data-pop="1"]{animation:agy-effort-pop 180ms cubic-bezier(.23,1,.32,1)}
         .agy-codex-model-sub{display:inline-flex;align-items:center;justify-content:center;gap:2px;max-width:196px;font-size:12px;line-height:1.32;font-weight:400;color:color-mix(in srgb,var(--foreground) 58%,transparent);transition:color 140ms ease}
         .agy-codex-model-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:176px}
-        .agy-codex-model-chev{width:11px;height:11px;flex-shrink:0;opacity:.75}
-        .agy-effort-track{position:relative;width:100%;height:24px;margin:0;border-radius:999px;background:color-mix(in srgb,var(--foreground) 8.5%,transparent);cursor:pointer;touch-action:none;outline:none;transition:opacity 160ms ease,box-shadow 160ms ease}
-        .dark .agy-effort-track{background:rgba(255,255,255,.12)}
-        .agy-effort-track:focus-visible{box-shadow:0 0 0 2px rgba(0,113,227,.38)}
-        .agy-effort-bar[data-locked="true"] .agy-effort-track{opacity:.48;cursor:not-allowed}
-        .agy-effort-fill{position:absolute;top:0;left:0;bottom:0;width:var(--agy-fill-w,24px);border-radius:999px;background:#0071e3;pointer-events:none;will-change:width;transition:width 220ms cubic-bezier(.22,1,.36,1),background-color 160ms ease}
-        .dark .agy-effort-fill{background:#0a84ff}
-        .agy-effort-bar[data-dragging="1"] .agy-effort-fill,.agy-effort-bar[data-dragging="1"] .agy-effort-knob{transition:none!important}
-        .agy-effort-bar[data-dragging="1"] .agy-effort-knob{transform:scale(1.06)}
-        .agy-effort-dots{position:absolute;inset:0;pointer-events:none}
-        .agy-effort-dot{position:absolute;top:50%;width:4px;height:4px;margin:-2px 0 0 -2px;border-radius:50%;background:color-mix(in srgb,var(--foreground) 28%,transparent);transition:background-color 160ms ease}
-        .dark .agy-effort-dot{background:rgba(255,255,255,.28)}
-        .agy-effort-dot[data-on="1"]{background:rgba(255,255,255,.65)}
-        .agy-effort-knob{position:absolute;top:50%;left:var(--agy-knob-x,12px);width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;background:#ffffff;box-shadow:0 1px 4px rgba(0,0,0,.24),0 0 0 .5px rgba(0,0,0,.08);pointer-events:none;will-change:left;transition:left 220ms cubic-bezier(.22,1,.36,1),transform 140ms cubic-bezier(.22,1,.36,1)}
-        .agy-effort-ticks{position:absolute;inset:0;pointer-events:none}
-        .agy-effort-tick{position:absolute;top:0;bottom:0;width:28px;transform:translateX(-50%);padding:0;border:0;border-radius:999px;background:transparent;color:transparent;font-size:0;cursor:pointer;pointer-events:auto;outline:none}
+        .agy-codex-model-chev{width:11px;height:11px;flex-shrink:0;opacity:.72}
+        .agy-effort-track{position:relative;display:flex;align-items:center;width:100%;height:28px;margin:0;padding:0;overflow:visible;cursor:pointer;touch-action:none;outline:none!important;box-shadow:none!important;transition:opacity 160ms ease}
+        .agy-effort-track:focus,.agy-effort-track:focus-visible{outline:none!important;box-shadow:none!important}
+        .agy-effort-bar[data-dragging="1"] .agy-effort-track,.agy-effort-bar[data-dragging="1"] .agy-effort-tick{cursor:grabbing}
+        .agy-effort-bar[data-locked="true"] .agy-effort-track{opacity:.6;cursor:not-allowed}
+        .agy-effort-bar[data-locked="true"] .agy-effort-tick{cursor:default;pointer-events:none}
+        .agy-effort-rail{position:relative;flex:1;width:100%;height:24px;border-radius:12px;overflow:hidden;background:color-mix(in srgb,var(--foreground) 10%,transparent);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--foreground) 12%,transparent)}
+        .dark .agy-effort-rail{background:rgba(255,255,255,.12);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.14)}
+        .agy-effort-bar[data-locked="true"] .agy-effort-rail{background-image:repeating-linear-gradient(135deg,color-mix(in srgb,var(--foreground) 14%,transparent) 0,color-mix(in srgb,var(--foreground) 14%,transparent) 1px,transparent 1px,transparent 4px)}
+        .agy-effort-fill{position:absolute;inset:0;border-radius:12px 0 0 12px;background-color:#0285ff;overflow:hidden;pointer-events:none;will-change:transform;transform:translate3d(calc(-100% + 12px),0,0);transition:background-color 180ms ease}
+        .dark .agy-effort-fill{background-color:#3a83f7}
+        .agy-effort-max-effects{position:absolute;inset:0;opacity:0;pointer-events:none;will-change:transform,opacity;transition:opacity 240ms ease}
+        .agy-effort-bar[data-max="true"] .agy-effort-max-effects{opacity:1}
+        .agy-effort-max-fill{position:absolute;inset:-1px;z-index:2;pointer-events:none}
+        .agy-effort-max-mask{--agy-max-reveal:0%;position:absolute;inset:0;contain:paint;isolation:isolate;background:linear-gradient(110deg,#4c58f5,#924ff7 35%,#c084fc 55%,#7c3aed 78%,#3b82f6);background-size:220% 100%}
+        .agy-effort-max-fill[data-reveal="1"] .agy-effort-max-mask{-webkit-mask-image:linear-gradient(90deg,transparent calc(var(--agy-max-reveal) - 120px),#000 var(--agy-max-reveal),#000 100%);mask-image:linear-gradient(90deg,transparent calc(var(--agy-max-reveal) - 120px),#000 var(--agy-max-reveal),#000 100%);-webkit-mask-size:100% 100%;mask-size:100% 100%;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat}
+        .agy-effort-bar[data-max="true"] .agy-effort-max-mask{animation:agy-max-shimmer 4.8s ease-in-out infinite}
+        .agy-effort-bar[data-max="true"] .agy-effort-max-fill[data-reveal="1"] .agy-effort-max-mask{animation:agy-max-reveal 2s ease both,agy-max-shimmer 4.8s ease-in-out infinite}
+        .agy-effort-max-particles{position:absolute;inset-inline:0;top:50%;height:24px;transform:translateY(-50%);overflow:hidden;pointer-events:none;z-index:3}
+        .agy-effort-max-particle{position:absolute;top:0;width:3px;height:3px;border-radius:999px;background:#ffffffb8;box-shadow:0 0 5px #ffffff57;will-change:opacity,translate;transition-property:translate;transition-timing-function:cubic-bezier(.45,0,.55,1)}
+        .agy-effort-dots{position:absolute;inset:0;z-index:4;pointer-events:none}
+        .agy-effort-dot{position:absolute;top:50%;width:4px;height:4px;border-radius:50%;background:color-mix(in srgb,var(--foreground) 30%,transparent);transform:translate(-50%,-50%) scale(1);will-change:transform,opacity;transition:background-color 220ms cubic-bezier(.23,1,.32,1),opacity 200ms ease-in-out,filter 120ms ease,transform 120ms ease}
+        .dark .agy-effort-dot{background:rgba(255,255,255,.30)}
+        .agy-effort-dot[data-on="1"]{background:rgba(255,255,255,.38)}
+        .agy-effort-bar:not([data-pointer-down="1"]):not([data-locked="true"]) .agy-effort-dot[data-hover="1"]{filter:brightness(.85);transform:translate(-50%,-50%) scale(2)}
+        .agy-effort-bar[data-max="true"] .agy-effort-dot{opacity:0;transform:translate(-50%,-50%) scale(.75);transition-duration:400ms;transition-delay:100ms}
+        .agy-effort-thumb-rail{position:absolute;inset:0;z-index:4;pointer-events:none;overflow:visible}
+        .agy-effort-thumb-mover{position:absolute;inset:0;pointer-events:none;will-change:transform;transform:translate3d(12px,0,0)}
+        .agy-effort-thumb-anchor{position:absolute;top:50%;left:0;width:28px;height:28px;transform:translate(-50%,-50%)}
+        .agy-effort-knob-spring{position:absolute;inset:0;z-index:3;transform-origin:50% 50%;will-change:transform}
+        .agy-effort-knob{position:absolute;inset:0;border-radius:50%;background:#ffffff;border:.5px solid rgba(0,0,0,.16);box-shadow:0 1px 4px rgba(0,0,0,.18),0 0 2px rgba(0,0,0,.10);transition:box-shadow 140ms ease}
+        .dark .agy-effort-knob{border-color:rgba(255,255,255,.22);box-shadow:0 1px 5px rgba(0,0,0,.38),0 0 2px rgba(0,0,0,.22)}
+        .agy-effort-track:focus-visible .agy-effort-knob{outline:2px solid #0285ff;outline-offset:0}
+        .dark .agy-effort-track:focus-visible .agy-effort-knob{outline-color:#3a83f7}
+        .agy-effort-bar[data-max="true"] .agy-effort-track:focus-visible .agy-effort-knob{outline-color:#924ff7}
+        .dark .agy-effort-bar[data-max="true"] .agy-effort-track:focus-visible .agy-effort-knob{outline-color:#ad7bf9}
+        .agy-effort-max-burst{position:absolute;top:50%;left:50%;width:76px;height:76px;transform:translate(-50%,-50%);pointer-events:none;z-index:2}
+        .agy-effort-max-burst>span{--agy-p-color:#924ff7;--agy-p-end:-50%,calc(-50% - 36px);position:absolute;top:50%;left:50%;width:5px;height:5px;border-radius:999px;background:var(--agy-p-color);transform:translate(-50%,-50%) scale(.2);animation:agy-particle-burst 620ms cubic-bezier(.25,1,.5,1) both}
+        .agy-effort-max-burst>span:nth-child(4n+3){--agy-p-color:color-mix(in srgb,#924ff7 82%,#0285ff)}
+        .agy-effort-max-burst>span:nth-child(4n+1):not(:first-child){--agy-p-color:color-mix(in srgb,#924ff7 68%,#0285ff)}
+        .agy-effort-max-burst>span:nth-child(1){--agy-p-end:calc(-50% - 3px),calc(-50% - 34px)}
+        .agy-effort-max-burst>span:nth-child(2){--agy-p-end:calc(-50% + 15px),calc(-50% - 29px);animation-delay:8ms}
+        .agy-effort-max-burst>span:nth-child(3){--agy-p-end:calc(-50% + 30px),calc(-50% - 19px)}
+        .agy-effort-max-burst>span:nth-child(4){--agy-p-end:calc(-50% + 34px),calc(-50% - 2px);animation-delay:12ms}
+        .agy-effort-max-burst>span:nth-child(5){--agy-p-end:calc(-50% + 26px),calc(-50% + 20px)}
+        .agy-effort-max-burst>span:nth-child(6){--agy-p-end:calc(-50% + 12px),calc(-50% + 31px);animation-delay:10ms}
+        .agy-effort-max-burst>span:nth-child(7){--agy-p-end:calc(-50% - 6px),calc(-50% + 34px)}
+        .agy-effort-max-burst>span:nth-child(8){--agy-p-end:calc(-50% - 22px),calc(-50% + 26px);animation-delay:14ms}
+        .agy-effort-max-burst>span:nth-child(9){--agy-p-end:calc(-50% - 32px),calc(-50% + 9px)}
+        .agy-effort-max-burst>span:nth-child(10){--agy-p-end:calc(-50% - 32px),calc(-50% - 10px);animation-delay:8ms}
+        .agy-effort-max-burst>span:nth-child(11){--agy-p-end:calc(-50% - 21px),calc(-50% - 26px)}
+        .agy-effort-max-burst>span:nth-child(12){--agy-p-end:calc(-50% + 7px),calc(-50% - 24px);animation-delay:6ms}
+        .agy-effort-max-burst>span:nth-child(13){--agy-p-end:calc(-50% + 24px),calc(-50% - 9px)}
+        .agy-effort-max-burst>span:nth-child(14){--agy-p-end:calc(-50% + 20px),calc(-50% + 10px);animation-delay:10ms}
+        .agy-effort-max-burst>span:nth-child(15){--agy-p-end:calc(-50% - 9px),calc(-50% + 21px)}
+        .agy-effort-max-burst>span:nth-child(16){--agy-p-end:calc(-50% - 25px),calc(-50% - 5px);animation-delay:12ms}
+        .agy-effort-ticks{position:absolute;inset:0;z-index:5;pointer-events:none}
+        .agy-effort-tick{position:absolute;top:0;bottom:0;width:28px;transform:translateX(-50%);padding:0;border:0;border-radius:999px;background:transparent;color:transparent;font-size:0;cursor:pointer;pointer-events:auto;outline:none!important;box-shadow:none!important}
+        .agy-effort-tick:focus,.agy-effort-tick:focus-visible{outline:none!important;box-shadow:none!important}
         .agy-effort-tick:first-child{transform:translateX(-12px)}
         .agy-effort-tick:last-child{transform:translateX(calc(12px - 100%))}
         .agy-effort-prism{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 8px;border-radius:10px;background:transparent}
         html[data-agy-effort-slider-ready="1"] [role="menu"]:has([data-testid="model-selector-effort-option"]):not(:has([data-testid="model-selector-panel"])),
         html[data-agy-effort-slider-ready="1"] div[role="presentation"]:has(>[role="menu"] [data-testid="model-selector-effort-option"]):not(:has([data-testid="model-selector-panel"])){display:none!important;visibility:hidden!important;pointer-events:none!important;opacity:0!important}
         html[data-agy-effort-slider-ready="1"] [data-testid="model-selector-panel"][data-agy-codex-stage]{background:transparent!important}
+        html[data-agy-effort-slider-ready="1"] [data-testid="model-selector-panel"][data-agy-codex-stage="effort"]{overflow:visible!important;padding:0!important;margin:0!important}
         html[data-agy-effort-slider-ready="1"] [data-testid="model-selector-panel"][data-agy-codex-stage="effort"] > :not([data-agy-effort-slider="1"]){display:none!important}
         @layer theme {
           html[data-agy-effort-slider-ready="1"] [data-agy-codex-popup="effort"],
           html[data-agy-effort-slider-ready="1"] [role="menu"]:has([data-testid="model-selector-panel"][data-agy-codex-stage="effort"]),
-          html[data-agy-effort-slider-ready="1"] [role="dialog"]:has([data-testid="model-selector-panel"][data-agy-codex-stage="effort"]){min-width:228px!important;width:228px!important;max-width:248px!important;padding:10px 12px 12px!important;border-radius:18px!important;background:#ffffff!important;border:1px solid rgba(0,0,0,.08)!important;box-shadow:0 10px 30px rgba(0,0,0,.10),0 2px 8px rgba(0,0,0,.05)!important}
+          html[data-agy-effort-slider-ready="1"] [role="dialog"]:has([data-testid="model-selector-panel"][data-agy-codex-stage="effort"]){min-width:232px!important;width:232px!important;max-width:252px!important;padding:10px 12px 12px!important;border-radius:18px!important;background:#ffffff!important;border:1px solid rgba(0,0,0,.09)!important;box-shadow:0 10px 30px rgba(0,0,0,.10),0 2px 8px rgba(0,0,0,.05)!important;overflow:visible!important}
           .dark[data-agy-effort-slider-ready="1"] [data-agy-codex-popup="effort"],
           .dark[data-agy-effort-slider-ready="1"] [role="menu"]:has([data-testid="model-selector-panel"][data-agy-codex-stage="effort"]),
           .dark[data-agy-effort-slider-ready="1"] [role="dialog"]:has([data-testid="model-selector-panel"][data-agy-codex-stage="effort"]){background:var(--popover,#1c1c1e)!important;border-color:rgba(255,255,255,.12)!important}
           html[data-agy-effort-slider-ready="1"] [data-agy-codex-popup="models"],
           html[data-agy-effort-slider-ready="1"] [role="menu"]:has([data-testid="model-selector-panel"][data-agy-codex-stage="models"]),
-          html[data-agy-effort-slider-ready="1"] [role="dialog"]:has([data-testid="model-selector-panel"][data-agy-codex-stage="models"]){min-width:256px!important;width:max-content!important;max-width:320px!important;padding:6px!important;border-radius:18px!important;background:#ffffff!important;border:1px solid rgba(0,0,0,.08)!important;box-shadow:0 10px 30px rgba(0,0,0,.10),0 2px 8px rgba(0,0,0,.05)!important}
+          html[data-agy-effort-slider-ready="1"] [role="dialog"]:has([data-testid="model-selector-panel"][data-agy-codex-stage="models"]){min-width:256px!important;width:max-content!important;max-width:320px!important;padding:6px!important;border-radius:18px!important;background:#ffffff!important;border:1px solid rgba(0,0,0,.09)!important;box-shadow:0 10px 30px rgba(0,0,0,.10),0 2px 8px rgba(0,0,0,.05)!important}
           .dark[data-agy-effort-slider-ready="1"] [data-agy-codex-popup="models"],
           .dark[data-agy-effort-slider-ready="1"] [role="menu"]:has([data-testid="model-selector-panel"][data-agy-codex-stage="models"]),
           .dark[data-agy-effort-slider-ready="1"] [role="dialog"]:has([data-testid="model-selector-panel"][data-agy-codex-stage="models"]){background:var(--popover,#1c1c1e)!important;border-color:rgba(255,255,255,.12)!important}
         }
         html[data-agy-effort-slider-ready="1"] [data-testid="model-selector-panel"][data-agy-codex-stage="models"] [data-agy-effort-slider="1"],
         html[data-agy-effort-slider-ready="1"] [data-testid="model-selector-panel"][data-agy-codex-stage="models"] [data-agy-effort-sep="1"],
-        html[data-agy-effort-slider-ready="1"] [data-testid="model-selector-panel"][data-agy-codex-stage="models"] > [role="separator"],
-        html[data-agy-effort-slider-ready="1"] [data-testid="model-selector-panel"][data-agy-codex-stage="models"] > div:nth-child(n+2):not([data-agy-effort-slider="1"]){display:none!important}
+        html[data-agy-effort-slider-ready="1"] [data-testid="model-selector-panel"][data-agy-codex-stage="models"] [data-testid="model-selector-effort-option"]{display:none!important}
+        html[data-agy-effort-slider-ready="1"] [data-testid="model-selector-panel"][data-agy-codex-stage="models"] > [role="separator"]{margin:4px 2px!important;opacity:.7}
         html[data-agy-effort-slider-ready="1"] [data-testid="model-selector-header"][data-agy-codex-header]{font-size:0!important;padding:6px 10px 6px!important}
         html[data-agy-effort-slider-ready="1"] [data-testid="model-selector-header"][data-agy-codex-header]::after{content:attr(data-agy-codex-header);font-size:13px;font-weight:500;color:var(--muted-foreground)}
         html[data-agy-effort-slider-ready="1"] [role="menuitem"]:has([data-testid="model-selector-effort-group"]) > span.shrink-0:last-child,
@@ -348,12 +412,14 @@
         html[data-agy-codex-selector="1"] [data-testid="model-selector-trigger"] > svg:last-of-type{display:none!important}
         html[data-agy-codex-selector="1"] [data-testid="model-selector-trigger"] span[data-agy-effort-display]{font-size:0!important;opacity:1!important;font-weight:400!important}
         html[data-agy-codex-selector="1"] [data-testid="model-selector-trigger"] span[data-agy-effort-display]::after{content:attr(data-agy-effort-display);font-size:13px;font-weight:400;color:color-mix(in srgb,var(--foreground) 48%,transparent)}
+        html[data-agy-codex-selector="1"] [data-testid="model-selector-trigger"] span[data-agy-effort-display][data-agy-effort-max="1"]::after{font-weight:500;color:#924ff7;background-image:linear-gradient(90deg,#3b6ef8 0%,#924ff7 62%,#b05bff 100%);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent}
+        .dark[data-agy-codex-selector="1"] [data-testid="model-selector-trigger"] span[data-agy-effort-display][data-agy-effort-max="1"]::after{color:#ad7bf9;background-image:linear-gradient(90deg,#6ea8fe 0%,#ad7bf9 58%,#cf9fff 100%)}
         html[data-agy-codex-selector="1"] [data-testid="model-selector-trigger"][data-agy-codex-open="effort"]{min-width:144px!important;padding:0 18px!important;justify-content:center!important;background:color-mix(in srgb,var(--foreground) 6.5%,transparent)!important}
         html[data-agy-codex-selector="1"] [data-testid="model-selector-trigger"][data-agy-codex-open="effort"] > *{display:none!important}
         html[data-agy-codex-selector="1"] [data-testid="model-selector-trigger"][data-agy-codex-open="effort"]::after{content:attr(data-agy-effort-prompt);font-size:13px;font-weight:400;color:color-mix(in srgb,var(--foreground) 54%,transparent);white-space:nowrap}
         html[data-agy-codex-selector="1"] [data-testid="model-selector-trigger"][data-agy-codex-open="models"]{background:color-mix(in srgb,var(--foreground) 6.5%,transparent)!important}
         html[data-agy-codex-selector="1"]:not(:has([data-testid="model-selector-trigger"][data-agy-codex-open="models"])) [data-testid="model-selector-panel"]:not([data-agy-codex-stage]){opacity:0!important;pointer-events:none!important}
-        @media (prefers-reduced-motion:reduce){.agy-effort-fill,.agy-effort-knob,.agy-effort-val[data-pop="1"]{transition:none!important;animation:none!important}}
+        @media (prefers-reduced-motion:reduce){.agy-effort-bar,.agy-effort-fill,.agy-effort-max-effects,.agy-effort-max-mask,.agy-effort-max-particle,.agy-effort-dot,.agy-effort-knob,.agy-effort-max-burst>span,.agy-effort-val[data-pop="1"]{transition:none!important;animation:none!important}}
 
         /* Thought Translator */
         [data-agy-thought-hidden="1"]{display:none!important}
@@ -602,19 +668,27 @@
       }
     }
 
+    function isMaxEffortKey(effortList, activeKey, locked = false) {
+      if (locked || !Array.isArray(effortList) || effortList.length < 2) return false;
+      const idx = effortList.findIndex(item => item.key === activeKey);
+      if (idx !== effortList.length - 1) return false;
+      return activeKey === 'xhigh' || activeKey === 'max' || activeKey === 'high';
+    }
+
     function clearTriggerEffortTint() {
       setCodexSelectorAttr(false);
       const triggers = document.querySelectorAll?.('[data-testid="model-selector-trigger"]') || [];
       for (const trBtn of triggers) {
         trBtn.removeAttribute?.('data-agy-codex-open');
         trBtn.removeAttribute?.('data-agy-effort-prompt');
-        for (const sp of trBtn.querySelectorAll?.('[data-agy-effort-tint="1"], [data-agy-effort-display]') || []) {
+        for (const sp of trBtn.querySelectorAll?.('[data-agy-effort-tint="1"], [data-agy-effort-display], [data-agy-effort-max]') || []) {
           if (sp.style) {
             sp.style.color = '';
             sp.style.fontWeight = '';
           }
           sp.removeAttribute?.('data-agy-effort-tint');
           sp.removeAttribute?.('data-agy-effort-display');
+          sp.removeAttribute?.('data-agy-effort-max');
         }
       }
       for (const hdr of document.querySelectorAll?.('[data-testid="model-selector-header"][data-agy-codex-header]') || []) {
@@ -629,7 +703,7 @@
         || null;
     }
 
-    function syncTriggerEffortTint(activeKey, _isMax, _isClaude, openStage = '') {
+    function syncTriggerEffortTint(activeKey, isMax, _isClaude, openStage = '') {
       setCodexSelectorAttr(true);
       const triggers = [...(document.querySelectorAll?.('[data-testid="model-selector-trigger"]') || [])];
       const activeTrigger = findActiveModelTrigger();
@@ -650,15 +724,23 @@
         const spans = [...(trBtn.querySelectorAll?.('span') || [])];
         const effSpan = spans.find(sp => !sp.children?.length && normalizeEffortKey(sp.textContent));
         if (effSpan) {
-          const detected = isCurrent && activeKey && activeKey !== 'fixed' ? activeKey : normalizeEffortKey(effSpan.textContent);
+          const hasExplicitEffort = isCurrent && Boolean(activeKey) && activeKey !== 'fixed';
+          const detected = hasExplicitEffort ? activeKey : normalizeEffortKey(effSpan.textContent);
           if (detected) {
-            const rawText = String(effSpan.textContent || '');
-            const suffixMatch = rawText.match(/\s+([^\s]+)$/);
-            const extraSuffix = suffixMatch && !normalizeEffortKey(suffixMatch[1]) && rawText.trim().includes(' ') ? '' : '';
-            const nextDisplay = ` ${effortLabel(detected)}${extraSuffix}`;
+            const nextDisplay = ` ${effortLabel(detected)}`;
             if (effSpan.getAttribute?.('data-agy-effort-display') !== nextDisplay) {
               effSpan.setAttribute?.('data-agy-effort-display', nextDisplay);
             }
+            const triggerIsMax = hasExplicitEffort ? Boolean(isMax) : (detected === 'xhigh' || detected === 'max');
+            if (triggerIsMax) {
+              if (effSpan.getAttribute?.('data-agy-effort-max') !== '1') {
+                effSpan.setAttribute?.('data-agy-effort-max', '1');
+              }
+            } else if (effSpan.hasAttribute?.('data-agy-effort-max')) {
+              effSpan.removeAttribute?.('data-agy-effort-max');
+            }
+          } else if (effSpan.hasAttribute?.('data-agy-effort-max')) {
+            effSpan.removeAttribute?.('data-agy-effort-max');
           }
           if (effSpan.style) {
             effSpan.style.color = '';
@@ -1070,7 +1152,383 @@
       }
     }
 
-    function updateEffortSliderVisual(panel, effortList, activeKey, { isClaude = false, locked = false, pop = false, modelLabel = '', openStage = '' } = {}) {
+    const CODEX_THUMB_EXPAND_SCALE = 32 / 28;
+
+    function prefersReducedMotion() {
+      try {
+        if (typeof globalThis.matchMedia === 'function') {
+          return Boolean(globalThis.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
+        }
+      } catch {}
+      return false;
+    }
+
+    function codexParticleHash(index, salt) {
+      const v = 43758.5453 * Math.sin((index + 1) * 12.9898 + 78.233 * salt);
+      return v - Math.floor(v);
+    }
+
+    function destroyEffortController(bar) {
+      const ctrl = effortControllers.get(bar);
+      if (ctrl) {
+        ctrl.destroy();
+        effortControllers.delete(bar);
+      }
+    }
+
+    function destroyAllEffortControllers() {
+      for (const ctrl of [...effortControllers.values()]) ctrl.destroy();
+      effortControllers.clear();
+    }
+
+    function createEffortSliderController(bar, refs) {
+      const { fill, maxEffects, maxFill, maxParticles, thumbMover, thumbAnchor, knobSpring } = refs;
+      let destroyed = false;
+      let visualRatio = 0;
+      let posTarget = 0;
+      let posVel = 0;
+      let posRaf = 0;
+      let posLastTs = 0;
+
+      let scaleCur = 1;
+      let scaleTarget = 1;
+      let scaleVel = 0;
+      let scaleRaf = 0;
+      let scaleLastTs = 0;
+
+      let maxActive = false;
+      let hasInitialized = false;
+      let particleTimers = [];
+      let particleBatchRaf = 0;
+      let burstTimer = 0;
+      let revealRaf = 0;
+      let revealEndTimer = 0;
+      let activeBurstEl = null;
+
+      const SPRING_MAX_SUBSTEP = 1 / 120;
+      const canAnimate = () => !destroyed && !disposed && !prefersReducedMotion() && typeof requestAnimationFrame === 'function';
+
+      function notifySettled() {
+        if (deferredWorkbenchSync && !hasActiveEffortMotion()) {
+          deferredWorkbenchSync = false;
+          scheduleSync();
+        }
+      }
+
+      function applyVisualRatio(rawRatio) {
+        const ratio = Math.max(0, Math.min(1, Number(rawRatio) || 0));
+        visualRatio = ratio;
+        const pct = ratio * 100;
+        const offsetPx = 12 - (pct / 50) * 12;
+        if (thumbMover?.style) {
+          thumbMover.style.transform = `translate3d(calc(${pct.toFixed(4)}% + ${offsetPx.toFixed(3)}px),0,0)`;
+        } else if (thumbAnchor?.style) {
+          thumbAnchor.style.left = `calc(12px + (100% - 24px) * ${ratio.toFixed(4)})`;
+        }
+        if (fill?.style) {
+          fill.style.transform = `translate3d(calc(${(pct - 100).toFixed(4)}% + ${offsetPx.toFixed(3)}px),0,0)`;
+        }
+        if (maxEffects?.style) {
+          maxEffects.style.transform = `translate3d(calc(${((100 - pct) * 0.9).toFixed(4)}% + ${(-offsetPx * 0.9).toFixed(3)}px),0,0)`;
+        }
+      }
+
+      function stopPosSpring() {
+        if (posRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(posRaf);
+        posRaf = 0;
+        posLastTs = 0;
+        posVel = 0;
+      }
+
+      function stepPosSpring(ts) {
+        posRaf = 0;
+        if (destroyed || disposed || !bar.isConnected) return;
+        let remaining = posLastTs ? Math.min(Math.max((ts - posLastTs) / 1000, 0.001), 0.05) : (1 / 60);
+        posLastTs = ts;
+        let cur = visualRatio;
+        let vel = posVel;
+        while (remaining > 0) {
+          const dt = remaining > SPRING_MAX_SUBSTEP ? SPRING_MAX_SUBSTEP : remaining;
+          remaining -= dt;
+          const acc = 520 * (posTarget - cur) - 36 * vel;
+          vel += acc * dt;
+          cur += vel * dt;
+        }
+        posVel = vel;
+        if (Math.abs(posTarget - cur) < 0.0004 && Math.abs(posVel) < 0.002) {
+          posVel = 0;
+          posLastTs = 0;
+          applyVisualRatio(posTarget);
+          notifySettled();
+          return;
+        }
+        applyVisualRatio(cur);
+        posRaf = requestAnimationFrame(stepPosSpring);
+      }
+
+      function animateToRatio(target, immediate = false) {
+        const clamped = Math.max(0, Math.min(1, Number(target) || 0));
+        posTarget = clamped;
+        if (immediate || !canAnimate() || Math.abs(clamped - visualRatio) < 0.0004) {
+          stopPosSpring();
+          applyVisualRatio(clamped);
+          return;
+        }
+        if (!posRaf) {
+          posLastTs = 0;
+          posRaf = requestAnimationFrame(stepPosSpring);
+        }
+      }
+
+      function applyScale(s) {
+        scaleCur = s;
+        if (knobSpring?.style) {
+          knobSpring.style.transform = Math.abs(s - 1) < 0.0005 ? 'scale(1)' : `scale(${s.toFixed(4)})`;
+        }
+      }
+
+      function stopScaleSpring() {
+        if (scaleRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(scaleRaf);
+        scaleRaf = 0;
+        scaleLastTs = 0;
+        scaleVel = 0;
+      }
+
+      function stepScaleSpring(ts) {
+        scaleRaf = 0;
+        if (destroyed || disposed || !bar.isConnected) return;
+        let remaining = scaleLastTs ? Math.min(Math.max((ts - scaleLastTs) / 1000, 0.001), 0.05) : (1 / 60);
+        scaleLastTs = ts;
+        const expanding = scaleTarget > 1;
+        const stiffness = expanding ? 420 : 220;
+        const damping = expanding ? 38 : 26;
+        let cur = scaleCur;
+        let vel = scaleVel;
+        while (remaining > 0) {
+          const dt = remaining > SPRING_MAX_SUBSTEP ? SPRING_MAX_SUBSTEP : remaining;
+          remaining -= dt;
+          const acc = stiffness * (scaleTarget - cur) - damping * vel;
+          vel += acc * dt;
+          cur += vel * dt;
+        }
+        scaleVel = vel;
+        if (Math.abs(scaleTarget - cur) < 0.0008 && Math.abs(scaleVel) < 0.003) {
+          scaleVel = 0;
+          scaleLastTs = 0;
+          applyScale(scaleTarget);
+          return;
+        }
+        applyScale(cur);
+        scaleRaf = requestAnimationFrame(stepScaleSpring);
+      }
+
+      function setThumbExpanded(expanded) {
+        const nextTarget = expanded ? CODEX_THUMB_EXPAND_SCALE : 1;
+        scaleTarget = nextTarget;
+        if (bar.getAttribute?.('data-thumb-expanded') !== (expanded ? '1' : '0')) {
+          bar.setAttribute?.('data-thumb-expanded', expanded ? '1' : '0');
+        }
+        if (!canAnimate()) {
+          stopScaleSpring();
+          applyScale(nextTarget);
+          return;
+        }
+        if (!scaleRaf) {
+          scaleLastTs = 0;
+          scaleRaf = requestAnimationFrame(stepScaleSpring);
+        }
+      }
+
+      function stopParticles() {
+        for (let i = 0; i < particleTimers.length; i++) {
+          if (particleTimers[i]) clearTimeout(particleTimers[i]);
+        }
+        particleTimers = [];
+        if (particleBatchRaf && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(particleBatchRaf);
+        }
+        particleBatchRaf = 0;
+        maxParticles?.setAttribute?.('data-active', '0');
+      }
+
+      function startParticles() {
+        if (!maxParticles) return;
+        stopParticles();
+        maxParticles.setAttribute?.('data-active', '1');
+        if (prefersReducedMotion()) return;
+        const nodes = [...(maxParticles.querySelectorAll?.('.agy-effort-max-particle') || [])];
+        if (!nodes.length) return;
+        particleTimers = new Array(nodes.length).fill(0);
+        const stepNode = slot => {
+          particleTimers[slot] = 0;
+          if (destroyed || disposed || !maxActive || !bar.isConnected) return;
+          const pNode = nodes[slot];
+          const r1 = Math.random();
+          const r2 = Math.random();
+          const durScale = 0.8 + 1.2 * Math.random();
+          const dx = Math.round((r1 - 0.5) * 8);
+          const y = Math.round(12 + (r2 - 0.5) * 14);
+          const durSec = 1.6 * durScale;
+          if (pNode?.style) {
+            pNode.style.transitionDuration = `${durSec.toFixed(3)}s`;
+            pNode.style.translate = `${dx}px ${y}px`;
+          }
+          particleTimers[slot] = setTimeout(() => stepNode(slot), Math.round(durSec * 1000));
+        };
+        const launchAll = () => {
+          particleBatchRaf = 0;
+          if (destroyed || disposed || !maxActive || !bar.isConnected) return;
+          for (let i = 0; i < nodes.length; i++) stepNode(i);
+        };
+        if (typeof requestAnimationFrame === 'function') {
+          particleBatchRaf = requestAnimationFrame(launchAll);
+        } else {
+          particleTimers[0] = setTimeout(launchAll, 0);
+        }
+      }
+
+      function clearBurst() {
+        if (burstTimer) {
+          clearTimeout(burstTimer);
+          burstTimer = 0;
+        }
+        if (activeBurstEl) {
+          activeBurstEl.remove?.();
+          activeBurstEl = null;
+        }
+      }
+
+      function triggerMaxBurst() {
+        if (destroyed || disposed || prefersReducedMotion() || !thumbAnchor) return;
+        clearBurst();
+        const burst = el('span', {
+          className: 'agy-effort-max-burst',
+          'data-testid': 'agy-effort-max-burst',
+          'aria-hidden': 'true'
+        });
+        for (let i = 0; i < 16; i++) burst.appendChild(el('span', {}));
+        thumbAnchor.insertBefore(burst, knobSpring || null);
+        activeBurstEl = burst;
+        burstTimer = setTimeout(() => {
+          burstTimer = 0;
+          if (activeBurstEl === burst) {
+            burst.remove?.();
+            activeBurstEl = null;
+          }
+        }, 720);
+      }
+
+      function clearRevealTimers() {
+        if (revealRaf && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(revealRaf);
+          revealRaf = 0;
+        }
+        if (revealEndTimer) {
+          clearTimeout(revealEndTimer);
+          revealEndTimer = 0;
+        }
+      }
+
+      function triggerReveal() {
+        if (!maxFill) return;
+        clearRevealTimers();
+        if (prefersReducedMotion()) {
+          maxFill.setAttribute?.('data-reveal', '0');
+          return;
+        }
+        maxFill.setAttribute?.('data-reveal', '0');
+        const armEnd = () => {
+          revealEndTimer = setTimeout(() => {
+            revealEndTimer = 0;
+            if (!destroyed && !disposed) maxFill.setAttribute?.('data-reveal', '0');
+          }, 2050);
+        };
+        if (typeof requestAnimationFrame === 'function') {
+          revealRaf = requestAnimationFrame(() => {
+            revealRaf = 0;
+            if (!destroyed && !disposed && maxActive && bar.isConnected) {
+              maxFill.setAttribute?.('data-reveal', '1');
+              armEnd();
+            }
+          });
+        } else {
+          maxFill.setAttribute?.('data-reveal', '1');
+          armEnd();
+        }
+      }
+
+      function syncMaxState(nextIsMax, { userInitiated = false, stage = 'effort', locked = false } = {}) {
+        const shouldRun = Boolean(nextIsMax && !locked && stage === 'effort');
+        const enteredMax = hasInitialized && !maxActive && shouldRun && userInitiated;
+        if (shouldRun && !maxActive) {
+          maxActive = true;
+          startParticles();
+          if (enteredMax) {
+            triggerReveal();
+            triggerMaxBurst();
+          } else {
+            clearRevealTimers();
+            maxFill?.setAttribute?.('data-reveal', '0');
+          }
+        } else if (!shouldRun && maxActive) {
+          maxActive = false;
+          stopParticles();
+          clearBurst();
+          clearRevealTimers();
+          maxFill?.setAttribute?.('data-reveal', '0');
+        }
+      }
+
+      function setTarget(ratio, { immediate = false, isMax = false, userInitiated = false, stage = 'effort', locked = false } = {}) {
+        const snapNow = immediate || !hasInitialized;
+        animateToRatio(ratio, snapNow);
+        syncMaxState(isMax, { userInitiated, stage, locked });
+        hasInitialized = true;
+      }
+
+      function setDragRatio(ratio) {
+        stopPosSpring();
+        applyVisualRatio(ratio);
+      }
+
+      function setDragPreview(ratio, { isMax = false, fireBurst = false, stage = 'effort', locked = false } = {}) {
+        stopPosSpring();
+        applyVisualRatio(ratio);
+        syncMaxState(isMax, { userInitiated: fireBurst, stage, locked });
+      }
+
+      function destroy() {
+        if (destroyed) return;
+        destroyed = true;
+        maxActive = false;
+        stopPosSpring();
+        stopScaleSpring();
+        stopParticles();
+        clearBurst();
+        clearRevealTimers();
+      }
+
+      return {
+        setTarget,
+        setDragRatio,
+        setDragPreview,
+        setThumbExpanded,
+        getVisualRatio: () => visualRatio,
+        isMaxActive: () => maxActive,
+        isAnimating: () => Boolean(posRaf),
+        destroy
+      };
+    }
+
+    function hasActiveEffortMotion() {
+      for (const [barNode, ctrl] of effortControllers.entries()) {
+        if (!barNode.isConnected) continue;
+        if (barNode.hasAttribute?.('data-dragging') || ctrl.isAnimating?.()) return true;
+      }
+      return false;
+    }
+
+    function updateEffortSliderVisual(panel, effortList, activeKey, { isClaude = false, locked = false, pop = false, modelLabel = '', openStage = '', immediate = false } = {}) {
       const slider = panel.querySelector?.('[data-agy-effort-slider="1"]');
       if (!slider) return;
       const count = effortList.length;
@@ -1079,17 +1537,28 @@
       const ratio = count > 1 ? activeIdx / (count - 1) : 1;
       const ratioKey = ratio.toFixed(4);
       const isMax = !locked && count >= 2 && activeIdx === count - 1 && (key === 'xhigh' || key === 'max' || key === 'high');
+      const stage = openStage || panel.getAttribute?.('data-agy-codex-stage') || 'effort';
       const knobExpr = count > 1 ? `calc(12px + (100% - 24px) * ${ratioKey})` : 'calc(100% - 12px)';
       const fillExpr = count > 1 ? `calc(24px + (100% - 24px) * ${ratioKey})` : '100%';
 
-      slider.setAttribute?.('data-max', isMax ? 'true' : 'false');
-      slider.setAttribute?.('data-brand', isClaude ? 'claude' : 'codex');
-      slider.setAttribute?.('data-locked', locked ? 'true' : 'false');
-      if (slider.getAttribute?.('data-ratio') !== ratioKey && !slider.hasAttribute?.('data-dragging')) {
-        slider.setAttribute?.('data-ratio', ratioKey);
-        slider.style?.setProperty?.('--agy-fill', knobExpr);
-        slider.style?.setProperty?.('--agy-knob-x', knobExpr);
-        slider.style?.setProperty?.('--agy-fill-w', fillExpr);
+      const nextMaxAttr = isMax ? 'true' : 'false';
+      const nextBrandAttr = isClaude ? 'claude' : 'codex';
+      const nextLockedAttr = locked ? 'true' : 'false';
+      if (slider.getAttribute?.('data-max') !== nextMaxAttr) slider.setAttribute?.('data-max', nextMaxAttr);
+      if (slider.getAttribute?.('data-brand') !== nextBrandAttr) slider.setAttribute?.('data-brand', nextBrandAttr);
+      if (slider.getAttribute?.('data-locked') !== nextLockedAttr) slider.setAttribute?.('data-locked', nextLockedAttr);
+      const ctrl = effortControllers.get(slider);
+      if (!slider.hasAttribute?.('data-dragging')) {
+        const ratioChanged = slider.getAttribute?.('data-ratio') !== ratioKey;
+        if (ratioChanged) {
+          slider.setAttribute?.('data-ratio', ratioKey);
+          slider.style?.setProperty?.('--agy-fill', knobExpr);
+          slider.style?.setProperty?.('--agy-knob-x', knobExpr);
+          slider.style?.setProperty?.('--agy-fill-w', fillExpr);
+        }
+        if (ctrl) {
+          ctrl.setTarget(ratio, { immediate, isMax, userInitiated: pop, stage, locked });
+        }
       }
 
       const modelNameEl = slider.querySelector?.('.agy-codex-model-name');
@@ -1101,7 +1570,7 @@
       if (valEl) {
         const nextText = effortLabel(key);
         const changed = valEl.textContent !== nextText;
-        valEl.textContent = nextText;
+        if (changed) valEl.textContent = nextText;
         if (pop && changed) {
           valEl.setAttribute?.('data-pop', '0');
           if (typeof requestAnimationFrame === 'function') {
@@ -1113,17 +1582,22 @@
       }
       const track = slider.querySelector?.('[role="slider"]');
       if (track) {
-        track.setAttribute?.('aria-valuenow', String(activeIdx));
-        track.setAttribute?.('aria-valuemax', String(Math.max(0, count - 1)));
-        track.setAttribute?.('aria-valuetext', effortLabel(key));
+        const nowStr = String(activeIdx);
+        const maxStr = String(Math.max(0, count - 1));
+        const valText = effortLabel(key);
+        if (track.getAttribute?.('aria-valuenow') !== nowStr) track.setAttribute?.('aria-valuenow', nowStr);
+        if (track.getAttribute?.('aria-valuemax') !== maxStr) track.setAttribute?.('aria-valuemax', maxStr);
+        if (track.getAttribute?.('aria-valuetext') !== valText) track.setAttribute?.('aria-valuetext', valText);
       }
       const dots = [...(slider.querySelectorAll?.('.agy-effort-dot') || [])];
       for (let i = 0; i < dots.length; i++) {
-        dots[i].setAttribute?.('data-on', i <= activeIdx ? '1' : '0');
+        const onVal = i <= activeIdx ? '1' : '0';
+        if (dots[i].getAttribute?.('data-on') !== onVal) dots[i].setAttribute?.('data-on', onVal);
       }
       for (const tick of slider.querySelectorAll?.('.agy-effort-tick') || []) {
         const tKey = tick.getAttribute?.('data-effort');
-        tick.setAttribute?.('aria-pressed', tKey === key ? 'true' : 'false');
+        const pressedVal = tKey === key ? 'true' : 'false';
+        if (tick.getAttribute?.('aria-pressed') !== pressedVal) tick.setAttribute?.('aria-pressed', pressedVal);
       }
       syncTriggerEffortTint(key, isMax, isClaude, openStage || panel.getAttribute?.('data-agy-codex-stage') || '');
     }
@@ -1131,10 +1605,24 @@
     function selectEffortOption(panel, profile, idx, userInitiated = true) {
       const target = profile.effortList[idx];
       if (!target || profile.locked) return;
+      if (userInitiated && target.key === profile.activeKey) {
+        updateEffortSliderVisual(panel, profile.effortList, target.key, {
+          isClaude: profile.isClaude,
+          locked: profile.locked,
+          pop: false
+        });
+        return;
+      }
       if (userInitiated && profile.modelKey) {
         recordEffortChoice(profile.modelKey, target.key);
         appliedPanelModelMap.set(panel, profile.modelKey);
       }
+      const updated = { ...profile, activeKey: target.key };
+      updateEffortSliderVisual(panel, updated.effortList, target.key, {
+        isClaude: updated.isClaude,
+        locked: updated.locked,
+        pop: userInitiated
+      });
       applyingEffortMemory = !userInitiated;
       try {
         if (profile.mode === 'fiber' && target.option) {
@@ -1144,6 +1632,7 @@
           });
           if (ok) {
             pendingModelOverride = profile.isOrchPlanner ? (profile.ctx.selectedModel || null) : target.option;
+            pendingModelOverrideAt = Date.now();
             lastHostSelectedLabel = profile.ctx.selectedModel?.label || '';
           }
         } else {
@@ -1152,14 +1641,10 @@
       } finally {
         applyingEffortMemory = false;
       }
-      const updated = { ...profile, activeKey: target.key };
-      updateEffortSliderVisual(panel, updated.effortList, target.key, {
-        isClaude: updated.isClaude,
-        locked: updated.locked,
-        pop: userInitiated
-      });
-      if (updated.mode === 'fiber') syncFiberPanelRows(panel, updated);
-      if (typeof queueMicrotask === 'function') {
+      if (updated.mode === 'fiber' && panel.getAttribute?.('data-agy-codex-stage') === 'models') {
+        syncFiberPanelRows(panel, updated);
+      }
+      if (updated.mode !== 'fiber' && typeof queueMicrotask === 'function') {
         queueMicrotask(() => { if (!disposed) syncEffortSlider(); });
       }
     }
@@ -1168,8 +1653,18 @@
       const fiberCtx = readModelSelectorFiber(panel);
       if (fiberCtx) {
         const hostLabel = fiberCtx.selectedModel?.label || '';
-        if (pendingModelOverride && (hostLabel === pendingModelOverride.label || (lastHostSelectedLabel && hostLabel !== lastHostSelectedLabel))) {
-          pendingModelOverride = null;
+        if (pendingModelOverride) {
+          const matchedTarget = hostLabel === pendingModelOverride.label;
+          const expired = pendingModelOverrideAt > 0 && (Date.now() - pendingModelOverrideAt > 1500);
+          const switchedOtherModel = Boolean(
+            lastHostSelectedLabel
+            && hostLabel !== lastHostSelectedLabel
+            && normalizeModelKey(hostLabel) !== normalizeModelKey(pendingModelOverride.label)
+          );
+          if (matchedTarget || expired || switchedOtherModel) {
+            pendingModelOverride = null;
+            pendingModelOverrideAt = 0;
+          }
         }
         lastHostSelectedLabel = hostLabel;
         return resolveFiberProfile(fiberCtx, pendingModelOverride);
@@ -1208,7 +1703,7 @@
 
       const resolveFiberRowAction = target => {
         if (disposed || !getOpts().enabled || !getOpts().effortSlider) return null;
-        if (!target?.closest || target.closest('[data-agy-effort-slider], button[aria-label="Edit Model"], a[href]')) return null;
+        if (!target?.closest || target.closest('[data-agy-effort-slider], [data-agy-codex-back], button[aria-label="Edit Model"], a[href]')) return null;
         const menuItem = target.closest('[role="menuitem"]');
         if (!menuItem || !containsNode(panel, menuItem)) return null;
         const fiberCtx = readModelSelectorFiber(panel);
@@ -1254,6 +1749,7 @@
           event.stopImmediatePropagation?.();
           event.stopPropagation?.();
           pendingModelOverride = action.targetOpt;
+          pendingModelOverrideAt = Date.now();
           lastHostSelectedLabel = action.fiberCtx.selectedModel?.label || '';
           if (action.modelKey) appliedPanelModelMap.set(panel, action.modelKey);
           if (!keepOpen) {
@@ -1265,7 +1761,7 @@
 
       panel.addEventListener?.('click', event => {
         if (disposed || !getOpts().enabled) return;
-        if (event.target?.closest?.('[data-agy-effort-slider]')) return;
+        if (event.target?.closest?.('[data-agy-effort-slider], [data-agy-codex-back]')) return;
         // Native effort button click (DOM mode) -> record memory
         const effortBtn = event.target?.closest?.('[data-testid="model-selector-effort-option"], button, [role="option"], [role="radio"]');
         if (effortBtn) {
@@ -1299,7 +1795,11 @@
     function syncEffortSliderBody() {
       const opts = getOpts();
       if (!opts.enabled || (!opts.effortSlider && !opts.effortMemory)) {
-        for (const bar of document.querySelectorAll?.('[data-agy-effort-slider="1"], [data-agy-effort-sep="1"]') || []) bar.remove?.();
+        for (const bar of document.querySelectorAll?.('[data-agy-effort-slider="1"], [data-agy-effort-sep="1"], [data-agy-codex-back="1"]') || []) {
+          destroyEffortController(bar);
+          bar.remove?.();
+        }
+        destroyAllEffortControllers();
         setEffortSliderReadyAttr(false);
         clearTriggerEffortTint();
         return;
@@ -1356,12 +1856,32 @@
         const hasExternalSlider = Boolean(panel.querySelector?.('.ces-slider') || panel.parentElement?.querySelector?.('.ces-slider'));
         const existing = panel.querySelector?.('[data-agy-effort-slider="1"]');
         const existingSep = panel.querySelector?.('[data-agy-effort-sep="1"]');
+        const existingBack = panel.querySelector?.('[data-agy-codex-back="1"]');
         if (!opts.effortSlider || hasExternalSlider || (!profile.isOrch && profile.effortList.length === 0)) {
+          if (existing) destroyEffortController(existing);
           existing?.remove?.();
           existingSep?.remove?.();
+          existingBack?.remove?.();
           panel.removeAttribute?.('data-agy-codex-stage');
           continue;
         }
+
+        const makeChevronSvg = (className = 'agy-codex-model-chev') => {
+          const ns = 'http://www.w3.org/2000/svg';
+          if (typeof document.createElementNS === 'function') {
+            const svg = document.createElementNS(ns, 'svg');
+            svg.setAttribute('viewBox', '0 0 12 12');
+            svg.setAttribute('fill', 'none');
+            svg.setAttribute('aria-hidden', 'true');
+            svg.setAttribute('class', className);
+            const p = document.createElementNS(ns, 'path');
+            p.setAttribute('d', 'M4.12983 9.25483C3.85646 9.5282 3.85646 9.9717 4.12983 10.2451C4.4032 10.5184 4.8467 10.5184 5.12006 10.2451L8.69331 6.67182C9.06428 6.30083 9.06428 5.69907 8.69331 5.32807L5.12006 1.75483C4.8467 1.48146 4.4032 1.48146 4.12983 1.75483C3.85646 2.0282 3.85646 2.4717 4.12983 2.74506L7.38471 5.99995L4.12983 9.25483Z');
+            p.setAttribute('fill', 'currentColor');
+            svg.appendChild(p);
+            return svg;
+          }
+          return el('span', { className, 'aria-hidden': 'true' }, '>');
+        };
 
         const canSlideEffort = !profile.locked && profile.effortList.length >= 2 && !(profile.isOrch && !profile.isOrchPlanner);
         let stage = panelStageMap.get(panel);
@@ -1377,6 +1897,44 @@
           ? panel.parentElement
           : null;
         if (popupWrap) popupWrap.setAttribute?.('data-agy-codex-popup', stage);
+
+        if (canSlideEffort) {
+          const backLabelText = tr('返回推理强度', 'Back to reasoning');
+          let backBtn = existingBack;
+          if (!backBtn) {
+            backBtn = el('button', {
+              type: 'button',
+              className: 'agy-codex-back-btn',
+              'data-agy-codex-back': '1',
+              'data-agy-powertools-root': 'workbench-effort-back',
+              'data-testid': 'agy-effort-back-to-slider',
+              translate: 'no',
+              'data-agy-no-translate': 'true',
+              onClick: e => {
+                e?.preventDefault?.();
+                e?.stopPropagation?.();
+                panelStageMap.set(panel, 'effort');
+                syncEffortSlider();
+              }
+            },
+              el('span', { className: 'agy-codex-back-left' },
+                makeChevronSvg('agy-codex-back-chev'),
+                el('span', { className: 'agy-codex-back-label', textContent: backLabelText })
+              )
+            );
+            for (const evName of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+              backBtn.addEventListener?.(evName, ev => { ev?.stopPropagation?.(); });
+            }
+            panel.insertBefore(backBtn, panel.firstChild || null);
+          }
+          backBtn.removeAttribute?.('data-max');
+          if (backBtn.getAttribute?.('aria-label') !== backLabelText) backBtn.setAttribute?.('aria-label', backLabelText);
+          const lblEl = backBtn.querySelector?.('.agy-codex-back-label');
+          if (lblEl && lblEl.textContent !== backLabelText) lblEl.textContent = backLabelText;
+          backBtn.querySelector?.('.agy-codex-back-badge')?.remove?.();
+        } else {
+          existingBack?.remove?.();
+        }
 
         const hdr = panel.querySelector?.('[data-testid="model-selector-header"]');
         if (hdr) {
@@ -1401,9 +1959,9 @@
           : `${profile.mode}:${profile.locked ? 'lock' : 'free'}:${profile.effortList.map(i => i.key).join(',')}`;
         if (profile.mode === 'fiber') {
           mountedFiberSlider = true;
-          syncFiberPanelRows(panel, { ...profile, activeKey });
+          if (stage === 'models') syncFiberPanelRows(panel, { ...profile, activeKey });
         }
-        if (existing && existing.getAttribute?.('data-mode') === desiredMode && existing.getAttribute?.('data-sig') === signature) {
+        if (existing && existing.getAttribute?.('data-mode') === desiredMode && existing.getAttribute?.('data-sig') === signature && (desiredMode !== 'slider' || effortControllers.has(existing))) {
           if (desiredMode === 'slider') {
             updateEffortSliderVisual(panel, profile.effortList, activeKey, {
               isClaude: profile.isClaude,
@@ -1416,6 +1974,7 @@
           }
           continue;
         }
+        if (existing) destroyEffortController(existing);
         existing?.remove?.();
         existingSep?.remove?.();
 
@@ -1442,25 +2001,7 @@
           syncEffortSlider();
         };
 
-        const chevronSvg = () => {
-          const ns = 'http://www.w3.org/2000/svg';
-          if (typeof document.createElementNS === 'function') {
-            const svg = document.createElementNS(ns, 'svg');
-            svg.setAttribute('viewBox', '0 0 12 12');
-            svg.setAttribute('fill', 'none');
-            svg.setAttribute('aria-hidden', 'true');
-            svg.setAttribute('class', 'agy-codex-model-chev');
-            const p = document.createElementNS(ns, 'path');
-            p.setAttribute('d', 'M4.5 2.5L8 6L4.5 9.5');
-            p.setAttribute('stroke', 'currentColor');
-            p.setAttribute('stroke-width', '1.6');
-            p.setAttribute('stroke-linecap', 'round');
-            p.setAttribute('stroke-linejoin', 'round');
-            svg.appendChild(p);
-            return svg;
-          }
-          return el('span', { className: 'agy-codex-model-chev', 'aria-hidden': 'true' }, '>');
-        };
+        const chevronSvg = () => makeChevronSvg('agy-codex-model-chev');
 
         if (desiredMode === 'orchestrator') {
           const prism = el('button', {
@@ -1469,10 +2010,12 @@
             'data-testid': 'agy-effort-open-models',
             onClick: openModelsStage
           },
-            el('span', { className: 'agy-effort-val', textContent: 'Orchestrator' }),
-            el('span', { className: 'agy-codex-model-sub' },
-              el('span', { className: 'agy-codex-model-name', textContent: tr('选择模型', 'Select model') }),
-              chevronSvg()
+            el('span', { className: 'agy-codex-model-switch-inner' },
+              el('span', { className: 'agy-effort-val', textContent: 'Orchestrator' }),
+              el('span', { className: 'agy-codex-model-sub' },
+                el('span', { className: 'agy-codex-model-name', textContent: tr('选择模型', 'Select model') }),
+                chevronSvg()
+              )
             )
           );
           bar.appendChild(prism);
@@ -1484,27 +2027,56 @@
             'aria-label': tr('选择模型', 'Select model'),
             onClick: openModelsStage
           },
-            el('span', { className: 'agy-effort-val', textContent: effortLabel(activeKey) }),
-            el('span', { className: 'agy-codex-model-sub' },
-              el('span', { className: 'agy-codex-model-name', textContent: displayModelName }),
-              chevronSvg()
+            el('span', { className: 'agy-codex-model-switch-inner' },
+              el('span', { className: 'agy-effort-val', textContent: effortLabel(activeKey) }),
+              el('span', { className: 'agy-codex-model-sub' },
+                el('span', { className: 'agy-codex-model-name', textContent: displayModelName }),
+                chevronSvg()
+              )
             )
           );
 
-          const fill = el('div', { className: 'agy-effort-fill' });
+          const maxMask = el('span', { className: 'agy-effort-max-mask' });
+          const maxFill = el('span', { className: 'agy-effort-max-fill', 'data-reveal': '0', 'aria-hidden': 'true' }, maxMask);
+          const maxParticles = el('span', { className: 'agy-effort-max-particles', 'data-testid': 'agy-effort-max-particles', 'data-active': '0', 'aria-hidden': 'true' });
+          for (let pi = 0; pi < 14; pi++) {
+            const leftPct = Math.round(4 + 92 * codexParticleHash(pi, 14));
+            const opacity = (0.4 + 0.6 * codexParticleHash(pi, 11)).toFixed(3);
+            const pScale = (0.5 + 0.45 * codexParticleHash(pi, 12)).toFixed(3);
+            const initX = Math.round((codexParticleHash(pi, 1) - 0.5) * 8);
+            const initY = Math.round(12 + (codexParticleHash(pi, 2) - 0.5) * 14);
+            const initDur = (1.6 * (0.8 + 1.2 * codexParticleHash(pi, 3))).toFixed(3);
+            maxParticles.appendChild(el('span', {
+              className: 'agy-effort-max-particle',
+              style: {
+                left: `${leftPct}%`,
+                opacity,
+                transform: `translate(-50%, -50%) scale(${pScale})`,
+                translate: `${initX}px ${initY}px`,
+                transitionDuration: `${initDur}s`
+              }
+            }));
+          }
+          const maxEffects = el('span', { className: 'agy-effort-max-effects', 'aria-hidden': 'true' }, maxFill, maxParticles);
+          const fill = el('div', { className: 'agy-effort-fill' }, maxEffects);
           const dots = el('div', { className: 'agy-effort-dots', 'aria-hidden': 'true' });
           const ticksRow = el('div', { className: 'agy-effort-ticks' });
+          const dotNodes = [];
           const count = profile.effortList.length;
+          let suppressNextTickClick = false;
           for (let i = 0; i < count; i++) {
             const item = profile.effortList[i];
             const isSel = item.key === activeKey;
             const pct = count > 1 ? i / (count - 1) : 0.5;
             const posExpr = count > 1 ? `calc(12px + (100% - 24px) * ${pct.toFixed(4)})` : '50%';
-            dots.appendChild(el('span', {
+            const dotEl = el('span', {
               className: 'agy-effort-dot',
+              'data-dot-idx': String(i),
               style: { left: posExpr }
-            }));
-            ticksRow.appendChild(el('button', {
+            });
+            dotNodes.push(dotEl);
+            dots.appendChild(dotEl);
+            const tickBtn = el('button', {
               type: 'button',
               className: 'agy-effort-tick',
               tabindex: '-1',
@@ -1515,14 +2087,32 @@
               style: { left: posExpr },
               onClick: e => {
                 e.stopPropagation();
+                if (suppressNextTickClick) {
+                  suppressNextTickClick = false;
+                  return;
+                }
                 const fresh = resolvePanelProfile(panel);
                 if (fresh.locked) return;
                 const idx = fresh.effortList.findIndex(x => x.key === item.key);
                 if (idx >= 0) selectEffortOption(panel, fresh, idx, true);
               }
-            }, effortLabel(item.key)));
+            }, effortLabel(item.key));
+            tickBtn.addEventListener?.('pointerenter', () => {
+              if (bar.getAttribute?.('data-pointer-down') !== '1' && bar.getAttribute?.('data-locked') !== 'true') {
+                dotEl.setAttribute?.('data-hover', '1');
+              }
+            });
+            tickBtn.addEventListener?.('pointerleave', () => {
+              dotEl.removeAttribute?.('data-hover');
+            });
+            ticksRow.appendChild(tickBtn);
           }
+          const rail = el('div', { className: 'agy-effort-rail' }, fill, dots);
           const knob = el('div', { className: 'agy-effort-knob', 'aria-hidden': 'true' });
+          const knobSpring = el('span', { className: 'agy-effort-knob-spring', 'aria-hidden': 'true' }, knob);
+          const thumbAnchor = el('span', { className: 'agy-effort-thumb-anchor', 'aria-hidden': 'true' }, knobSpring);
+          const thumbMover = el('div', { className: 'agy-effort-thumb-mover', 'aria-hidden': 'true' }, thumbAnchor);
+          const thumbRail = el('div', { className: 'agy-effort-thumb-rail', 'aria-hidden': 'true' }, thumbMover);
           const track = el('div', {
             className: 'agy-effort-track',
             role: 'slider',
@@ -1531,62 +2121,203 @@
             'aria-valuemin': '0',
             'aria-valuemax': String(Math.max(0, count - 1)),
             'aria-valuenow': String(Math.max(0, profile.effortList.findIndex(i => i.key === activeKey)))
-          }, fill, dots, knob, ticksRow);
+          }, rail, thumbRail, ticksRow);
 
+          const controller = createEffortSliderController(bar, {
+            fill,
+            maxEffects,
+            maxFill,
+            maxParticles,
+            thumbMover,
+            thumbAnchor,
+            knobSpring
+          });
+          effortControllers.set(bar, controller);
+
+          const valNode = modelSwitchBtn.querySelector?.('.agy-effort-val') || null;
           let pointerHeld = false;
+          let activePointerId = null;
           let dragging = false;
+          let thumbHovered = false;
           let downX = 0;
-          const ratioAtClientX = clientX => {
+          let downTickEl = null;
+          let grabMetrics = null;
+          let dragProfile = null;
+          let lastPreviewIdx = -1;
+          let burstFiredThisDrag = false;
+          const wheelState = { accumulatedDelta: 0, lastEventTime: 0 };
+
+          const isMaxOptionAt = (list, idx, locked) => {
+            if (locked || list.length < 2 || idx !== list.length - 1) return false;
+            const k = list[idx]?.key || '';
+            return k === 'xhigh' || k === 'max' || k === 'high';
+          };
+
+          const trackGeometry = () => {
             const rect = track.getBoundingClientRect?.();
             if (!rect || !rect.width) return null;
             const pad = Math.min(12, rect.width * 0.2);
             const span = Math.max(1, rect.width - pad * 2);
-            return Math.max(0, Math.min(1, (clientX - rect.left - pad) / span));
+            return { start: rect.left + pad, span };
           };
 
+          const ratioAtClientX = (clientX, offset = 0) => {
+            const g = grabMetrics || trackGeometry();
+            if (!g) return null;
+            return Math.max(0, Math.min(1, (clientX - g.start - offset) / g.span));
+          };
+
+          const updateThumbScale = () => {
+            const locked = bar.getAttribute?.('data-locked') === 'true';
+            controller.setThumbExpanded(!locked && (thumbHovered || pointerHeld));
+          };
+
+          const clearDotHovers = () => {
+            for (const d of dotNodes) d.removeAttribute?.('data-hover');
+          };
+
+          const matchesActivePointer = e => activePointerId == null || e?.pointerId == null || e.pointerId === activePointerId;
+
+          const cancelPointer = e => {
+            if (!pointerHeld || !matchesActivePointer(e)) return;
+            const pid = activePointerId;
+            const prevProfile = dragProfile;
+            pointerHeld = false;
+            activePointerId = null;
+            dragging = false;
+            downTickEl = null;
+            grabMetrics = null;
+            dragProfile = null;
+            lastPreviewIdx = -1;
+            burstFiredThisDrag = false;
+            if (pid != null && track.hasPointerCapture?.(pid)) {
+              try { track.releasePointerCapture?.(pid); } catch {}
+            }
+            bar.removeAttribute?.('data-pointer-down');
+            bar.removeAttribute?.('data-dragging');
+            updateThumbScale();
+            const fresh = prevProfile || resolvePanelProfile(panel);
+            updateEffortSliderVisual(panel, fresh.effortList, fresh.activeKey, { isClaude: fresh.isClaude, locked: fresh.locked, modelLabel: displayModelName, openStage: stage });
+            if (deferredWorkbenchSync && !hasActiveEffortMotion()) {
+              deferredWorkbenchSync = false;
+              scheduleSync();
+            }
+          };
+
+          track.addEventListener?.('pointerenter', () => {
+            thumbHovered = true;
+            updateThumbScale();
+          });
+          track.addEventListener?.('pointerleave', () => {
+            thumbHovered = false;
+            if (!pointerHeld) clearDotHovers();
+            updateThumbScale();
+          });
+
           track.addEventListener?.('pointerdown', e => {
-            if (e.target?.closest?.('.agy-effort-tick')) return;
+            if (pointerHeld) return;
             const fresh = resolvePanelProfile(panel);
             if (fresh.locked || fresh.effortList.length < 2) return;
             pointerHeld = true;
+            activePointerId = e.pointerId ?? null;
             dragging = false;
+            dragProfile = fresh;
+            lastPreviewIdx = Math.max(0, fresh.effortList.findIndex(x => x.key === fresh.activeKey));
+            burstFiredThisDrag = isMaxOptionAt(fresh.effortList, lastPreviewIdx, fresh.locked);
             downX = Number(e.clientX || 0);
+            downTickEl = e.target?.closest?.('.agy-effort-tick') || null;
+            const geom = trackGeometry();
+            if (geom) {
+              const curX = geom.start + controller.getVisualRatio() * geom.span;
+              const offset = Math.abs(downX - curX) <= 16 ? (downX - curX) : 0;
+              grabMetrics = { start: geom.start, span: geom.span, thumbOffset: offset };
+            } else {
+              grabMetrics = null;
+            }
+            if (activePointerId != null) {
+              try { track.setPointerCapture?.(activePointerId); } catch {}
+            }
+            bar.setAttribute?.('data-pointer-down', '1');
+            clearDotHovers();
+            updateThumbScale();
           });
+
           track.addEventListener?.('pointermove', e => {
-            if (!pointerHeld) return;
+            if (!pointerHeld || !matchesActivePointer(e)) return;
             const cx = Number(e.clientX || 0);
             if (!dragging && Math.abs(cx - downX) > 4) {
               dragging = true;
               bar.setAttribute?.('data-dragging', '1');
-              if (e.pointerId != null) track.setPointerCapture?.(e.pointerId);
+              bar.removeAttribute?.('data-ratio');
             }
             if (!dragging) return;
-            const fresh = resolvePanelProfile(panel);
-            if (fresh.locked || fresh.effortList.length < 2) return;
-            const ratio = ratioAtClientX(cx);
+            const prof = dragProfile;
+            if (!prof || prof.locked || prof.effortList.length < 2) return;
+            const ratio = ratioAtClientX(cx, grabMetrics?.thumbOffset || 0);
             if (ratio == null) return;
-            const ratioStr = ratio.toFixed(4);
-            bar.removeAttribute?.('data-ratio');
-            bar.style?.setProperty?.('--agy-knob-x', `calc(12px + (100% - 24px) * ${ratioStr})`);
-            bar.style?.setProperty?.('--agy-fill-w', `calc(24px + (100% - 24px) * ${ratioStr})`);
-            const previewIdx = Math.round(ratio * (fresh.effortList.length - 1));
-            const previewItem = fresh.effortList[previewIdx];
-            const valNode = bar.querySelector?.('.agy-effort-val');
-            if (valNode && previewItem) valNode.textContent = effortLabel(previewItem.key);
-            const dotNodes = [...(bar.querySelectorAll?.('.agy-effort-dot') || [])];
-            for (let i = 0; i < dotNodes.length; i++) dotNodes[i].setAttribute?.('data-on', i <= previewIdx ? '1' : '0');
+            const previewIdx = Math.round(ratio * (prof.effortList.length - 1));
+            if (previewIdx === lastPreviewIdx) {
+              controller.setDragRatio(ratio);
+              return;
+            }
+            lastPreviewIdx = previewIdx;
+            const previewItem = prof.effortList[previewIdx];
+            const previewIsMax = isMaxOptionAt(prof.effortList, previewIdx, prof.locked);
+            const shouldBurst = previewIsMax && !burstFiredThisDrag;
+            burstFiredThisDrag = previewIsMax;
+            const nextMaxAttr = previewIsMax ? 'true' : 'false';
+            if (bar.getAttribute?.('data-max') !== nextMaxAttr) bar.setAttribute?.('data-max', nextMaxAttr);
+            controller.setDragPreview(ratio, {
+              isMax: previewIsMax,
+              fireBurst: shouldBurst,
+              stage: panel.getAttribute?.('data-agy-codex-stage') || 'effort',
+              locked: prof.locked
+            });
+            if (valNode && previewItem) {
+              const txt = effortLabel(previewItem.key);
+              if (valNode.textContent !== txt) valNode.textContent = txt;
+            }
+            for (let i = 0; i < dotNodes.length; i++) {
+              const onVal = i <= previewIdx ? '1' : '0';
+              if (dotNodes[i].getAttribute?.('data-on') !== onVal) dotNodes[i].setAttribute?.('data-on', onVal);
+            }
           });
+
           const finishPointer = e => {
-            if (!pointerHeld) return;
-            pointerHeld = false;
+            if (!pointerHeld || !matchesActivePointer(e)) return;
+            const pid = activePointerId;
             const wasDragging = dragging;
+            const startedOnTick = downTickEl;
+            const offset = grabMetrics?.thumbOffset || 0;
+            const snapProfile = dragProfile;
+            pointerHeld = false;
+            activePointerId = null;
             dragging = false;
-            // Remove data-dragging BEFORE committing target ratio so knob and fill always glide smoothly!
+            downTickEl = null;
+            grabMetrics = null;
+            dragProfile = null;
+            lastPreviewIdx = -1;
+            burstFiredThisDrag = false;
+            if (pid != null && track.hasPointerCapture?.(pid)) {
+              try { track.releasePointerCapture?.(pid); } catch {}
+            }
+            bar.removeAttribute?.('data-pointer-down');
+            // Remove data-dragging BEFORE committing target ratio so the spring glides smoothly!
             bar.removeAttribute?.('data-dragging');
-            if (!wasDragging && e?.target?.closest?.('.agy-effort-tick')) return;
-            const fresh = resolvePanelProfile(panel);
+            updateThumbScale();
+            if (startedOnTick) {
+              suppressNextTickClick = true;
+              setTimeout(() => { suppressNextTickClick = false; }, 0);
+            }
+            const fresh = snapProfile || resolvePanelProfile(panel);
             if (fresh.locked || fresh.effortList.length < 2) return;
-            const ratio = ratioAtClientX(Number(e?.clientX ?? downX));
+            if (!wasDragging && startedOnTick) {
+              const tickKey = startedOnTick.getAttribute?.('data-effort');
+              const tickIdx = fresh.effortList.findIndex(x => x.key === tickKey);
+              if (tickIdx >= 0) selectEffortOption(panel, fresh, tickIdx, true);
+              return;
+            }
+            const ratio = ratioAtClientX(Number(e?.clientX ?? downX), wasDragging ? offset : 0);
             if (ratio == null) {
               updateEffortSliderVisual(panel, fresh.effortList, fresh.activeKey, { isClaude: fresh.isClaude, locked: fresh.locked, modelLabel: displayModelName, openStage: stage });
               return;
@@ -1597,22 +2328,52 @@
             }
           };
           track.addEventListener?.('pointerup', finishPointer);
-          track.addEventListener?.('pointercancel', () => {
-            if (!pointerHeld) return;
-            pointerHeld = false;
-            dragging = false;
-            bar.removeAttribute?.('data-dragging');
+          track.addEventListener?.('pointercancel', cancelPointer);
+          track.addEventListener?.('lostpointercapture', cancelPointer);
+
+          track.addEventListener?.('wheel', e => {
+            if (e.ctrlKey) return;
             const fresh = resolvePanelProfile(panel);
-            updateEffortSliderVisual(panel, fresh.effortList, fresh.activeKey, { isClaude: fresh.isClaude, locked: fresh.locked, modelLabel: displayModelName, openStage: stage });
-          });
+            if (fresh.locked || fresh.effortList.length < 2) return;
+            e.preventDefault?.();
+            e.stopPropagation?.();
+            const dx = Number(e.deltaX || 0);
+            const dy = Number(e.deltaY || 0);
+            let raw = Math.abs(dx) > Math.abs(dy) ? dx : -dy;
+            if (e.webkitDirectionInvertedFromDevice === true) raw *= -1;
+            const delta = (e.deltaMode === 0 || e.deltaMode == null) ? raw : 30 * Math.sign(raw);
+            if (!delta) return;
+            const ts = Number(e.timeStamp || Date.now());
+            if ((ts - wheelState.lastEventTime > 160) || (Math.sign(delta) !== Math.sign(wheelState.accumulatedDelta))) {
+              wheelState.accumulatedDelta = 0;
+            }
+            wheelState.lastEventTime = ts;
+            wheelState.accumulatedDelta += delta;
+            if (Math.abs(wheelState.accumulatedDelta) < 30) return;
+            const step = Math.sign(wheelState.accumulatedDelta);
+            wheelState.accumulatedDelta -= 30 * step;
+            const cur = Math.max(0, fresh.effortList.findIndex(i => i.active));
+            const next = Math.max(0, Math.min(fresh.effortList.length - 1, cur + step));
+            if (next === cur) {
+              wheelState.accumulatedDelta = 0;
+              return;
+            }
+            selectEffortOption(panel, fresh, next, true);
+          }, { passive: false });
+
           track.addEventListener?.('keydown', e => {
-            if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-            e.preventDefault();
+            const k = e.key;
+            if (k !== 'ArrowLeft' && k !== 'ArrowRight' && k !== 'ArrowUp' && k !== 'ArrowDown' && k !== 'Home' && k !== 'End') return;
+            e.preventDefault?.();
             const fresh = resolvePanelProfile(panel);
             if (fresh.locked || fresh.effortList.length < 2) return;
             const cur = Math.max(0, fresh.effortList.findIndex(i => i.active));
-            const next = Math.max(0, Math.min(fresh.effortList.length - 1, cur + (e.key === 'ArrowRight' ? 1 : -1)));
-            selectEffortOption(panel, fresh, next, true);
+            let next = cur;
+            if (k === 'Home') next = 0;
+            else if (k === 'End') next = fresh.effortList.length - 1;
+            else if (k === 'ArrowRight' || k === 'ArrowUp') next = Math.min(fresh.effortList.length - 1, cur + 1);
+            else if (k === 'ArrowLeft' || k === 'ArrowDown') next = Math.max(0, cur - 1);
+            if (next !== cur) selectEffortOption(panel, fresh, next, true);
           });
 
           bar.appendChild(modelSwitchBtn);
@@ -1620,8 +2381,8 @@
         }
 
         // Insert right after model list wrapper when Fiber panel structure matches
-        const listWrapper = panel.firstElementChild || panel.children?.[0];
-        const afterList = listWrapper?.nextSibling || listWrapper?.nextElementSibling || panel.children?.[1] || null;
+        const listWrapper = [...(panel.children || [])].find(ch => !ch.hasAttribute?.('data-agy-codex-back') && !ch.hasAttribute?.('data-agy-effort-slider')) || null;
+        const afterList = listWrapper?.nextSibling || listWrapper?.nextElementSibling || null;
         if (profile.mode === 'fiber' && listWrapper && afterList) {
           panel.insertBefore(bar, afterList);
         } else {
@@ -1632,15 +2393,25 @@
             isClaude: profile.isClaude,
             locked: profile.locked,
             modelLabel: displayModelName,
-            openStage: stage
+            openStage: stage,
+            immediate: true
           });
         } else {
           syncTriggerEffortTint('', false, false, stage);
         }
       }
 
-      for (const node of document.querySelectorAll?.('[data-agy-effort-slider="1"], [data-agy-effort-sep="1"]') || []) {
-        if (!validPanels.has(node.parentElement)) node.remove?.();
+      for (const node of document.querySelectorAll?.('[data-agy-effort-slider="1"], [data-agy-effort-sep="1"], [data-agy-codex-back="1"]') || []) {
+        if (!validPanels.has(node.parentElement)) {
+          destroyEffortController(node);
+          node.remove?.();
+        }
+      }
+      for (const [barNode, ctrl] of [...effortControllers.entries()]) {
+        if (!barNode.isConnected || !validPanels.has(barNode.parentElement)) {
+          ctrl.destroy();
+          effortControllers.delete(barNode);
+        }
       }
       for (const trackedPanel of [...panelStageMap.keys()]) {
         if (!validPanels.has(trackedPanel) || !trackedPanel.isConnected) {
@@ -1657,6 +2428,7 @@
       setEffortSliderReadyAttr(mountedFiberSlider || (opts.effortSlider && anyEnhancedPanel));
       if (!anyEnhancedPanel) {
         pendingModelOverride = null;
+        pendingModelOverrideAt = 0;
       }
       if (!anyEnhancedPanel && opts.effortSlider) {
         const trigger = findActiveModelTrigger();
@@ -1664,7 +2436,7 @@
           const ctx = readModelSelectorFiber(trigger, { allowTriggerFallback: false });
           const prof = ctx ? resolveFiberProfile(ctx) : null;
           if (prof && !prof.locked && prof.effortList.length >= 2) {
-            syncTriggerEffortTint(prof.activeKey, false, prof.isClaude, '');
+            syncTriggerEffortTint(prof.activeKey, isMaxEffortKey(prof.effortList, prof.activeKey, prof.locked), prof.isClaude, '');
           } else {
             syncTriggerEffortTint('', false, false, '');
           }
@@ -3940,7 +4712,8 @@
         clearBareLinkHighlights();
         unmountHomeStudio();
         cleanupChatMode();
-        for (const bar of document.querySelectorAll?.('[data-agy-effort-slider="1"], [data-agy-effort-sep="1"]') || []) bar.remove?.();
+        destroyAllEffortControllers();
+        for (const bar of document.querySelectorAll?.('[data-agy-effort-slider="1"], [data-agy-effort-sep="1"], [data-agy-codex-back="1"]') || []) bar.remove?.();
         setEffortSliderReadyAttr(false);
         clearTriggerEffortTint();
         return;
@@ -3959,9 +4732,18 @@
 
     function scheduleSync() {
       if (disposed) return;
+      if (hasActiveEffortMotion()) {
+        deferredWorkbenchSync = true;
+        return;
+      }
+      deferredWorkbenchSync = false;
       if (syncTimer) clearTimeout(syncTimer);
       syncTimer = setTimeout(() => {
         syncTimer = null;
+        if (hasActiveEffortMotion()) {
+          deferredWorkbenchSync = true;
+          return;
+        }
         runSync();
       }, 24);
     }
@@ -4074,7 +4856,8 @@
         clearBareLinkHighlights();
         unmountHomeStudio();
         cleanupChatMode();
-        for (const bar of document.querySelectorAll?.('[data-agy-effort-slider="1"], [data-agy-effort-sep="1"]') || []) bar.remove?.();
+        destroyAllEffortControllers();
+        for (const bar of document.querySelectorAll?.('[data-agy-effort-slider="1"], [data-agy-effort-sep="1"], [data-agy-codex-back="1"]') || []) bar.remove?.();
         setEffortSliderReadyAttr(false);
         clearTriggerEffortTint();
         styleEl?.remove?.();
