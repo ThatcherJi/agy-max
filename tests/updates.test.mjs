@@ -42,3 +42,19 @@ test('package top-level layout is frozen for the current asset name',()=>{
   // Older updaters reject unknown top-level entries. If this list changes, rename releaseName() in lib/package.mjs too.
   assert.deepEqual(PACKAGE_ITEMS,['packages','vendor','ui','assets','rules','skills','sidecars','lib','scripts','docs','package.json','package-lock.json','plugin.json','hooks.json','mcp_config.json','project.json','README.md','README_EN.md','LICENSE','install.ps1','uninstall.ps1','install.sh','uninstall.sh']);
 });
+
+test('rate-limited API falls back to the public releases feed and keeps checksum verification',async()=>{
+  const feed=`<feed><entry><link rel="alternate" type="text/html" href="https://github.com/owner/repo/releases/tag/v2.13.0-beta.1"/></entry>
+<entry><link rel="alternate" type="text/html" href="https://github.com/owner/repo/releases/tag/v2.12.1"/></entry>
+<entry><link rel="alternate" type="text/html" href="https://github.com/evil/repo/releases/tag/v9.9.9"/></entry>
+<entry><link rel="alternate" type="text/html" href="https://github.com/owner/repo/releases/tag/v2.12.0"/></entry></feed>`;
+  const urls=[];
+  const fetcher=async url=>{urls.push(url);return url.startsWith('https://api.github.com/')?new Response('',{status:403}):new Response(feed);};
+  const result=await checkForUpdates({currentVersion:'2.11.0',project:{githubUrl:'https://github.com/owner/repo'},fetcher});
+  assert.deepEqual(urls,['https://api.github.com/repos/owner/repo/releases/latest','https://github.com/owner/repo/releases.atom']);
+  assert.equal(result.status,'available');assert.equal(result.version,'2.12.1');assert.equal(result.canInstall,true);
+  assert.match(result.asset.checksumUrl,/^https:\/\/github\.com\/owner\/repo\/releases\/download\/v2\.12\.1\/.+\.sha256$/);
+  assert.equal(result.asset.sha256,undefined);
+  const empty=await checkForUpdates({currentVersion:'2.11.0',project:{githubUrl:'https://github.com/owner/repo'},fetcher:async url=>url.startsWith('https://api.github.com/')?new Response('',{status:429}):new Response('<feed></feed>')});
+  assert.equal(empty.status,'no-release');
+});

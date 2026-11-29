@@ -123,6 +123,7 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().composerQuota, true);
     assert.equal(store.get().composerQuotaWindow, 'auto');
     assert.equal(store.get().betaThinkingTranslate, false);
+    assert.equal(store.get().betaActivityTranslate, false);
     assert.equal(store.get().betaComposerPredict, false);
     store.set({
       pinOverview: true,

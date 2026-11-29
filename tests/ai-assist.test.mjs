@@ -289,6 +289,90 @@ test('translator masks code/paths/URLs, falls back across Google HTML -> GTX -> 
   }
 });
 
+test('thinking translator batches short rows into one free request per 16 items and serves repeats from cache', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-batch-'));
+  try {
+    const batchSizes = [];
+    const translator = createThinkingTranslator({
+      dataDir: dir,
+      fetcher: async (url, init) => {
+        if (!url.includes('translateHtml')) throw new Error(`Unexpected URL ${url}`);
+        const [[list]] = JSON.parse(init.body);
+        batchSizes.push(list.length);
+        return { ok: true, status: 200, json: async () => [list.map(s => `译:${s}`)] };
+      }
+    });
+
+    const rows = ['Read `packages/core/catalog.mjs`', 'Run npm test'];
+    const first = await translator.translateBatch({ items: rows, targetLang: 'zh-CN', engine: 'free' });
+    assert.deepEqual(first.results.map(r => r.text), ['译:Read `packages/core/catalog.mjs`', '译:Run npm test']);
+    assert.deepEqual(batchSizes, [2]);
+
+    const repeat = await translator.translateBatch({ items: rows, targetLang: 'zh-CN', engine: 'free' });
+    assert.ok(repeat.results.every(r => r.cached === true));
+    assert.deepEqual(batchSizes, [2], 'cached rows must not reach the network');
+
+    const many = Array.from({ length: 17 }, (_, i) => `Step ${i}`);
+    const big = await translator.translateBatch({ items: many, targetLang: 'zh-CN', engine: 'free' });
+    assert.equal(big.results.length, 17);
+    assert.deepEqual(batchSizes, [2, 16, 1]);
+    translator.purgeCache();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('beta.translateBatch refuses unless thinking and activity translation are both on, then forwards at most 16 rows', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-chatflow-batch-'));
+  try {
+    const dataDir = join(root, 'data');
+    const appDir = join(root, 'app');
+    const settings = createSettingsStore(dataDir);
+    const bus = createHookBus();
+    const batchCalls = [];
+    await registerChatFlow(bus, {
+      home: root,
+      pluginRoot: REPO_ROOT,
+      dataDir,
+      appDir,
+      settings,
+      vault: null,
+      translator: {
+        async translate() {
+          return { ok: true, text: '', engine: 'free', cached: false };
+        },
+        async translateBatch({ items }) {
+          batchCalls.push(items);
+          return { ok: true, results: items.map(t => ({ text: `译：${t}`, cached: false, skipped: false })) };
+        },
+        purgeCache() {}
+      }
+    });
+
+    const req = { method: 'beta.translateBatch', reqId: 'trb-1', texts: ['Run npm test', 'Read a.mjs'] };
+    settings.set({ betaThinkingTranslate: true });
+    const off = await bus.dispatchRpc('beta.translateBatch', req);
+    assert.equal(off.reply.ok, false);
+    assert.equal(off.reply.code, 'disabled');
+    assert.equal(batchCalls.length, 0);
+
+    settings.set({ betaActivityTranslate: true });
+    const on = await bus.dispatchRpc('beta.translateBatch', req);
+    assert.equal(on.reply.ok, true);
+    assert.deepEqual(on.reply.results.map(r => r.text), ['译：Run npm test', '译：Read a.mjs']);
+    assert.equal(batchCalls.length, 1);
+
+    await bus.dispatchRpc('beta.translateBatch', {
+      method: 'beta.translateBatch',
+      reqId: 'trb-2',
+      texts: Array.from({ length: 40 }, (_, i) => `Step ${i}`)
+    });
+    assert.equal(batchCalls.at(-1).length, 16);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('intent predictor strips noise, deduplicates concurrent calls, and chat-flow HookBus streams & purges cleanly', async () => {
   const summary = buildMinimalContextSummary({
     turns: [
@@ -374,4 +458,61 @@ test('intent predictor strips noise, deduplicates concurrent calls, and chat-flo
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('intent predictor strips reasoning tags, never caches empty results, and survives failed requests', async () => {
+  assert.equal(parsePredictedIntent('<think>user wants tests</think>\n跑一下完整测试'), '跑一下完整测试');
+  assert.equal(parsePredictedIntent('<thought>still thinking'), '');
+
+  const unhandled = [];
+  const onUnhandled = err => unhandled.push(err);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    let calls = 0;
+    const bodies = [];
+    const replies = [
+      async () => ({ ok: false, status: 500, text: async () => 'boom' }),
+      async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: '' } }] }) }),
+      async () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: '再检查一遍日志' } }] }) })
+    ];
+    const fetcher = async (_url, init) => { bodies.push(JSON.parse(init.body)); return replies[calls++](); };
+    const predictor = createIntentPredictor();
+    const args = { conversationId: 'c', turnId: 't', turns: [{ user: 'fix it', assistant: 'done' }], aiConfig: { provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'm', fetcher } };
+    assert.equal((await predictor.predict(args)).ok, false);
+    assert.equal((await predictor.predict(args)).suggestion, '');
+    assert.equal((await predictor.predict(args)).suggestion, '再检查一遍日志');
+    assert.equal(calls, 3, 'empty result must not be cached');
+    assert.equal(bodies[0].max_tokens, 256);
+    await new Promise(r => setTimeout(r, 10));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});
+
+test('completion requests drop rejected temperature and switch to max_completion_tokens', async () => {
+  const bodies = [];
+  const fetcher = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    if ('temperature' in body) {
+      return { ok: false, status: 400, text: async () => JSON.stringify({ error: { message: "Unsupported value: 'temperature' does not support 0.2" } }) };
+    }
+    if ('max_tokens' in body) {
+      return { ok: false, status: 400, text: async () => JSON.stringify({ error: { message: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead." } }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'OK' } }] }) };
+  };
+  const text = await completeText({ provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'o4-mini', prompt: 'hi', temperature: 0.2, fetcher });
+  assert.equal(text, 'OK');
+  assert.equal(bodies.length, 3);
+  assert.equal(bodies[2].max_completion_tokens, 120);
+  assert.equal('temperature' in bodies[2], false);
+
+  const plain = [];
+  await completeText({ provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'm', prompt: 'hi', fetcher: async (_u, init) => { plain.push(JSON.parse(init.body)); return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'x' } }] }) }; } });
+  assert.equal('temperature' in plain[0], false, 'temperature is omitted unless the caller sets it');
+
+  const other = async () => ({ ok: false, status: 400, text: async () => '{"error":{"message":"bad model"}}' });
+  await assert.rejects(completeText({ provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'm', prompt: 'hi', temperature: 0.2, fetcher: other }), /bad model/);
 });

@@ -418,7 +418,7 @@
         html[data-agy-codex-selector="1"] [data-testid="model-selector-trigger"][data-agy-codex-open="effort"] > *{display:none!important}
         html[data-agy-codex-selector="1"] [data-testid="model-selector-trigger"][data-agy-codex-open="effort"]::after{content:attr(data-agy-effort-prompt);font-size:13px;font-weight:400;color:color-mix(in srgb,var(--foreground) 54%,transparent);white-space:nowrap}
         html[data-agy-codex-selector="1"] [data-testid="model-selector-trigger"][data-agy-codex-open="models"]{background:color-mix(in srgb,var(--foreground) 6.5%,transparent)!important}
-        html[data-agy-codex-selector="1"]:not(:has([data-testid="model-selector-trigger"][data-agy-codex-open="models"])) [data-testid="model-selector-panel"]:not([data-agy-codex-stage]){opacity:0!important;pointer-events:none!important}
+        html[data-agy-codex-selector="1"]:not([data-agy-codex-models-open]) [data-testid="model-selector-panel"]:not([data-agy-codex-stage]){opacity:0!important;pointer-events:none!important}
         @media (prefers-reduced-motion:reduce){.agy-effort-bar,.agy-effort-fill,.agy-effort-max-effects,.agy-effort-max-mask,.agy-effort-max-particle,.agy-effort-dot,.agy-effort-knob,.agy-effort-max-burst>span,.agy-effort-val[data-pop="1"]{transition:none!important;animation:none!important}}
 
         /* Thought Translator */
@@ -677,6 +677,7 @@
 
     function clearTriggerEffortTint() {
       setCodexSelectorAttr(false);
+      document.documentElement?.removeAttribute?.('data-agy-codex-models-open');
       const triggers = document.querySelectorAll?.('[data-testid="model-selector-trigger"]') || [];
       for (const trBtn of triggers) {
         trBtn.removeAttribute?.('data-agy-codex-open');
@@ -707,6 +708,10 @@
       setCodexSelectorAttr(true);
       const triggers = [...(document.querySelectorAll?.('[data-testid="model-selector-trigger"]') || [])];
       const activeTrigger = findActiveModelTrigger();
+      // Root flag instead of html:has(...): a root-anchored :has() is re-checked against the whole document.
+      const modelsOpen = openStage === 'models' && triggers.includes(activeTrigger);
+      if (modelsOpen) document.documentElement?.setAttribute?.('data-agy-codex-models-open', '1');
+      else document.documentElement?.removeAttribute?.('data-agy-codex-models-open');
       for (const trBtn of triggers) {
         const isCurrent = trBtn === activeTrigger;
         const isOpen = isCurrent && Boolean(openStage);

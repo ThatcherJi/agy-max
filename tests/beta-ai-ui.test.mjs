@@ -284,6 +284,8 @@ test('native-beta-ai translates thinking blocks without touching responses, and 
   const translatedRoot = thinkBody.querySelector('[data-agy-translate-root="thinking"]');
   assert.ok(translatedRoot, 'expected thinking translation root');
   assert.ok(translatedRoot.textContent.includes('正在重试前检查代理套接字状态。'));
+  assert.equal(thinkBody.children[0], translatedRoot, 'translation must sit above the host-capped original');
+  assert.equal(translatedRoot.children[0].className, 'agy-beta-translate-bar', 'controls stay visible at the top');
   assert.equal(answerText.textContent, '代理模块检查完毕。');
 
   // Guard 1: If an inline image chip is inside editor, finishing turn MUST NOT show ghost text
@@ -319,6 +321,85 @@ test('native-beta-ai translates thinking blocks without touching responses, and 
 
   ctrl.dispose();
   assert.equal(thinkBody.querySelector('[data-agy-translate-root="thinking"]'), null);
+});
+
+test('activity rows translate in one batch, stay idle without new text, and restore when the sub-toggle is off', async () => {
+  const { doc, makeEl } = createMiniDom();
+  const ctx = vm.createContext({ document: doc, console, setTimeout, clearTimeout });
+  vm.runInContext(betaAiSource, ctx);
+
+  const convView = makeEl('div', { 'data-testid': 'conversation-view' });
+  const stepPlan = makeEl('div', { 'data-testid': 'step-plan' });
+  const stepItem = makeEl('div', { 'data-testid': 'step-plan-item' });
+  const stepSpan = makeEl('span', { title: 'Run the unit tests' });
+  stepSpan.textContent = 'Run the unit tests';
+  stepItem.appendChild(stepSpan);
+  stepPlan.appendChild(stepItem);
+  const cmdBtn = makeEl('button', { 'aria-expanded': 'false' });
+  const cmdSpan = makeEl('span', { class: 'truncate', title: 'npm test' });
+  cmdSpan.textContent = 'Ran npm test';
+  cmdBtn.appendChild(cmdSpan);
+  convView.appendChild(stepPlan);
+  convView.appendChild(cmdBtn);
+  doc.body.appendChild(convView);
+
+  const opts = {
+    enabled: true,
+    language: 'zh-CN',
+    betaThinkingTranslate: true,
+    betaActivityTranslate: true,
+    betaThinkingEngine: 'free',
+    betaThinkingDisplay: 'replace',
+    betaThinkingTrigger: 'auto',
+    betaComposerPredict: false
+  };
+  const batchCalls = [];
+  const ctrl = ctx.__agyBetaAi.mountBetaAi({
+    document: doc,
+    window: { getComputedStyle: () => ({ display: 'block' }), setTimeout, clearTimeout },
+    options: () => opts,
+    currentId: () => 'conv-1',
+    isTurnRunning: () => false,
+    request: async (method, payload) => {
+      if (method === 'beta.translateBatch') {
+        batchCalls.push(payload.texts);
+        return { ok: true, results: payload.texts.map(t => ({ text: `zh:${t}`, cached: false, skipped: false })) };
+      }
+      return { ok: true };
+    }
+  });
+  const settle = () => new Promise(r => setTimeout(r, 25));
+  await settle();
+
+  assert.equal(stepSpan.textContent, 'zh:Run the unit tests');
+  assert.equal(cmdSpan.textContent, 'zh:Ran npm test');
+  assert.equal(JSON.stringify(batchCalls), JSON.stringify([['Run the unit tests', 'Ran npm test']]), 'both rows share one batch');
+
+  ctrl.sync();
+  await settle();
+  assert.equal(batchCalls.length, 1, 'nothing new appeared, so no request');
+
+  opts.betaActivityTranslate = false;
+  ctrl.sync();
+  await settle();
+  assert.equal(stepSpan.textContent, 'Run the unit tests', 'original text restored when the sub-toggle is off');
+  assert.equal(cmdSpan.textContent, 'Ran npm test');
+  assert.equal(stepSpan.getAttribute('data-agy-activity-src'), null);
+
+  opts.betaActivityTranslate = true;
+  ctrl.sync();
+  await settle();
+  assert.equal(stepSpan.textContent, 'zh:Run the unit tests', 're-enabling reuses the memo without a request');
+  assert.equal(batchCalls.length, 1);
+
+  opts.betaThinkingTranslate = false;
+  cmdSpan.textContent = 'Ran git status';
+  ctrl.sync();
+  await settle();
+  assert.equal(batchCalls.length, 1, 'thinking translation off means zero requests');
+
+  ctrl.dispose();
+  assert.equal(stepSpan.getAttribute('data-agy-activity-src'), null);
 });
 
 test('Settings & Page persist tab memory in localStorage, render 4-protocol AI provider settings with zero middle dots, and native-ui pins Overview & renders Md3WavyBar', async () => {
@@ -554,7 +635,8 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
       const req = JSON.parse(raw);
       queueMicrotask(() => uiCtx.__agyPowertoolsReceive(req.id, req.method === 'settings.get'
         ? uiCtx.__agyInitialSettings
-        : { conversationId: 'conv-pin', contextWindow: { usedPercent: 91, categories: [] }, telemetry: { latestTps: 88 }, turns: [] }));
+        : { conversationId: 'conv-pin', contextWindow: { usedPercent: 91, categories: [] }, telemetry: { latestTps: 88, tps: 60, totalTokens: 123456 }, costUsd: 1, turns: [],
+            requests: [{ tps: 40, model: 'Gemini 4 Carbon', timestampMs: 1 }, { tps: null }, { tps: 52 }, { tps: 88 }] }));
     }
   });
   vm.runInContext(nativeUiSource, uiCtx);
@@ -582,7 +664,27 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   assert.equal(quotaTrigger.props['data-percent'], '18');
   assert.ok(findByTestId(stripTree, 'agy-md3-wavy-bar'), 'expected Material 3 wavy quota bar inside popover');
   assert.ok(findByTestId(stripTree, 'agy-composer-quota-win-picker'), 'expected independent window picker inside popover');
+  assert.ok(findByTestId(stripTree, 'agy-throughput-sparkline'), 'expected recent speed sparkline in session stats');
+  assert.ok(findByTestId(stripTree, 'agy-spark-avg-line'), 'expected dashed average line');
 
+  uiCtx.__agyPowertools.dispose();
+
+  // Dual-ring window: one trigger shows 5h (outer) and weekly (inner) with both percentages.
+  delete uiCtx.__agyPowertools;
+  mounted.length = 0;
+  uiCtx.__agyInitialSettings = { ...uiCtx.__agyInitialSettings, composerQuotaWindow: 'both', composerIndicatorCompact: false, tokenUnit: 'zh', currency: 'CNY' };
+  vm.runInContext(nativeUiSource, uiCtx);
+  await new Promise(r => setTimeout(r, 30));
+  const dualStrip = expand(mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'ring').tree);
+  const dualTrigger = findByTestId(dualStrip, 'agy-composer-quota-trigger');
+  assert.equal(dualTrigger.props['data-window'], 'both');
+  assert.equal(dualTrigger.props['data-percent'], '18', 'percent stays the lower window for compatibility');
+  assert.match(dualTrigger.props['aria-label'], /72% \/ 18%/);
+  assert.ok(findByTestId(dualStrip, 'agy-dual-quota-ring'), 'expected concentric dual ring');
+  const allText = node => node == null || node === false ? '' : typeof node !== 'object' ? String(node) : Array.isArray(node) ? node.map(allText).join(' ') : allText(node.children);
+  const statsText = allText(dualStrip);
+  assert.match(statsText, /12\.3万/, 'Chinese token unit');
+  assert.match(statsText, /¥6\.70/, 'CNY at the fallback rate until the live rate arrives');
   uiCtx.__agyPowertools.dispose();
 });
 
@@ -700,6 +802,15 @@ test('Settings enforces two-step confirmation on reset and supports cross-catego
   assert.ok(findByTestId(tree, 'agy-setting-row-proxyEnabled'), 'cross-category search exposes proxy section');
   assert.ok(findByTestId(tree, 'agy-setting-row-keepOverviewOpen'), 'cross-category search exposes display section');
   assert.equal(findByTestId(tree, 'agy-setting-row-project'), null, 'search excludes About updates card');
+  const findNode = (node, pred) => {
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node)) { for (const item of node) { const f = findNode(item, pred); if (f) return f; } return null; }
+    if (pred(node)) return node;
+    for (const ch of node.children || []) { const f = findNode(ch, pred); if (f) return f; }
+    return null;
+  };
+  const providersWrap = findNode(tree, n => String(n.props?.['data-agy-settings-section'] || '').includes('自定义供应商'));
+  assert.ok(providersWrap && findByTestId(providersWrap, 'agy-ai-providers-section'), 'providers block is a searchable section so search can hide it');
   assert.ok(findByTestId(tree, 'agy-settings-search-clear'));
 
   // Escape clears search back to active category
@@ -961,5 +1072,18 @@ test('Inline Codex-style quota ring mounts beside model-selector-trigger with pu
   const underTree = expand(underMount.tree);
   assert.equal(findByTestId(underTree, 'agy-composer-quota-trigger'), null, 'must not duplicate quota trigger in under-strip');
 
+  uiCtx.__agyPowertools.dispose();
+
+  // Dual-ring window also applies to the inline ring.
+  delete uiCtx.__agyPowertools;
+  mounted.length = 0;
+  uiCtx.__agyInitialSettings = { ...uiCtx.__agyInitialSettings, composerQuotaWindow: 'both' };
+  vm.runInContext(nativeUiSource, uiCtx);
+  await new Promise(r => setTimeout(r, 30));
+  const dualInline = expand(mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'composer-quota').tree);
+  const dualInlineTrigger = findByTestId(dualInline, 'agy-composer-quota-trigger');
+  assert.equal(dualInlineTrigger.props['data-window'], 'both');
+  assert.ok(findByTestId(dualInline, 'agy-dual-quota-ring'), 'inline dual ring');
+  assert.match(String(dualInlineTrigger.props['data-tip']), /5h 78% · /);
   uiCtx.__agyPowertools.dispose();
 });

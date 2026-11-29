@@ -16,6 +16,11 @@
   const LOADING_GRACE_MS = 160;
   const LOADING_ROTATE_MS = 2200;
   const LOADING_FADE_MS = 150;
+  const ACTIVITY_SRC_ATTR = 'data-agy-activity-src';
+  const ACTIVITY_OUT_ATTR = 'data-agy-activity-out';
+  const ACTIVITY_MAX_CHARS = 300;
+  const ACTIVITY_BATCH_MAX = 16;
+  const ACTIVITY_FAIL_COOLDOWN_MS = 60000;
 
   const PREDICT_LOADING_PHRASES = [
     ['大脑飞速旋转中…', 'Spinning up the next idea...'],
@@ -868,9 +873,9 @@
   function buildStylesheet() {
     return `
       [${HIDDEN_SRC_ATTR}="true"]{display:none!important}
-      [${BILINGUAL_SRC_ATTR}="true"]{opacity:0.58;margin-bottom:6px;padding-bottom:6px;border-bottom:1px dashed var(--border,rgba(128,128,128,.28))}
+      [${BILINGUAL_SRC_ATTR}="true"]{opacity:0.58;margin-top:6px;padding-top:6px;border-top:1px dashed var(--border,rgba(128,128,128,.28))}
       [${TRANSLATE_ROOT_ATTR}="thinking"]{display:block;font:inherit;color:inherit;line-height:inherit}
-      [${TRANSLATE_ROOT_ATTR}="thinking"][data-agy-translate-mode="bilingual"]{margin-top:2px}
+      [${TRANSLATE_ROOT_ATTR}="thinking"][data-agy-translate-mode="bilingual"]{margin-bottom:2px}
       .agy-beta-translate-body{font:inherit;line-height:inherit;color:inherit;word-break:break-word}
       .agy-beta-translate-body > :first-child{margin-top:0}
       .agy-beta-translate-body > :last-child{margin-bottom:0}
@@ -889,7 +894,7 @@
       .agy-beta-translate-body .agy-md-pre{margin:6px 0;padding:8px 10px;border-radius:6px;background:var(--muted,rgba(128,128,128,.14));overflow-x:auto;font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace);font-size:.88em;line-height:1.45}
       .agy-beta-translate-body .agy-md-code{font-family:inherit;white-space:pre}
       .agy-beta-translate-body .agy-md-link{color:var(--primary,#3b82f6);text-decoration:underline;text-underline-offset:2px}
-      .agy-beta-translate-bar{display:flex;align-items:center;gap:6px;margin-top:3px;flex-wrap:wrap}
+      .agy-beta-translate-bar{display:flex;align-items:center;gap:6px;margin-bottom:3px;flex-wrap:wrap}.agy-beta-translate-bar:empty{display:none}
       .agy-beta-pill{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;margin-left:-6px;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--muted-foreground,inherit);font-size:11.5px;line-height:1.5;font-weight:var(--agy-fw-medium,500);cursor:pointer;opacity:.76;transition:opacity .15s ease,background-color .15s ease,border-color .15s ease}
       .agy-beta-pill:hover,.agy-beta-pill:focus-visible{opacity:1;background:var(--muted,rgba(128,128,128,.12));border-color:var(--border,rgba(128,128,128,.24))}
       .agy-beta-translate-bar .agy-beta-pill ~ .agy-beta-pill,.agy-beta-translate-bar .agy-beta-error ~ .agy-beta-pill{margin-left:0}
@@ -991,6 +996,7 @@
         betaThinkingEngine: raw.betaThinkingEngine === 'ai' ? 'ai' : 'free',
         betaThinkingDisplay: raw.betaThinkingDisplay === 'bilingual' ? 'bilingual' : 'replace',
         betaThinkingTrigger: raw.betaThinkingTrigger === 'manual' ? 'manual' : 'auto',
+        betaActivityTranslate: Boolean(raw.betaActivityTranslate),
         betaComposerPredict: Boolean(raw.betaComposerPredict),
         betaAiProvider: String(raw.betaAiProvider || ''),
         betaAiModel: String(raw.betaAiModel || ''),
@@ -1237,12 +1243,13 @@
       const barEl = doc.createElement('div');
       barEl.className = 'agy-beta-translate-bar';
 
-      appendChildSafe(rootEl, bodyEl);
       appendChildSafe(rootEl, barEl);
+      appendChildSafe(rootEl, bodyEl);
 
+      // Host 2.36 caps thinking bodies in a scroll box; anything after the original is hidden below the fold.
       const parent = block.nativeMd.parentElement;
       if (parent && typeof parent.insertBefore === 'function') {
-        parent.insertBefore(rootEl, block.nativeMd.nextSibling || null);
+        parent.insertBefore(rootEl, block.nativeMd);
       } else {
         appendChildSafe(parent, rootEl);
       }
@@ -1726,6 +1733,147 @@
           teardownBlock(block);
         }
       }
+    }
+
+    // -----------------------------------------------------------------------
+    // Part 1C: Activity rows (step plan items, tool-group headers, command summaries)
+    // Opt-in via betaActivityTranslate; rows are swapped in place, original kept in an attribute.
+    // -----------------------------------------------------------------------
+    const activityMarked = new Set();
+    const activityFailedAt = new Map(); // source -> ms timestamp of last failed batch
+    let activityReqId = '';
+
+    function isActivityActive(opts) {
+      return Boolean(opts && opts.enabled && opts.betaThinkingTranslate && opts.betaActivityTranslate);
+    }
+
+    function restoreActivityRow(row) {
+      const src = row.getAttribute?.(ACTIVITY_SRC_ATTR);
+      if (src !== null && src !== undefined && row.textContent === row.getAttribute(ACTIVITY_OUT_ATTR)) {
+        row.textContent = src;
+      }
+      row.removeAttribute?.(ACTIVITY_SRC_ATTR);
+      row.removeAttribute?.(ACTIVITY_OUT_ATTR);
+      activityMarked.delete(row);
+    }
+
+    function clearActivityRows() {
+      for (const row of [...activityMarked]) restoreActivityRow(row);
+    }
+
+    function abortActivityBatch() {
+      if (!activityReqId) return;
+      const reqId = activityReqId;
+      activityReqId = '';
+      sendAbort('beta.abortTranslate', reqId);
+    }
+
+    // Leaf text rows only, so nested controls are never overwritten.
+    function collectActivityRows() {
+      const views = queryAll(doc, VIEW_ROOT_SELECTOR);
+      const scopes = views.length ? views : (doc ? [doc] : []);
+      const seen = new Set();
+      const out = [];
+      const add = el => {
+        if (!el || seen.has(el) || el.children?.length) return;
+        if (closestSel(el, `[${POWERTOOLS_ROOT_ATTR}], [contenteditable="true"]`)) return;
+        seen.add(el);
+        out.push(el);
+      };
+      for (const scope of scopes) {
+        for (const el of queryAll(scope, '[data-testid="step-plan"] [data-testid="step-plan-item"] span[title]')) add(el);
+        for (const btn of queryAll(scope, 'button[data-testid="tool-group-collapsible"]')) {
+          add(queryOne(btn, '.shimmer-text-content') || queryOne(btn, 'span[title]'));
+        }
+        for (const el of queryAll(scope, 'button[aria-expanded] span.truncate[title], [role="button"][aria-expanded] span.truncate[title]')) {
+          if (closestSel(el, '[data-testid="tool-group-collapsible"], [data-testid="step-plan"]')) continue;
+          add(el);
+        }
+      }
+      return out;
+    }
+
+    // Returns the source text for a row, or '' when it should not be translated.
+    function activitySourceOf(row) {
+      const cur = String(row.textContent || '').trim();
+      const marked = row.getAttribute?.(ACTIVITY_SRC_ATTR);
+      if (marked !== null && marked !== undefined) {
+        if (cur === row.getAttribute(ACTIVITY_OUT_ATTR)) return marked; // our translation is still in place
+        restoreActivityRow(row); // native UI re-rendered the text: adopt the new text as source
+      }
+      return cur && cur.length <= ACTIVITY_MAX_CHARS ? cur : '';
+    }
+
+    function applyActivityRow(row, src, out) {
+      if (!row.isConnected) return;
+      const text = String(out || '').trim() || src;
+      if (row.getAttribute(ACTIVITY_SRC_ATTR) === src && row.getAttribute(ACTIVITY_OUT_ATTR) === text && row.textContent === text) {
+        activityMarked.add(row);
+        return;
+      }
+      row.setAttribute(ACTIVITY_SRC_ATTR, src);
+      row.setAttribute(ACTIVITY_OUT_ATTR, text);
+      if (row.textContent !== text) row.textContent = text;
+      activityMarked.add(row);
+    }
+
+    // One pass: apply memo hits, then send at most one batch of new texts.
+    // Idle guard: no request unless a row shows text we have not translated yet.
+    function syncActivityTranslation(opts) {
+      if (!isActivityActive(opts)) {
+        abortActivityBatch();
+        clearActivityRows();
+        return;
+      }
+      if (activityReqId) return; // one batch in flight; its reply re-runs this pass
+
+      const cfgKey = translateConfigKey(opts);
+      const misses = new Map(); // source -> rows waiting for it
+      for (const row of collectActivityRows()) {
+        const src = activitySourceOf(row);
+        if (!src) continue;
+        const hit = memoGet(`act\0${cfgKey}\0${src}`);
+        if (typeof hit === 'string') {
+          applyActivityRow(row, src, hit);
+          continue;
+        }
+        const failedAt = activityFailedAt.get(src);
+        if (failedAt !== undefined && Date.now() - failedAt < ACTIVITY_FAIL_COOLDOWN_MS) continue;
+        if (!misses.has(src)) misses.set(src, []);
+        misses.get(src).push(row);
+      }
+      if (misses.size === 0) return;
+
+      const batch = [...misses.keys()].slice(0, ACTIVITY_BATCH_MAX);
+      const reqId = nextReqId('tra');
+      activityReqId = reqId;
+      Promise.resolve()
+        .then(() => request('beta.translateBatch', { reqId, texts: batch, targetLang: opts.language }, TRANSLATE_TIMEOUT_MS))
+        .then(res => {
+          if (disposed || activityReqId !== reqId) return;
+          activityReqId = '';
+          const results = Array.isArray(res?.results) ? res.results : [];
+          const post = getNormalizedOptions();
+          const stillCurrent = isActivityActive(post) && translateConfigKey(post) === cfgKey;
+          batch.forEach((src, i) => {
+            const item = results[i];
+            if (!res?.ok || !item || typeof item.text !== 'string') {
+              if (!res?.aborted && res?.code !== 'disabled') activityFailedAt.set(src, Date.now());
+              return;
+            }
+            const out = item.skipped ? src : (item.text.trim() || src);
+            memoSet(`act\0${cfgKey}\0${src}`, out);
+            if (stillCurrent) {
+              for (const row of misses.get(src) || []) applyActivityRow(row, src, out);
+            }
+          });
+          if (stillCurrent) syncActivityTranslation(post);
+        })
+        .catch(() => {
+          if (disposed || activityReqId !== reqId) return;
+          activityReqId = '';
+          for (const src of batch) activityFailedAt.set(src, Date.now());
+        });
     }
 
     // -----------------------------------------------------------------------
@@ -2554,6 +2702,7 @@
       if (disposed) return;
       const opts = getNormalizedOptions();
       syncThinkingTranslation(opts);
+      syncActivityTranslation(opts);
       syncComposerPredict(opts);
     }
 
@@ -2623,6 +2772,8 @@
       for (const block of [...blockByNativeMd.values()]) {
         teardownBlock(block);
       }
+      abortActivityBatch();
+      clearActivityRows();
       for (const reqId of [...activeTranslateRequests.keys()]) {
         activeTranslateRequests.delete(reqId);
         sendAbort('beta.abortTranslate', reqId);

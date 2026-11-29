@@ -731,6 +731,7 @@ test('Effort Slider reads real Antigravity React Fiber context without DOM effor
   assert.ok(slider, 'Fiber-backed effort slider should mount even when no DOM effort-option buttons exist');
   assert.equal(panel.getAttribute('data-agy-codex-stage'), 'effort');
   assert.equal(trigger.getAttribute('data-agy-codex-open'), 'effort');
+  assert.equal(document.documentElement.hasAttribute('data-agy-codex-models-open'), false);
   assert.equal(trigger.getAttribute('data-agy-effort-prompt'), '选择推理强度');
   assert.equal(document.documentElement.getAttribute('data-agy-effort-slider-ready'), '1');
   assert.equal(slider.querySelector('.agy-codex-model-name')?.textContent, 'Gemini 4 Neon');
@@ -759,6 +760,7 @@ test('Effort Slider reads real Antigravity React Fiber context without DOM effor
   slider.querySelector('[data-testid="agy-effort-open-models"]').click();
   assert.equal(panel.getAttribute('data-agy-codex-stage'), 'models');
   assert.equal(trigger.getAttribute('data-agy-codex-open'), 'models');
+  assert.equal(document.documentElement.getAttribute('data-agy-codex-models-open'), '1', 'root flag replaces html:has()');
   assert.equal(trigger.hasAttribute('data-agy-effort-prompt'), false);
 
   // Stage 2 renders a clean back button (no extra effort badge) that returns to Stage 1 ('effort' slider)
