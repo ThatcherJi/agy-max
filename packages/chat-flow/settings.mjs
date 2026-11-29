@@ -23,6 +23,7 @@ export const CHAT_FLOW_DEFAULTS = Object.freeze({
   quickContextMenu: false,
   contextLimit: 0,
   betaThinkingTranslate: false,
+  betaActivityTranslate: false,
   betaThinkingEngine: 'free',
   betaThinkingDisplay: 'replace',
   betaThinkingTrigger: 'auto',

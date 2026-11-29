@@ -16,6 +16,11 @@
   const LOADING_GRACE_MS = 160;
   const LOADING_ROTATE_MS = 2200;
   const LOADING_FADE_MS = 150;
+  const ACTIVITY_SRC_ATTR = 'data-agy-activity-src';
+  const ACTIVITY_OUT_ATTR = 'data-agy-activity-out';
+  const ACTIVITY_MAX_CHARS = 300;
+  const ACTIVITY_BATCH_MAX = 16;
+  const ACTIVITY_FAIL_COOLDOWN_MS = 60000;
 
   const PREDICT_LOADING_PHRASES = [
     ['大脑飞速旋转中…', 'Spinning up the next idea...'],
@@ -991,6 +996,7 @@
         betaThinkingEngine: raw.betaThinkingEngine === 'ai' ? 'ai' : 'free',
         betaThinkingDisplay: raw.betaThinkingDisplay === 'bilingual' ? 'bilingual' : 'replace',
         betaThinkingTrigger: raw.betaThinkingTrigger === 'manual' ? 'manual' : 'auto',
+        betaActivityTranslate: Boolean(raw.betaActivityTranslate),
         betaComposerPredict: Boolean(raw.betaComposerPredict),
         betaAiProvider: String(raw.betaAiProvider || ''),
         betaAiModel: String(raw.betaAiModel || ''),
@@ -1727,6 +1733,147 @@
           teardownBlock(block);
         }
       }
+    }
+
+    // -----------------------------------------------------------------------
+    // Part 1C: Activity rows (step plan items, tool-group headers, command summaries)
+    // Opt-in via betaActivityTranslate; rows are swapped in place, original kept in an attribute.
+    // -----------------------------------------------------------------------
+    const activityMarked = new Set();
+    const activityFailedAt = new Map(); // source -> ms timestamp of last failed batch
+    let activityReqId = '';
+
+    function isActivityActive(opts) {
+      return Boolean(opts && opts.enabled && opts.betaThinkingTranslate && opts.betaActivityTranslate);
+    }
+
+    function restoreActivityRow(row) {
+      const src = row.getAttribute?.(ACTIVITY_SRC_ATTR);
+      if (src !== null && src !== undefined && row.textContent === row.getAttribute(ACTIVITY_OUT_ATTR)) {
+        row.textContent = src;
+      }
+      row.removeAttribute?.(ACTIVITY_SRC_ATTR);
+      row.removeAttribute?.(ACTIVITY_OUT_ATTR);
+      activityMarked.delete(row);
+    }
+
+    function clearActivityRows() {
+      for (const row of [...activityMarked]) restoreActivityRow(row);
+    }
+
+    function abortActivityBatch() {
+      if (!activityReqId) return;
+      const reqId = activityReqId;
+      activityReqId = '';
+      sendAbort('beta.abortTranslate', reqId);
+    }
+
+    // Leaf text rows only, so nested controls are never overwritten.
+    function collectActivityRows() {
+      const views = queryAll(doc, VIEW_ROOT_SELECTOR);
+      const scopes = views.length ? views : (doc ? [doc] : []);
+      const seen = new Set();
+      const out = [];
+      const add = el => {
+        if (!el || seen.has(el) || el.children?.length) return;
+        if (closestSel(el, `[${POWERTOOLS_ROOT_ATTR}], [contenteditable="true"]`)) return;
+        seen.add(el);
+        out.push(el);
+      };
+      for (const scope of scopes) {
+        for (const el of queryAll(scope, '[data-testid="step-plan"] [data-testid="step-plan-item"] span[title]')) add(el);
+        for (const btn of queryAll(scope, 'button[data-testid="tool-group-collapsible"]')) {
+          add(queryOne(btn, '.shimmer-text-content') || queryOne(btn, 'span[title]'));
+        }
+        for (const el of queryAll(scope, 'button[aria-expanded] span.truncate[title], [role="button"][aria-expanded] span.truncate[title]')) {
+          if (closestSel(el, '[data-testid="tool-group-collapsible"], [data-testid="step-plan"]')) continue;
+          add(el);
+        }
+      }
+      return out;
+    }
+
+    // Returns the source text for a row, or '' when it should not be translated.
+    function activitySourceOf(row) {
+      const cur = String(row.textContent || '').trim();
+      const marked = row.getAttribute?.(ACTIVITY_SRC_ATTR);
+      if (marked !== null && marked !== undefined) {
+        if (cur === row.getAttribute(ACTIVITY_OUT_ATTR)) return marked; // our translation is still in place
+        restoreActivityRow(row); // native UI re-rendered the text: adopt the new text as source
+      }
+      return cur && cur.length <= ACTIVITY_MAX_CHARS ? cur : '';
+    }
+
+    function applyActivityRow(row, src, out) {
+      if (!row.isConnected) return;
+      const text = String(out || '').trim() || src;
+      if (row.getAttribute(ACTIVITY_SRC_ATTR) === src && row.getAttribute(ACTIVITY_OUT_ATTR) === text && row.textContent === text) {
+        activityMarked.add(row);
+        return;
+      }
+      row.setAttribute(ACTIVITY_SRC_ATTR, src);
+      row.setAttribute(ACTIVITY_OUT_ATTR, text);
+      if (row.textContent !== text) row.textContent = text;
+      activityMarked.add(row);
+    }
+
+    // One pass: apply memo hits, then send at most one batch of new texts.
+    // Idle guard: no request unless a row shows text we have not translated yet.
+    function syncActivityTranslation(opts) {
+      if (!isActivityActive(opts)) {
+        abortActivityBatch();
+        clearActivityRows();
+        return;
+      }
+      if (activityReqId) return; // one batch in flight; its reply re-runs this pass
+
+      const cfgKey = translateConfigKey(opts);
+      const misses = new Map(); // source -> rows waiting for it
+      for (const row of collectActivityRows()) {
+        const src = activitySourceOf(row);
+        if (!src) continue;
+        const hit = memoGet(`act\0${cfgKey}\0${src}`);
+        if (typeof hit === 'string') {
+          applyActivityRow(row, src, hit);
+          continue;
+        }
+        const failedAt = activityFailedAt.get(src);
+        if (failedAt !== undefined && Date.now() - failedAt < ACTIVITY_FAIL_COOLDOWN_MS) continue;
+        if (!misses.has(src)) misses.set(src, []);
+        misses.get(src).push(row);
+      }
+      if (misses.size === 0) return;
+
+      const batch = [...misses.keys()].slice(0, ACTIVITY_BATCH_MAX);
+      const reqId = nextReqId('tra');
+      activityReqId = reqId;
+      Promise.resolve()
+        .then(() => request('beta.translateBatch', { reqId, texts: batch, targetLang: opts.language }, TRANSLATE_TIMEOUT_MS))
+        .then(res => {
+          if (disposed || activityReqId !== reqId) return;
+          activityReqId = '';
+          const results = Array.isArray(res?.results) ? res.results : [];
+          const post = getNormalizedOptions();
+          const stillCurrent = isActivityActive(post) && translateConfigKey(post) === cfgKey;
+          batch.forEach((src, i) => {
+            const item = results[i];
+            if (!res?.ok || !item || typeof item.text !== 'string') {
+              if (!res?.aborted && res?.code !== 'disabled') activityFailedAt.set(src, Date.now());
+              return;
+            }
+            const out = item.skipped ? src : (item.text.trim() || src);
+            memoSet(`act\0${cfgKey}\0${src}`, out);
+            if (stillCurrent) {
+              for (const row of misses.get(src) || []) applyActivityRow(row, src, out);
+            }
+          });
+          if (stillCurrent) syncActivityTranslation(post);
+        })
+        .catch(() => {
+          if (disposed || activityReqId !== reqId) return;
+          activityReqId = '';
+          for (const src of batch) activityFailedAt.set(src, Date.now());
+        });
     }
 
     // -----------------------------------------------------------------------
@@ -2555,6 +2702,7 @@
       if (disposed) return;
       const opts = getNormalizedOptions();
       syncThinkingTranslation(opts);
+      syncActivityTranslation(opts);
       syncComposerPredict(opts);
     }
 
@@ -2624,6 +2772,8 @@
       for (const block of [...blockByNativeMd.values()]) {
         teardownBlock(block);
       }
+      abortActivityBatch();
+      clearActivityRows();
       for (const reqId of [...activeTranslateRequests.keys()]) {
         activeTranslateRequests.delete(reqId);
         sendAbort('beta.abortTranslate', reqId);

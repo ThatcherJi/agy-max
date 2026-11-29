@@ -323,6 +323,85 @@ test('native-beta-ai translates thinking blocks without touching responses, and 
   assert.equal(thinkBody.querySelector('[data-agy-translate-root="thinking"]'), null);
 });
 
+test('activity rows translate in one batch, stay idle without new text, and restore when the sub-toggle is off', async () => {
+  const { doc, makeEl } = createMiniDom();
+  const ctx = vm.createContext({ document: doc, console, setTimeout, clearTimeout });
+  vm.runInContext(betaAiSource, ctx);
+
+  const convView = makeEl('div', { 'data-testid': 'conversation-view' });
+  const stepPlan = makeEl('div', { 'data-testid': 'step-plan' });
+  const stepItem = makeEl('div', { 'data-testid': 'step-plan-item' });
+  const stepSpan = makeEl('span', { title: 'Run the unit tests' });
+  stepSpan.textContent = 'Run the unit tests';
+  stepItem.appendChild(stepSpan);
+  stepPlan.appendChild(stepItem);
+  const cmdBtn = makeEl('button', { 'aria-expanded': 'false' });
+  const cmdSpan = makeEl('span', { class: 'truncate', title: 'npm test' });
+  cmdSpan.textContent = 'Ran npm test';
+  cmdBtn.appendChild(cmdSpan);
+  convView.appendChild(stepPlan);
+  convView.appendChild(cmdBtn);
+  doc.body.appendChild(convView);
+
+  const opts = {
+    enabled: true,
+    language: 'zh-CN',
+    betaThinkingTranslate: true,
+    betaActivityTranslate: true,
+    betaThinkingEngine: 'free',
+    betaThinkingDisplay: 'replace',
+    betaThinkingTrigger: 'auto',
+    betaComposerPredict: false
+  };
+  const batchCalls = [];
+  const ctrl = ctx.__agyBetaAi.mountBetaAi({
+    document: doc,
+    window: { getComputedStyle: () => ({ display: 'block' }), setTimeout, clearTimeout },
+    options: () => opts,
+    currentId: () => 'conv-1',
+    isTurnRunning: () => false,
+    request: async (method, payload) => {
+      if (method === 'beta.translateBatch') {
+        batchCalls.push(payload.texts);
+        return { ok: true, results: payload.texts.map(t => ({ text: `zh:${t}`, cached: false, skipped: false })) };
+      }
+      return { ok: true };
+    }
+  });
+  const settle = () => new Promise(r => setTimeout(r, 25));
+  await settle();
+
+  assert.equal(stepSpan.textContent, 'zh:Run the unit tests');
+  assert.equal(cmdSpan.textContent, 'zh:Ran npm test');
+  assert.equal(JSON.stringify(batchCalls), JSON.stringify([['Run the unit tests', 'Ran npm test']]), 'both rows share one batch');
+
+  ctrl.sync();
+  await settle();
+  assert.equal(batchCalls.length, 1, 'nothing new appeared, so no request');
+
+  opts.betaActivityTranslate = false;
+  ctrl.sync();
+  await settle();
+  assert.equal(stepSpan.textContent, 'Run the unit tests', 'original text restored when the sub-toggle is off');
+  assert.equal(cmdSpan.textContent, 'Ran npm test');
+  assert.equal(stepSpan.getAttribute('data-agy-activity-src'), null);
+
+  opts.betaActivityTranslate = true;
+  ctrl.sync();
+  await settle();
+  assert.equal(stepSpan.textContent, 'zh:Run the unit tests', 're-enabling reuses the memo without a request');
+  assert.equal(batchCalls.length, 1);
+
+  opts.betaThinkingTranslate = false;
+  cmdSpan.textContent = 'Ran git status';
+  ctrl.sync();
+  await settle();
+  assert.equal(batchCalls.length, 1, 'thinking translation off means zero requests');
+
+  ctrl.dispose();
+  assert.equal(stepSpan.getAttribute('data-agy-activity-src'), null);
+});
+
 test('Settings & Page persist tab memory in localStorage, render 4-protocol AI provider settings with zero middle dots, and native-ui pins Overview & renders Md3WavyBar', async () => {
   const storage = new Map();
   const localStorage = {
