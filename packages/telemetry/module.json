@@ -1,7 +1,7 @@
 {
   "id": "telemetry",
   "version": "1.4.3",
-  "coreRange": ">=1.4.0",
+  "coreRange": ">=1.4.3",
   "defaultInstalled": true,
   "displayName": { "zh-CN": "统计与额度", "en": "Telemetry & Quota" },
   "serverEntry": "./service.mjs",

@@ -20,8 +20,9 @@ try{
     else{
       console.log(result.purged?'已卸载并清理插件数据，原生聊天记录已保留。':'已卸载，个人设置已保留。');
       if(result.retained.length)console.log(`保留了 ${result.retained.length} 项文件或目录。`);
-      if(result.credentials?.removed)console.log(`已从系统钥匙串删除 ${result.credentials.removed} 项账号凭据或 SSH 密码。`);
-      for(const f of result.credentials?.failures||[])console.error(`未能从系统钥匙串删除${f.kind==='account'?'账号凭据':'SSH 密码'} ${f.id}：${f.error}`);
+      if(result.credentials?.removed)console.log(`已从系统钥匙串删除 ${result.credentials.removed} 项账号凭据、SSH 密码或 AI 密钥。`);
+      const credLabel=k=>k==='account'?'账号凭据':k==='ai-provider'?'AI 供应商密钥':'SSH 密码';
+      for(const f of result.credentials?.failures||[])console.error(`未能从系统钥匙串删除${credLabel(f.kind)} ${f.id}：${f.error}`);
     }
   }
 }catch(error){console.error('卸载失败：'+error.message);process.exitCode=1;}

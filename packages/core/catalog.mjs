@@ -13,13 +13,13 @@ export const MODULE_CATALOG = Object.freeze([
       en: 'Context ring, TTFT, pure decode tok/s dial, single-account quota countdowns, and 53-week usage dashboard.'
     }),
     settingsKeys: Object.freeze([
-      'overviewRange', 'contextRing', 'speedStats', 'composerIndicatorTone',
-      'composerIndicatorCompact', 'composerQuota', 'composerQuotaWindow',
+      'overviewRange', 'contextRing', 'speedStats', 'tokenUnit', 'currency',
+      'composerIndicatorTone', 'composerIndicatorCompact', 'composerQuota', 'composerQuotaWindow',
       'progress', 'overviewQuota', 'subagentTelemetry', 'timing', 'toolDetails'
     ]),
     clientHelpers: Object.freeze(['dashboard.mjs', 'cache.mjs', 'account-helpers.mjs']),
     clientScripts: Object.freeze(['calendar-vendor.js']),
-    dataFiles: Object.freeze(['pricing.json', 'quota-samples.json', 'account-timeline.json'])
+    dataFiles: Object.freeze(['pricing.json', 'fx-rate.json', 'quota-samples.json', 'account-timeline.json'])
   }),
   Object.freeze({
     id: 'chat-flow',

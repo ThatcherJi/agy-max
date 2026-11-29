@@ -24,7 +24,7 @@ export const SITE_CONTENT = {
     lang: 'zh-CN',
     title: 'Antigravity Max — Antigravity 2.0 满血原生全能工作台',
     description:
-      'Antigravity 2.0 满血原生全能工作台增强插件：1 个核心 + 8 个按需模块，默认内置 agy-fast 加速引擎、原生辅助侧栏文件结构与原地编辑、类 Codex 工作流、侧栏拖动移动会话、本地 53 周用量看板；Prism 光学主题、多账号切换、免 TUN 代理与单窗口 SSH 远程项目按需安装。',
+      'Antigravity 2.0 满血原生全能工作台增强插件：1 个核心 + 8 个按需模块，默认内置 agy-fast 加速引擎、原生辅助侧栏文件结构与原地编辑、1:1 Codex PowerSlider、AI 思考翻译与意图预测、双环额度水波浮窗与本地 53 周用量看板；Prism 光学主题、多账号切换、免 TUN 代理与单窗口 SSH 远程项目按需安装。',
     brand: 'Antigravity Max',
     altLangLabel: 'EN',
     altLangHref: '../',
@@ -38,11 +38,11 @@ export const SITE_CONTENT = {
     themeToggleLabel: '切换浅色或深色主题',
     installNavCta: '安装',
     hero: {
-      badge: '已全面适配 Antigravity 2.35.1+',
+      badge: 'v1.4.3 最新版 | 已适配 Antigravity 2.35.1+',
       badgeNote: '零侵入本地插件',
       titleLine1: 'Antigravity 2.0 满血原生工作台',
       titleLine2: '装上即全能',
-      lead: '1 个核心 + 8 个模块，装你要的功能：默认内置 agy-fast 加速引擎、右侧原生文件结构与原地编辑、类 Codex 旗舰工作流、侧栏拖动移动会话与本地用量看板；Prism 光学、多账号、免 TUN 代理与 SSH 远程项目随时按需安装。',
+      lead: '1 个核心 + 8 个模块，装你要的功能：默认内置 agy-fast 加速引擎、右侧原生文件结构与原地编辑、1:1 Codex PowerSlider、AI 思考翻译与意图预测、双环额度水波浮窗与本地 53 周看板；Prism 光学、多账号、免 TUN 代理与单窗口 SSH 远程项目随时按需安装。',
       primaryCta: '复制一句话，让 Agent 自动装好',
       primaryCtaCopied: '已复制安装指令，直接发给 Agent',
       secondaryLink: '查看命令行与 ZIP 安装',
@@ -190,18 +190,18 @@ export const SITE_CONTENT = {
         },
         {
           id: 'codex',
-          title: '全套类 Codex 旗舰工作流',
-          desc: '毫秒级本地 + SSH 历史会话全文搜索（⌘+⌥+F）、运行中会话铃铛与侧栏「优先事项」、把会话拖到其他项目、/btw 子对话树、/goal 悬浮目标胶囊与断点续跑、已归档会话批量管理与完整 Markdown 导出。'
+          title: '全套类 Codex 旗舰工作流与 AI 辅助',
+          desc: '毫秒级本地 + SSH 会话全文搜索（⌘+⌥+F）、运行中会话铃铛与「优先事项」、拖拽会话跨项目移动或拖入输入框插入 @ 引用、长文本粘贴自动转附件、1:1 Codex PowerSlider、AI 思考与步骤翻译、空闲输入框意图预测、/btw 子对话树与 /goal 悬浮目标栏。'
         },
         {
           id: 'prism',
           title: 'Prism 光学主题与水波试管（可选模块）',
-          desc: '装上「界面与光学」即可使用 Crystal / Obsidian / Alabaster / Warm 四套光学配色、场景预设与水波试管上下文指示器；推理档位滑杆记忆、长代码折叠与行内 Diff 默认就有。'
+          desc: '装上「界面与光学」即可使用 Crystal / Obsidian / Alabaster / Warm 四套光学配色、场景预设与水波试管上下文指示器；两段式推理滑杆记忆、长代码折叠与行内 Diff 默认就有。'
         },
         {
           id: 'telemetry',
-          title: '53 周本地用量看板与掉缓存诊断',
-          desc: '纯本地只读解析 SQLite 与 JSONL 会话，追踪缓存复用率、首字延迟、纯生成阶段 tok/s 和参考费用，精准标红短间隔内异常掉缓存的请求；数据库被占用时用量不清零、不倒退。'
+          title: '双环额度、速度折线与 53 周本地看板',
+          desc: '模型旁内联 5h / 周双环额度与水波浮窗，纯本地只读解析 SQLite 与 JSONL，追踪缓存复用率、近 14 次请求速度折线、CHECKPOINT 压缩用量及中文「万/亿」与人民币汇率显示；数据库被占用时用量不清零、不倒退。'
         },
         {
           id: 'ssh-proxy',
@@ -322,12 +322,12 @@ export const SITE_CONTENT = {
         {
           version: 'v1.4.3',
           tag: '最新',
-          title: '拖会话进输入框即可引用、语音按钮修复与一轮稳定性加固',
+          title: 'AI 思考翻译与意图预测、Codex PowerSlider、双环额度水波浮窗与长文本转附件',
           highlights: [
-            '把侧栏会话拖进输入框即可插入原生 @ 会话引用；开启「重塑输入框卡片」后语音按钮不再变形、录音高亮不再消失（感谢社区贡献者 @andrew05060414）。',
-            '修复关闭推理档位滑块后模型菜单变透明；一个模块的界面脚本出错不再拖垮整个界面。',
-            '模块替换先备份并在失败时还原，清单读不出时不再装回已卸载的模块，「同时清除」会删除模块数据文件，钥匙串删除失败时保留记录并提示。',
-            'SSH 中途断线不再重复执行命令，远端执行边界更严；非流式回复不再顶高 tok/s；汉化不再改写会话标题。'
+            '新增 AI 思考实时流式/双语翻译、步骤与命令摘要批量翻译及空闲输入框灰字意图预测（Tab 填入），支持免登录 Google/Edge 或自定义 OpenAI / Responses / Anthropic / Gemini 供应商（密钥存系统钥匙串）。',
+            '1:1 复刻 Codex 两段式弹簧 PowerSlider 推理档位弹层与极光粒子动效；模型旁新增 5h / 周限额单环与内外双环指示器及水波纹额度浮窗；长文本粘贴超阈值自动转为会话私有 pasted-N.txt 附件。',
+            '把侧栏会话拖进输入框即可插入原生 @ 引用，并修复开启「重塑输入框卡片」后的语音按钮与录音高亮（感谢 @andrew05060414）；新增近期速度折线图、中文「万/亿」与人民币换算、CHECKPOINT 压缩计费及原生 update_steps 进度解析。',
+            '新增窄窗口固定右侧概览、设置页搜索与重置二次确认、GitHub 更新限流 Atom 兜底、内置代理隧道与启动器 postUpdateMode；修复分屏与 /btw 未读残留、SSH :line:col 链接，并全面加固模块异常隔离、钥匙串清理与 SSH 远端边界。'
           ]
         },
         {
@@ -421,7 +421,7 @@ export const SITE_CONTENT = {
     lang: 'en',
     title: 'Antigravity Max — All-in-One Native Workbench for Antigravity 2.0',
     description:
-      'Flagship native workbench plugin for Antigravity 2.0: 1 core + 8 on-demand modules with the built-in agy-fast accelerator, native Side Panel File Tree with inline editing, Codex-style workflow suite, drag-to-move conversations, and a local 53-week dashboard; Prism optics, multi-account switcher, no-TUN proxy, and single-window SSH projects install on demand.',
+      'Flagship native workbench plugin for Antigravity 2.0: 1 core + 8 on-demand modules with the built-in agy-fast accelerator, native Side Panel File Tree with inline editing, 1:1 Codex PowerSlider, AI thinking translation & intent prediction, dual-ring wavy quota, and a local 53-week dashboard; Prism optics, multi-account switcher, no-TUN proxy, and single-window SSH projects install on demand.',
     brand: 'Antigravity Max',
     altLangLabel: '中文',
     altLangHref: './zh/',
@@ -435,11 +435,11 @@ export const SITE_CONTENT = {
     themeToggleLabel: 'Toggle light or dark theme',
     installNavCta: 'Install',
     hero: {
-      badge: 'Ready for Antigravity 2.35.1+',
+      badge: 'v1.4.3 Latest | Ready for Antigravity 2.35.1+',
       badgeNote: 'Non-invasive local plugin',
       titleLine1: 'The flagship native workbench',
       titleLine2: 'for Antigravity 2.0',
-      lead: 'One core, eight modules, only what you use: the built-in agy-fast accelerator, native Side Panel File Tree with inline editing, Codex-style search & goals workflow, drag-to-move conversations, and local usage telemetry, plus Prism optics, multi-account, no-TUN proxy, and SSH projects whenever you want them.',
+      lead: 'One core, eight modules, only what you use: the built-in agy-fast accelerator, native Side Panel File Tree with inline editing, 1:1 Codex PowerSlider, AI thinking translation & intent prediction, dual-ring wavy quota, and local 53-week telemetry, plus Prism optics, multi-account, no-TUN proxy, and single-window SSH projects whenever you want them.',
       primaryCta: 'Copy one-line prompt for your Agent',
       primaryCtaCopied: 'Prompt copied — paste it to your Agent',
       secondaryLink: 'View CLI & ZIP install',
@@ -587,18 +587,18 @@ export const SITE_CONTENT = {
         },
         {
           id: 'codex',
-          title: 'Codex-style flagship workflow suite',
-          desc: 'Millisecond local + SSH full-text chat search (⌘+⌥+F), active-sessions bell with persisted Priority list, drag conversations between projects, nested /btw side chats, floating /goal tracker with resume, archived chats manager, and full tool-chain Markdown export.'
+          title: 'Codex-style workflow suite & AI Assist',
+          desc: 'Millisecond local + SSH chat search (⌘+⌥+F), active-sessions bell & Priority list, drag chats across projects or into the composer as @ mentions, auto-attach long pastes, 1:1 Codex PowerSlider, AI thinking/step translation, ghost-text intent prediction, /btw tree, and /goal bar.'
         },
         {
           id: 'prism',
           title: 'Prism optics & liquid vial gauge (optional module)',
-          desc: 'Install Interface & Optics for four optical palettes (Crystal, Obsidian, Alabaster, Warm), scene presets, and the liquid vial context indicator; per-model reasoning slider memory, code folding, and inline step diffs ship by default.'
+          desc: 'Install Interface & Optics for four optical palettes (Crystal, Obsidian, Alabaster, Warm), scene presets, and the liquid vial context indicator; two-stage reasoning slider memory, code folding, and inline step diffs ship by default.'
         },
         {
           id: 'telemetry',
-          title: '53-week local dashboard & cache alerts',
-          desc: 'Read-only local SQLite and JSONL analytics tracking cache hit rate, TTFT, decode-phase tok/s, reference cost, and short-interval cache anomalies; a locked database never zeroes or rolls back usage.'
+          title: 'Dual-ring quota, speed sparkline & 53-week dashboard',
+          desc: 'Inline 5h / weekly dual-ring quota and wavy breakdown popover next to the model selector, plus local SQLite/JSONL analytics tracking cache reuse, 14-request speed sparklines, CHECKPOINT compaction usage, and Chinese units / live CNY rates without rollbacks on locked DBs.'
         },
         {
           id: 'ssh-proxy',
@@ -719,12 +719,12 @@ export const SITE_CONTENT = {
         {
           version: 'v1.4.3',
           tag: 'Latest',
-          title: 'Drag conversations into the composer, voice button fixes, and a round of hardening',
+          title: 'AI thinking translation & intent prediction, Codex PowerSlider, dual-ring wavy quota, and long-paste attachments',
           highlights: [
-            'Drop a sidebar conversation onto the composer to insert a native @ mention; with "Restyle composer card" on, voice buttons are no longer deformed and the recording highlight stays visible (thanks to community contributor @andrew05060414).',
-            'Fixed the model menu turning invisible after disabling the effort slider; one module\'s broken client script no longer takes down the whole UI.',
-            'Module replacement backs up and restores on failure, an unreadable manifest no longer reinstalls removed modules, "Also clear data" deletes module data files, and failed keychain deletions keep their records.',
-            'An SSH drop mid-command never runs it twice and the execution boundary is stricter; non-streamed replies no longer inflate tok/s; localization leaves conversation titles alone.'
+            'Added streaming/bilingual thinking translation, batched step and command summary translation, and empty-composer ghost-text intent prediction (Tab to insert), backed by free Google/Edge Translate or custom OpenAI / Responses / Anthropic / Gemini providers in the OS keychain.',
+            'Replicated the 1:1 Codex two-stage spring-physics PowerSlider with Max aurora & particle effects; added an inline 5h / weekly single- or dual-ring quota indicator with an animated wavy popover; auto-attached long plain-text pastes as private pasted-N.txt files.',
+            'Drop sidebar conversations onto the composer to insert @ mentions and fixed voice buttons with "Restyle composer card" on (thanks @andrew05060414); added a 14-request speed sparkline, Chinese 万/亿 units & live CNY rates, CHECKPOINT compaction usage, and native update_steps progress.',
+            'Added narrow-window Overview pinning, live settings search & two-step Reset guard, GitHub Atom feed update fallback, built-in HTTP/SOCKS5 proxy tunneling, and launcher postUpdateMode; fixed split-pane and /btw unread state, SSH :line:col links, per-module script isolation, keychain purges, and SSH boundary checks.'
           ]
         },
         {

@@ -16,6 +16,7 @@ import { createModuleRegistry } from '../packages/core/module-registry.mjs';
 import { buildAllModuleSeeds } from '../scripts/build-seeds.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const PKG_VERSION = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')).version;
 
 function makeSandbox() {
   const root = mkdtempSync(join(tmpdir(), 'agy-mod-arch-'));
@@ -37,7 +38,7 @@ test('fresh install pre-installs only the 4 core modules and excludes optional m
       dataDir: s.dataDir,
       settingsStore,
       defaultSettings: DEFAULT_SETTINGS,
-      version: '1.4.1'
+      version: PKG_VERSION
     });
 
     assert.deepEqual(registry.activeIds(), DEFAULT_MODULE_IDS);
@@ -74,9 +75,9 @@ test('online SHA-256 verified module download, offline seed fallback, and data-p
   const s = makeSandbox();
   try {
     const settingsStore = createSettingsStore(s.dataDir);
-    const opticsBundle = collectModuleBundle(join(REPO_ROOT, 'packages', 'optics'), '1.4.1', { repoRoot: REPO_ROOT });
+    const opticsBundle = collectModuleBundle(join(REPO_ROOT, 'packages', 'optics'), PKG_VERSION, { repoRoot: REPO_ROOT });
     const opticsGz = encodeModuleBundle(opticsBundle);
-    const opticsAsset = moduleReleaseName('optics', '1.4.1');
+    const opticsAsset = moduleReleaseName('optics', PKG_VERSION);
     const opticsSha = sha256Hex(opticsGz);
 
     let networkMode = 'ok';
@@ -99,7 +100,7 @@ test('online SHA-256 verified module download, offline seed fallback, and data-p
       dataDir: s.dataDir,
       settingsStore,
       defaultSettings: DEFAULT_SETTINGS,
-      version: '1.4.1',
+      version: PKG_VERSION,
       githubUrl: 'https://github.com/wangbingnan136/agy-max',
       fetcher,
       onModulesChanged: evt => { changes.push(`${evt.action}:${evt.id}`); }
@@ -179,7 +180,7 @@ test('Scheme C dev-local directory takes priority and v1.4.x upgrade keeps the o
       dataDir: s.dataDir,
       settingsStore,
       defaultSettings: DEFAULT_SETTINGS,
-      version: '1.4.1'
+      version: PKG_VERSION
     });
 
     const list = registry.listModules();
@@ -344,7 +345,7 @@ test('all unpacked module bundles load service.mjs cleanly outside repo tree wit
       dataDir: s.dataDir,
       settingsStore,
       defaultSettings: DEFAULT_SETTINGS,
-      version: '1.4.1'
+      version: PKG_VERSION
     });
     for (const optId of ['optics', 'accounts', 'proxy', 'ssh-remote']) {
       await registry.installModule(optId, { preferSeed: true });
@@ -397,7 +398,7 @@ test('syncIntegrations: true initializes without recursion and toggles SSH MCP +
       dataDir: s.dataDir,
       settingsStore,
       defaultSettings: DEFAULT_SETTINGS,
-      version: '1.4.1',
+      version: PKG_VERSION,
       syncIntegrations: true
     });
 
@@ -464,7 +465,7 @@ test('concurrent installs keep both modules, online modules refresh on core upgr
     assert.equal(old.isActive('proxy'), true);
     assert.equal(old.isActive('accounts'), true);
 
-    const upgraded = make('1.4.2');
+    const upgraded = make(PKG_VERSION);
     upgraded.ensureInitialized();
     const receipt = JSON.parse(readFileSync(join(s.dataDir, 'modules', 'proxy', '.agy-module-receipt.json'), 'utf8'));
     assert.notEqual(receipt.onlineInstalled, true);
@@ -476,11 +477,11 @@ test('concurrent installs keep both modules, online modules refresh on core upgr
 
     mkdirSync(join(s.dataDir, 'ssh-projects'), { recursive: true });
     writeFileSync(join(s.dataDir, 'ssh-projects', 'hosts.json'), JSON.stringify({ format: 1, hosts: { 'host-1': { id: 'host-1' } } }));
-    make('1.4.2').ensureInitialized();
+    make(PKG_VERSION).ensureInitialized();
     const hooksWithData = JSON.parse(readFileSync(join(installedDir, 'hooks.json'), 'utf8'));
     assert.equal(hooksWithData['agy-max-ssh-boundary'].enabled, true);
     assert.deepEqual(JSON.parse(readFileSync(join(installedDir, 'mcp_config.json'), 'utf8')), { mcpServers: {} });
-    await make('1.4.2').uninstallModule('ssh-remote', { purgeData: true });
+    await make(PKG_VERSION).uninstallModule('ssh-remote', { purgeData: true });
     assert.deepEqual(removed.ssh, ['host-1']);
     assert.equal(JSON.parse(readFileSync(join(installedDir, 'hooks.json'), 'utf8'))['agy-max-ssh-boundary'].enabled, false);
   } finally {
@@ -495,7 +496,7 @@ function makeRegistry(s, extra = {}) {
     dataDir: s.dataDir,
     settingsStore: createSettingsStore(s.dataDir),
     defaultSettings: DEFAULT_SETTINGS,
-    version: '1.4.1',
+    version: PKG_VERSION,
     ...extra
   });
 }
@@ -588,7 +589,7 @@ test('module replace keeps the old directory when the swap rename stays locked a
 test('module download enforces the 16MB cap while streaming and from Content-Length, then falls back to the seed', async () => {
   const s = makeSandbox();
   try {
-    const asset = moduleReleaseName('optics', '1.4.1');
+    const asset = moduleReleaseName('optics', PKG_VERSION);
     let pulled = 0;
     let mode = 'stream';
     const fetcher = async url => {
@@ -637,6 +638,10 @@ test('coreRange is enforced at install and load time', async () => {
     const oldCore = makeRegistry(s, { version: '1.3.9' });
     await assert.rejects(() => oldCore.installModule('accounts', { preferSeed: true }), /核心版本 >=1\.4\.0/);
     assert.equal(existsSync(join(s.dataDir, 'modules', 'accounts')), false);
+
+    const v142Core = makeRegistry(s, { version: '1.4.2' });
+    await assert.rejects(() => v142Core.installModule('chat-flow', { preferSeed: true }), /核心版本 >=1\.4\.3/);
+    await assert.rejects(() => v142Core.installModule('telemetry', { preferSeed: true }), /核心版本 >=1\.4\.3/);
   } finally {
     s.clean();
   }
@@ -645,17 +650,23 @@ test('coreRange is enforced at install and load time', async () => {
 test('purge removes the module data files and v1.4.x optics users are detected from any non-default optics setting', async () => {
   const s = makeSandbox();
   try {
-    writeFileSync(join(s.dataDir, 'settings.json'), JSON.stringify({ ...DEFAULT_SETTINGS, targetFps: 60 }));
+    writeFileSync(join(s.dataDir, 'settings.json'), JSON.stringify({ ...DEFAULT_SETTINGS, targetFps: 60, tokenUnit: 'zh', currency: 'CNY' }));
     const registry = makeRegistry(s);
     assert.equal(registry.isActive('optics'), true);
 
-    for (const name of ['chat-flow-tree.json', 'goals.json', 'priority.json']) writeFileSync(join(s.dataDir, name), '{}');
+    for (const name of ['chat-flow-tree.json', 'goals.json', 'priority.json', 'fx-rate.json']) writeFileSync(join(s.dataDir, name), '{}');
     await registry.uninstallModule('workspace-nav');
     assert.equal(existsSync(join(s.dataDir, 'priority.json')), true);
     await registry.uninstallModule('chat-flow', { purgeData: true });
     assert.equal(existsSync(join(s.dataDir, 'chat-flow-tree.json')), false);
     assert.equal(existsSync(join(s.dataDir, 'goals.json')), false);
+    await registry.uninstallModule('telemetry', { purgeData: true });
+    assert.equal(existsSync(join(s.dataDir, 'fx-rate.json')), false);
+    assert.equal(registry.isActive('telemetry'), false);
     assert.equal(existsSync(join(s.dataDir, 'settings.json')), true);
+    const resetSettings = JSON.parse(readFileSync(join(s.dataDir, 'settings.json'), 'utf8'));
+    assert.equal(resetSettings.tokenUnit, 'compact');
+    assert.equal(resetSettings.currency, 'USD');
   } finally {
     s.clean();
   }

@@ -1,12 +1,22 @@
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHookBus } from './hook-bus.mjs';
-import { ALL_MODULE_IDS, DEFAULT_MODULE_IDS, OPTIONAL_MODULE_IDS, coreRangeSatisfied, detectLegacyUsedOptionalModules } from './catalog.mjs';
+import { ALL_MODULE_IDS, DEFAULT_MODULE_IDS, MODULE_CATALOG, OPTIONAL_MODULE_IDS, coreRangeSatisfied, detectLegacyUsedOptionalModules } from './catalog.mjs';
 
-test('core catalog partitions 8 modules into 4 default and 4 optional without overlapping settings keys', () => {
+test('core catalog partitions 8 modules into 4 default and 4 optional without overlapping settings keys', async () => {
   assert.equal(ALL_MODULE_IDS.length, 8);
   assert.deepEqual(DEFAULT_MODULE_IDS, ['telemetry', 'chat-flow', 'workspace-nav', 'i18n']);
   assert.deepEqual(OPTIONAL_MODULE_IDS, ['optics', 'accounts', 'proxy', 'ssh-remote']);
+  const seenKeys = new Set();
+  for (const meta of MODULE_CATALOG) {
+    const schema = await import(`../${meta.id}/settings.mjs`);
+    const schemaKeys = Object.values(schema).find(Array.isArray);
+    assert.deepEqual([...meta.settingsKeys].sort(), [...schemaKeys].sort(), `${meta.id} settingsKeys must match settings.mjs`);
+    for (const k of meta.settingsKeys) {
+      assert.equal(seenKeys.has(k), false, `Duplicate settingsKey across modules: ${k}`);
+      seenKeys.add(k);
+    }
+  }
   assert.deepEqual(detectLegacyUsedOptionalModules({}), []);
   assert.deepEqual(
     detectLegacyUsedOptionalModules({ themePalette: 'obsidian', proxyEnabled: true }, { hasSavedAccounts: true, hasSavedSsh: true }).sort(),
