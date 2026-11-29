@@ -129,6 +129,11 @@ test('resolveSshWindowConfig and resolveRemotePosixPath resolve metadata and POS
     assert.equal(resolveRemotePosixPath('file:///data/project-C#/src/app.cs#L10-L20'), '/data/project-C#/src/app.cs');
     assert.equal(resolveRemotePosixPath('file:///data/project-C#%2Fsrc%2Fapp.cs%23L10-L20'), '/data/project-C#/src/app.cs');
     assert.equal(resolveRemotePosixPath('file:///data/project-C#/README.md#overview'), '/data/project-C#/README.md');
+    assert.equal(resolveRemotePosixPath('file:///data/src/app.js:42'), '/data/src/app.js');
+    assert.equal(resolveRemotePosixPath('file:///data/src/app.js:42:7'), '/data/src/app.js');
+    assert.equal(resolveRemotePosixPath('file:///data/src/app.js%3A42%3A7'), '/data/src/app.js');
+    assert.equal(resolveRemotePosixPath('file:///data/a:1/notes.md'), '/data/a:1/notes.md', 'only the file name suffix is a line number');
+    assert.equal(resolveRemotePosixPath('file:///data/src/:42'), '/data/src/:42', 'a bare :N name is kept');
     assert.equal(resolveRemotePosixPath('file://localhost/home/user/test.txt?foo=bar'), '/home/user/test.txt');
     assert.throws(() => resolveRemotePosixPath('file://remote-host/etc/passwd'));
     assert.throws(() => resolveRemotePosixPath('https://example.com/a'));
