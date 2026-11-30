@@ -516,3 +516,72 @@ test('completion requests drop rejected temperature and switch to max_completion
   const other = async () => ({ ok: false, status: 400, text: async () => '{"error":{"message":"bad model"}}' });
   await assert.rejects(completeText({ provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'm', prompt: 'hi', temperature: 0.2, fetcher: other }), /bad model/);
 });
+
+test('provider thinking "off" sends reasoning_effort none only to OpenAI-compatible translation and prediction calls', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-thinking-'));
+  try {
+    const dataDir = join(root, 'data');
+    const store = createAiProvidersStore(dataDir, { vault: null });
+    const local = store.upsert({ name: 'Ollama', protocol: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', models: ['qwen3.5:4b'] });
+    assert.equal(local.provider.thinking, 'default');
+    assert.equal('thinking' in JSON.parse(readFileSync(join(dataDir, 'ai-providers.json'), 'utf8')).providers[0], false);
+    assert.equal(store.upsert({ id: local.provider.id, name: 'Ollama', protocol: 'openai', thinking: 'low' }).code, 'invalid-thinking');
+    const off = store.upsert({ id: local.provider.id, name: 'Ollama', protocol: 'openai', thinking: 'off' });
+    assert.equal(off.provider.thinking, 'off');
+    assert.equal(store.upsert({ id: local.provider.id, name: 'Ollama', protocol: 'openai' }).provider.thinking, 'off', 'edits without the field keep it');
+    assert.equal(store.resolveModel(formatModelRef(local.provider.id, 'qwen3.5:4b')).thinking, 'off');
+
+    const bodies = [];
+    const fetcher = async (_url, init) => {
+      bodies.push(JSON.parse(init.body));
+      return { ok: true, status: 200, headers: new Map([['content-type', 'application/json']]), json: async () => ({ choices: [{ message: { content: '继续' } }] }) };
+    };
+    const base = { provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen3.5:4b', prompt: 'hi', fetcher };
+    await completeText(base);
+    await completeText({ ...base, thinking: 'default' });
+    await completeText({ ...base, thinking: 'off' });
+    await streamText({ ...base, thinking: 'off' });
+    await completeText({ ...base, provider: 'anthropic', baseUrl: 'http://127.0.0.1:8080', thinking: 'off' });
+    assert.deepEqual(bodies.map(b => b.reasoning_effort), [undefined, undefined, 'none', 'none', undefined]);
+
+    bodies.length = 0;
+    const aiConfig = { provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen3.5:4b', apiKey: '', thinking: 'off', fetcher };
+    await createIntentPredictor().predict({ conversationId: 'c', turnId: 't', turns: [{ user: '修好了吗', assistant: '已修好' }], language: 'zh-CN', aiConfig });
+    const translator = createThinkingTranslator({ dataDir: join(root, 'tr') });
+    await translator.translate({ text: 'Checking the failing test', targetLang: 'zh-CN', engine: 'ai', aiConfig });
+    await translator.translateBatch({ items: ['Run npm test'], targetLang: 'zh-CN', engine: 'ai', aiConfig });
+    assert.deepEqual(bodies.map(b => b.reasoning_effort), ['none', 'none', 'none']);
+
+    // A server that rejects the parameter gets one retry without it.
+    const retried = [];
+    await completeText({ ...base, thinking: 'off', fetcher: async (_u, init) => {
+      const body = JSON.parse(init.body);
+      retried.push(body);
+      if ('reasoning_effort' in body) return { ok: false, status: 400, text: async () => '{"error":{"message":"Unrecognized request argument supplied: reasoning_effort"}}' };
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'ok' } }] }) };
+    } });
+    assert.equal(retried.length, 2);
+
+    // chat-flow forwards the provider's setting into both translation and prediction aiConfig.
+    const settings = createSettingsStore(dataDir);
+    const bus = createHookBus();
+    const seen = [];
+    await registerChatFlow(bus, {
+      home: root,
+      pluginRoot: REPO_ROOT,
+      dataDir,
+      appDir: join(root, 'app'),
+      settings,
+      vault: null,
+      translator: { async translate({ aiConfig: cfg }) { seen.push(cfg.thinking); return { ok: true, text: 'x' }; }, purgeCache() {} },
+      intentPredictor: { async predict({ aiConfig: cfg }) { seen.push(cfg.thinking); return { ok: true, suggestion: 'x' }; }, purgeCache() {} }
+    });
+    const ref = formatModelRef(local.provider.id, 'qwen3.5:4b');
+    settings.set({ betaThinkingTranslate: true, betaThinkingEngine: 'ai', betaComposerPredict: true, betaAiModel: ref });
+    await bus.dispatchRpc('beta.translateThinking', { method: 'beta.translateThinking', reqId: 'tr-1', text: 'Step one' });
+    await bus.dispatchRpc('beta.predictIntent', { method: 'beta.predictIntent', reqId: 'pr-1', turns: [] });
+    assert.deepEqual(seen, ['off', 'off']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
