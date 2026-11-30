@@ -1,6 +1,6 @@
 {
   "id": "workspace-nav",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "coreRange": ">=1.4.0",
   "defaultInstalled": true,
   "displayName": { "zh-CN": "工作区与会话导航", "en": "Workspace & Navigation" },

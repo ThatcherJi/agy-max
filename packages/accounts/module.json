@@ -1,6 +1,6 @@
 {
   "id": "accounts",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "coreRange": ">=1.4.0",
   "defaultInstalled": false,
   "displayName": { "zh-CN": "多账号切换", "en": "Multi-Account Switcher" },

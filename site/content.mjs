@@ -38,7 +38,7 @@ export const SITE_CONTENT = {
     themeToggleLabel: '切换浅色或深色主题',
     installNavCta: '安装',
     hero: {
-      badge: 'v1.4.3 最新版 | 已适配 Antigravity 2.35.1+',
+      badge: 'v1.4.4 最新版 | 已适配 Antigravity 2.35.1+',
       badgeNote: '零侵入本地插件',
       titleLine1: 'Antigravity 2.0 满血原生工作台',
       titleLine2: '装上即全能',
@@ -320,8 +320,18 @@ export const SITE_CONTENT = {
       allReleasesLabel: '在 GitHub 查看全部版本',
       entries: [
         {
-          version: 'v1.4.3',
+          version: 'v1.4.4',
           tag: '最新',
+          title: '隐式缓存热度胶囊、自动保温与「第 1 页」前缀锁',
+          highlights: [
+            '输入框下方新增 5 分钟隐式缓存倒计时胶囊；开启自动保温后，前台空闲的长对话每 4 分 15 秒后台无痕续命一次，用完次数仍未回来时趁热自动 /compact，命中率或额度过低自动熔断。',
+            '焊死「第 1 页」系统提示词前缀，/goal 清单、行内图片与中途切换的开关一律挂到消息末尾，前缀缓存不再中途作废；新增「上下文与缓存」设置页，三个阈值可直接填写。',
+            '/btw 侧边对话支持归档、恢复与永久删除；分叉会话与侧边对话不再重复计入父对话用量；修复冷启动登录后请求改写（压缩上限、阶段播报等）悄悄失效的问题。'
+          ]
+        },
+        {
+          version: 'v1.4.3',
+          tag: '',
           title: 'AI 思考翻译与意图预测、Codex PowerSlider、双环额度水波浮窗与长文本转附件',
           highlights: [
             '新增 AI 思考实时流式/双语翻译、步骤与命令摘要批量翻译及空闲输入框灰字意图预测（Tab 填入），支持免登录 Google/Edge 或自定义 OpenAI / Responses / Anthropic / Gemini 供应商（密钥存系统钥匙串）。',
@@ -435,7 +445,7 @@ export const SITE_CONTENT = {
     themeToggleLabel: 'Toggle light or dark theme',
     installNavCta: 'Install',
     hero: {
-      badge: 'v1.4.3 Latest | Ready for Antigravity 2.35.1+',
+      badge: 'v1.4.4 Latest | Ready for Antigravity 2.35.1+',
       badgeNote: 'Non-invasive local plugin',
       titleLine1: 'The flagship native workbench',
       titleLine2: 'for Antigravity 2.0',
@@ -717,8 +727,18 @@ export const SITE_CONTENT = {
       allReleasesLabel: 'View all releases on GitHub',
       entries: [
         {
-          version: 'v1.4.3',
+          version: 'v1.4.4',
           tag: 'Latest',
+          title: 'Implicit cache warmth pill, auto keep-alive, and Page-1 prefix lock',
+          highlights: [
+            'A 5-minute implicit cache countdown pill now sits under the composer; with auto keep-alive on, idle long chats get a silent, reverted ping every 4m15s, then a warm /compact once pings run out, pausing itself on low hit rate or low quota.',
+            'The Page-1 system prompt is frozen so /goal checklists, inline images, and mid-session toggles go to the end of the message instead of invalidating the cached prefix; a new Context & Cache settings tab exposes three fill-in thresholds.',
+            '/btw side chats can be archived, restored, and permanently deleted; forked and side chats no longer double-count parent usage; request overrides (compaction target, stage updates, etc.) no longer silently stop working after a cold-start login.'
+          ]
+        },
+        {
+          version: 'v1.4.3',
+          tag: '',
           title: 'AI thinking translation & intent prediction, Codex PowerSlider, dual-ring wavy quota, and long-paste attachments',
           highlights: [
             'Added streaming/bilingual thinking translation, batched step and command summary translation, and empty-composer ghost-text intent prediction (Tab to insert), backed by free Google/Edge Translate or custom OpenAI / Responses / Anthropic / Gemini providers in the OS keychain.',
