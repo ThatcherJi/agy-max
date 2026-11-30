@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createChatTreeStore, OUTSIDE_OF_PROJECT } from './conversation-tree-store.mjs';
 import { compactDocumentBytes, createDocUploadStore, readValidatedLocalDocFile } from './doc-compactor.mjs';
+import { createHdImagePasteStore } from './hd-image-paste-store.mjs';
 
 export async function registerModule(bus, ctx) {
   const importCoreLib = name => import(pathToFileURL(join(ctx.pluginRoot, 'lib', name)).href);
@@ -33,6 +34,7 @@ export async function registerModule(bus, ctx) {
   const goals = createGoalsStore(ctx.dataDir);
   const chatTree = createChatTreeStore(ctx.dataDir, { appDir: ctx.appDir, proto });
   const docUploads = createDocUploadStore(ctx.dataDir);
+  const hdImages = createHdImagePasteStore(ctx.dataDir);
   const prism = createPrismService({
     settings: ctx.settings,
     dataDir: ctx.dataDir,
@@ -178,6 +180,7 @@ export async function registerModule(bus, ctx) {
     abortAllInOuter(translateAbortsByClient);
     abortAllInOuter(predictAbortsByClient);
     docUploads.dispose();
+    hdImages.dispose();
   });
 
   bus.on('state.enrich', 'chat-flow', (acc, { parsed, conversationId, execution, curSettings }) => {
@@ -262,6 +265,21 @@ export async function registerModule(bus, ctx) {
 
   bus.registerRpc('chat-flow', 'chatTree.deleteAside', request => {
     return chatTree.deleteAside(request.conversationId, request.parentConversationId);
+  });
+
+  bus.registerRpc('chat-flow', new Set([
+    'chatFlow.beginHdImage', 'chatFlow.appendHdImageChunk', 'chatFlow.saveHdImage', 'chatFlow.releaseHdImage'
+  ]), async (request, rpcCtx) => {
+    if (rpcCtx.sshKind === 'ssh' || (await rpcCtx.resolveHost?.())) {
+      throw new Error('SSH 远端窗口暂不支持本地高清原图粘贴');
+    }
+    rpcCtx.clientSignal?.throwIfAborted();
+    if (request.method === 'chatFlow.releaseHdImage') return hdImages.release(request, rpcCtx);
+    const settings = ctx.settings.get();
+    if (settings.enabled === false || settings.hdImagePaste !== true) throw new Error('高清原图无损粘贴功能已关闭');
+    if (request.method === 'chatFlow.beginHdImage') return hdImages.begin(request, rpcCtx);
+    if (request.method === 'chatFlow.appendHdImageChunk') return hdImages.append(request, rpcCtx);
+    return hdImages.save(request, rpcCtx);
   });
 
   bus.registerRpc('chat-flow', 'beta.', async (request, rpcCtx = {}) => {
