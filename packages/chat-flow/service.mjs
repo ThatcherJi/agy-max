@@ -98,6 +98,7 @@ export async function registerModule(bus, ctx) {
       protocol: resolvedProtocol,
       baseUrl: endpoint.baseUrl || DEFAULT_BASE_URLS[resolvedProtocol] || found.baseUrl,
       apiKey: found.apiKey,
+      thinking: found.thinking,
       model: found.model
     };
   };
@@ -111,7 +112,7 @@ export async function registerModule(bus, ctx) {
     return {
       ok: true,
       engine,
-      aiConfig: { provider: resolved.protocol, baseUrl: resolved.baseUrl, model: resolved.model, apiKey: resolved.apiKey }
+      aiConfig: { provider: resolved.protocol, baseUrl: resolved.baseUrl, model: resolved.model, apiKey: resolved.apiKey, thinking: resolved.thinking }
     };
   };
 
@@ -549,7 +550,8 @@ export async function registerModule(bus, ctx) {
             provider: resolved.protocol,
             baseUrl: resolved.baseUrl,
             model: resolved.model,
-            apiKey: resolved.apiKey
+            apiKey: resolved.apiKey,
+            thinking: resolved.thinking
           },
           home: ctx.home,
           dataDir: ctx.dataDir,
