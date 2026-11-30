@@ -243,12 +243,21 @@ export function createModuleRegistry({
     throw new Error(`未找到模块 ${id} 的本地种子或源码包`);
   }
 
+  const seedDigestCache = new Map();
   function seedDigest(id) {
     const seedPath = join(resolvedPluginRoot, 'vendor', 'seeds', moduleSeedName(id));
     try {
       const st = lstatSync(seedPath, { throwIfNoEntry: false });
-      if (st && !st.isSymbolicLink() && st.isFile()) return sha256Hex(readFileSync(seedPath));
+      if (st && !st.isSymbolicLink() && st.isFile()) {
+        const key = `${st.mtimeMs}:${st.size}:${st.ctimeMs}:${st.ino || 0}`;
+        const cached = seedDigestCache.get(seedPath);
+        if (cached && cached.key === key) return cached.sha;
+        const sha = sha256Hex(readFileSync(seedPath));
+        seedDigestCache.set(seedPath, { key, sha });
+        return sha;
+      }
     } catch {}
+    seedDigestCache.delete(seedPath);
     return '';
   }
 

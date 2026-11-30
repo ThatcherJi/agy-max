@@ -19,7 +19,7 @@ test('same window reattaches after an updater changes the origin or debug endpoi
   globalThis.fetch=async()=>({json:async()=>[target]});
   let stop;
   try{
-    stop=startNativeIntegration({portFile,parseSessionData:()=>({}),onStatus:()=>{},discover:async origin=>{origins.push(origin);return ['sampleNativeName'];},connect:async endpoint=>{
+    stop=startNativeIntegration({portFile,dataDir:join(directory,'data'),parseSessionData:()=>({}),onStatus:()=>{},discover:async origin=>{origins.push(origin);return ['sampleNativeName'];},connect:async endpoint=>{
       const client={endpoint,closed:false,calls:[],onEvent(){},socket:{addEventListener(){},close(){client.closed=true;}},async send(method,params){this.calls.push({method,params});if(method==='Page.getFrameTree')return{frameTree:{frame:{id:'frame'}}};if(method==='Page.addScriptToEvaluateOnNewDocument')return{identifier:'script'};return{result:{value:false}};}};
       clients.push(client);return client;
     }});
@@ -53,6 +53,7 @@ test('onMissingDebugPort triggers on missing/refused port before connection, ign
     let missingCalls = 0;
     stopMissing = startNativeIntegration({
       portFile: missingFile,
+      dataDir: join(dir, 'data'),
       parseSessionData: () => ({}),
       onStatus: () => {},
       onMissingDebugPort: () => { missingCalls++; }
@@ -66,6 +67,7 @@ test('onMissingDebugPort triggers on missing/refused port before connection, ign
     let refusedCalls = 0;
     const stopRefused = startNativeIntegration({
       portFile: activeFile,
+      dataDir: join(dir, 'data'),
       parseSessionData: () => ({}),
       onStatus: () => {},
       onMissingDebugPort: () => { refusedCalls++; }
@@ -87,6 +89,7 @@ test('onMissingDebugPort triggers on missing/refused port before connection, ign
     let timeoutMissingCalls = 0;
     stopTimeout = startNativeIntegration({
       portFile: activeFile,
+      dataDir: join(dir, 'data'),
       parseSessionData: () => ({}),
       onStatus: () => {},
       onMissingDebugPort: () => { timeoutMissingCalls++; }
@@ -100,6 +103,7 @@ test('onMissingDebugPort triggers on missing/refused port before connection, ign
     fetchMode = 'ok';
     stopReady = startNativeIntegration({
       portFile: activeFile,
+      dataDir: join(dir, 'data'),
       parseSessionData: () => ({}),
       onStatus: () => {},
       onDebugPortReady: () => { readyCalls++; },
@@ -145,6 +149,7 @@ test('isSwarmTarget and startNativeIntegration localize Swarm plugin iframes and
   try {
     stop = startNativeIntegration({
       portFile,
+      dataDir: join(dir, 'data'),
       parseSessionData: () => ({}),
       onStatus: () => {},
       connect: async () => ({
@@ -186,6 +191,7 @@ test('native-host unpacks isolated RPC envelopes without id/method collision and
   try {
     stop = startNativeIntegration({
       portFile,
+      dataDir: join(dir, 'data'),
       parseSessionData: id => { parseCalls.push(id); return { conversationId: id, requests: [], turns: [] }; },
       onStatus: () => {},
       discover: async () => [],
@@ -200,8 +206,23 @@ test('native-host unpacks isolated RPC envelopes without id/method collision and
             if (expr.includes('navigator.userAgent')) {
               return { result: { value: { ua: 'Mozilla/5.0 Antigravity/2.35.0', isHub: true, sshKind: '', sshHost: '', title: 'Local - Antigravity' } } };
             }
-            const match = expr.match(/globalThis\.__agyPowertoolsReceive\?\.\((\d+),([\s\S]+)\)$/);
-            if (match) replies.push({ rpcId: Number(match[1]), reply: JSON.parse(match[2]) });
+            if (expr === 'globalThis') {
+              return { result: { objectId: `global-${params?.contextId || 0}` } };
+            }
+            const jsonMatch = expr.match(/globalThis\.__agyPowertoolsReceive\((\d+),JSON\.parse\(([\s\S]+)\),([\s\S]+)\)/);
+            if (jsonMatch) {
+              replies.push({ rpcId: Number(jsonMatch[1]), reply: JSON.parse(JSON.parse(jsonMatch[2])) });
+            } else {
+              const match = expr.match(/globalThis\.__agyPowertoolsReceive\?\.\((\d+),([\s\S]+)\)$/);
+              if (match) replies.push({ rpcId: Number(match[1]), reply: JSON.parse(match[2]) });
+            }
+            return { result: { value: true } };
+          }
+          if (method === 'Runtime.callFunctionOn') {
+            const args = Array.isArray(params?.arguments) ? params.arguments.map(a => a?.value) : [];
+            if (typeof args[0] === 'number' && typeof args[1] === 'string') {
+              replies.push({ rpcId: args[0], reply: JSON.parse(args[1]), instanceId: args[2] });
+            }
             return { result: { value: true } };
           }
           return {};
@@ -339,7 +360,7 @@ test('mounts a healthy window while another initializes, closes failed sockets, 
   let fastMounted = false, closed = 0, stop, timeout;
   try {
     stop = startNativeIntegration({
-      portFile, onStatus() {}, discover: async () => [], wsl: false,
+      portFile, dataDir: join(dir, 'data'), onStatus() {}, discover: async () => [], wsl: false,
       connect: async endpoint => ({
         onEvent() {},
         socket: { addEventListener() {}, close() { if (endpoint.endsWith('/slow')) closed++; } },

@@ -280,6 +280,7 @@ test('startNativeIntegration routes SSH windows to remoteTelemetry, isolates dis
   try {
     stop = startNativeIntegration({
       portFile,
+      dataDir: join(dir, 'data'),
       onStatus: () => {},
       parseSessionData: (id, opts) => {
         localCalls.push({ id, opts });
@@ -376,12 +377,26 @@ test('startNativeIntegration routes SSH windows to remoteTelemetry, isolates dis
                   }
                 };
               }
+              if (expr === 'globalThis') {
+                return { result: { objectId: `global-${params.contextId || 0}` } };
+              }
               if (expr.includes('globalThis.__agyPowertoolsReceive')) {
-                const match = expr.match(/globalThis\.__agyPowertoolsReceive\?\.\((\d+),([\s\S]+)\)$/);
-                if (match) replies.push({ id: Number(match[1]), payload: JSON.parse(match[2]) });
+                const jsonMatch = expr.match(/globalThis\.__agyPowertoolsReceive\((\d+),JSON\.parse\(([\s\S]+)\),([\s\S]+)\)/);
+                if (jsonMatch) replies.push({ id: Number(jsonMatch[1]), payload: JSON.parse(JSON.parse(jsonMatch[2])) });
+                else {
+                  const match = expr.match(/globalThis\.__agyPowertoolsReceive\?\.\((\d+),([\s\S]+)\)$/);
+                  if (match) replies.push({ id: Number(match[1]), payload: JSON.parse(match[2]) });
+                }
                 return { result: { value: true } };
               }
               return { result: { value: false } };
+            }
+            if (method === 'Runtime.callFunctionOn') {
+              const args = Array.isArray(params.arguments) ? params.arguments.map(a => a?.value) : [];
+              if (typeof args[0] === 'number' && typeof args[1] === 'string') {
+                replies.push({ id: args[0], payload: JSON.parse(args[1]), instanceId: args[2] });
+              }
+              return { result: { value: true } };
             }
             return {};
           }
