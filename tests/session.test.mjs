@@ -49,6 +49,7 @@ test('real database metrics, complete branch boundary, invalid IDs and transcrip
     const before=readFileSync(dbPath);const state=parseSessionData('fixture',{includeSessions:false});
     assert.equal(state.telemetry.tps,20);assert.equal(state.telemetry.avgTtftMs,2000);assert.equal(state.telemetry.cacheHitPercent,75);
     assert.equal(state.contextWindow.maxTokens,200000);assert.equal(state.contextWindow.usedPercent,1);
+    assert.equal(state.contextWindow.activePayloadBytes,null);assert.equal(state.contextWindow.activeImageSteps,null);
     assert.equal(state.turns[0].durationMs,8000);assert.deepEqual(readFileSync(dbPath),before);
     const branch=exportTranscript('fixture',1);
     assert.ok(branch.markdownTranscript.includes(longResponse));assert.ok(branch.markdownTranscript.includes(longOutput));
@@ -135,6 +136,63 @@ test('formatConversationMarkdown cleans system tags, hydrates truncated content 
     assert.equal(turn1.turnCount, 1);
     assert.ok(!turn1.markdown.includes('再加个单元测试'));
     assert.throws(() => formatConversationMarkdown('../bad', { appDataDir: root }), /找不到/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('inspector measures only persisted steps after the latest completed compaction', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-payload-'));
+  try {
+    const logs = join(root, 'brain', 'payload', '.system_generated', 'logs');
+    mkdirSync(logs, { recursive: true });
+    mkdirSync(join(root, 'conversations'));
+    const tx = join(logs, 'transcript.jsonl');
+    const read = Path => ({ name: 'read_file', args: { Path } });
+    const transcript = [
+      { step_index: 0, type: 'PLANNER_RESPONSE', tool_calls: [read('before.png')] },
+      { step_index: 1, type: 'GENERIC' },
+      { step_index: 2, type: 'CHECKPOINT' },
+      { step_index: 3, type: 'PLANNER_RESPONSE', tool_calls: [read('after.PNG'), read('text.md'), read('failed.jpg'), read('empty.jpg')] },
+      { step_index: 4, type: 'GENERIC' },
+      { step_index: 5, type: 'GENERIC' },
+      { step_index: 6, type: 'GENERIC' },
+      { step_index: 7, type: 'GENERIC' },
+      { step_index: 8, type: 'CHECKPOINT' },
+      { step_index: 9, type: 'CHECKPOINT' }
+    ];
+    writeFileSync(tx, transcript.map(s => JSON.stringify(s)).join('\n'));
+    const dbPath = join(root, 'conversations', 'payload.db');
+    const db = new DatabaseSync(dbPath);
+    const state = () => parseSessionData('payload', { includeSessions: false, appDataDir: root }).contextWindow;
+    try {
+      db.exec('PRAGMA journal_mode=WAL; CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB)');
+      const insert = db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, ?)');
+      const summary = bytes(30, bytes(5, 'summary'));
+      const title = bytes(30, bytes(4, 'title'));
+      const meta = bytes(1, timestamp(42));
+      insert.run(1, 1, 3, meta, Buffer.alloc(7 * 1024 * 1024));
+      assert.equal(state().activePayloadBytes, 7 * 1024 * 1024 + meta.length);
+      assert.equal(state().activeImageSteps, 1);
+
+      insert.run(2, 23, 3, meta, summary);
+      insert.run(4, 1, 3, meta, Buffer.alloc(64));
+      insert.run(5, 1, 3, null, Buffer.alloc(16));
+      insert.run(6, 1, 7, null, Buffer.alloc(8));
+      insert.run(7, 1, 3, meta, null);
+      insert.run(8, 23, 3, null, title);
+      insert.run(9, 23, 7, null, summary);
+      const before = readFileSync(dbPath);
+      assert.equal(state().activePayloadBytes, 64 + 16 + 8 + 2 * meta.length + title.length + summary.length);
+      assert.equal(state().activeImageSteps, 1);
+      assert.deepEqual(readFileSync(dbPath), before);
+
+      insert.run(10, 23, 3, meta, summary);
+      assert.equal(state().activePayloadBytes, 0);
+      assert.equal(state().activeImageSteps, 0);
+    } finally {
+      db.close();
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

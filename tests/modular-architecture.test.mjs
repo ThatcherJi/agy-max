@@ -149,6 +149,22 @@ test('online SHA-256 verified module download, offline seed fallback, and data-p
   }
 });
 
+test('chat-flow reinstall migrates legacy long-paste settings snapshots before validation', async () => {
+  const s = makeSandbox();
+  try {
+    buildAllModuleSeeds(REPO_ROOT);
+    const settingsStore = createSettingsStore(s.dataDir);
+    const registry = createModuleRegistry({ home: s.home, pluginRoot: REPO_ROOT, dataDir: s.dataDir, settingsStore, defaultSettings: DEFAULT_SETTINGS, version: PKG_VERSION });
+    await registry.uninstallModule('chat-flow', { purgeData: false });
+    const snapshot = join(s.dataDir, 'module_data', 'chat-flow', 'settings.snapshot.json');
+    mkdirSync(join(s.dataDir, 'module_data', 'chat-flow'), { recursive: true });
+    writeFileSync(snapshot, JSON.stringify({ longPasteAttach: true, longPasteThreshold: 8000 }));
+    await registry.installModule('chat-flow', { preferSeed: true });
+    assert.equal(settingsStore.get().longPasteMode, 'attachment');
+    assert.equal(settingsStore.get().longPasteThreshold, 4000);
+  } finally { s.clean(); }
+});
+
 test('Scheme C dev-local directory takes priority and v1.4.x upgrade keeps the optional modules in use', async () => {
   const s = makeSandbox();
   try {
@@ -387,10 +403,12 @@ test('syncIntegrations: true initializes without recursion and toggles SSH MCP +
     writeFileSync(join(installedDir, 'mcp_config.json'), JSON.stringify({ mcpServers: { stale: { command: 'node' } } }));
     writeFileSync(join(installedDir, 'hooks.json'), JSON.stringify({
       'agy-max-telemetry': { enabled: false },
-      'agy-max-ssh-boundary': { enabled: true }
+      'agy-max-ssh-boundary': { enabled: true },
+      'agy-max/image-compact': { enabled: true }
     }));
 
     const settingsStore = createSettingsStore(s.dataDir);
+    settingsStore.set({ imageCompactDedupRead: false });
     const registry = createModuleRegistry({
       home: s.home,
       pluginRoot: REPO_ROOT,
@@ -410,6 +428,10 @@ test('syncIntegrations: true initializes without recursion and toggles SSH MCP +
     const hooksInitial = JSON.parse(readFileSync(join(installedDir, 'hooks.json'), 'utf8'));
     assert.deepEqual(mcpInitial, { mcpServers: {} });
     assert.equal(hooksInitial['agy-max-ssh-boundary'].enabled, false);
+    assert.equal(hooksInitial['agy-max/image-compact'].enabled, false);
+    settingsStore.set({ imageCompact: false, imageCompactDedupRead: true });
+    registry.syncIntegrations();
+    assert.equal(JSON.parse(readFileSync(join(installedDir, 'hooks.json'), 'utf8'))['agy-max/image-compact'].enabled, true);
 
     await registry.installModule('ssh-remote', { preferSeed: true });
     assert.equal(registry.isActive('ssh-remote'), true);

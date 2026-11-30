@@ -1,166 +1,283 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import vm from 'node:vm';
+import { importSanitizedSettings, normalizeSettings } from '../lib/settings.mjs';
 
-const source = readFileSync(new URL('../packages/chat-flow/native-long-paste.js', import.meta.url), 'utf8');
+const load = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+const client = load('../lib/native-client.js');
+const module = load('../packages/chat-flow/native-long-paste.js');
+const LEXICAL = 'application/x-lexical-editor';
+const plain = value => ({ chunk: { case: 'text', value } });
+const scope = value => ({ chunk: { case: 'item', value } });
+const json = v => JSON.parse(JSON.stringify(v));
+const mention = item => ({ type: 'contextScopeItemMention', data: { data: JSON.stringify({ dynamicContext: item.scopeItem.value }) } });
+const toItem = node => node.type === 'text' ? plain(node.text) : scope({ scopeItem: { case: 'dynamicContext', value: JSON.parse(node.data.data).dynamicContext } });
 
-function createHarness({ attachFiles, existing = [], supportedMimeTypes, hasBox = true } = {}) {
-  const listeners = [];
-  const execCalls = [];
+function harness({ mode = 'chip', threshold, language = 'en', attach, send, revert, insert = true, existing = [] } = {}) {
+  const listeners = new Map(), dialogs = [], calls = [];
+  let media = [...existing], cursor = 0, state;
   const doc = {
-    title: '',
-    addEventListener(type, fn, opts) { listeners.push({ type, fn, capture: Boolean(opts?.capture) }); },
-    removeEventListener(type, fn) {
-      const i = listeners.findIndex(l => l.type === type && l.fn === fn);
-      if (i >= 0) listeners.splice(i, 1);
-    },
-    execCommand(cmd, _ui, value) { execCalls.push([cmd, value]); return true; },
-    dispatch(event) {
-      for (const l of listeners.filter(x => x.type === event.type && x.capture)) {
-        l.fn(event);
-        if (event._immediate) break;
-      }
+    title: '', addEventListener(type, fn) { listeners.set(type, fn); }, removeEventListener(type) { listeners.delete(type); },
+    querySelector: sel => /listbox|menu/.test(sel) ? null : editable, querySelectorAll: () => [editable],
+    body: { append: dialog => dialogs.push(dialog) },
+    createElement(type) {
+      return { type, dataset: {}, handlers: {}, style: {}, children: [], append(...children) { this.children.push(...children); }, setAttribute() {}, addEventListener(type, fn, capture) { if (capture) this.handlers[type] = fn; }, showModal() {}, close() {}, select() {} };
     }
   };
-  const attached = [];
-  const box = hasBox ? {
-    attachFiles: attachFiles || (files => { attached.push(...files); return Promise.resolve(); }),
-    getMediaAttachments: () => existing,
-    supportedMimeTypes
-  } : null;
-  const editor = { focus() {} };
-  const root = { closest: () => null };
-  const editable = { closest: () => root, focus() {}, dispatchEvent() {} };
-  const target = { nodeType: 1, closest: sel => (sel.includes('contenteditable') ? editable : null) };
-  class FakeFile { constructor(parts, name) { this.parts = parts; this.name = name; } }
-  const ctx = {
-    document: doc,
-    File: FakeFile,
-    TextEncoder,
-    setTimeout,
-    console,
-    __agyNativeAdapter: { findComposer: () => (hasBox ? { box, editor } : null) }
+  const service = { forkConversation() {}, async sendUserCascadeMessage(payload) { calls.push(payload); return send ? send(payload) : payload; } };
+  const box = {
+    getMediaAttachments: () => media, setMediaAttachments: next => { media = [...next]; },
+    attachFiles: async ([file]) => {
+      const part = attach ? await attach(file) : file.size <= 1024 * 1024 ? { description: file.name, file } : null;
+      if (part) media = [...media, part];
+    }
   };
-  vm.createContext(ctx);
-  vm.runInContext(source, ctx);
-  const paste = (text, extra = {}) => {
-    const event = {
-      type: 'paste',
-      target,
-      defaultPrevented: false,
-      clipboardData: { getData: t => (t === 'text/plain' ? text : ''), files: [], items: [], ...extra },
-      preventDefault() { this.defaultPrevented = true; },
-      stopPropagation() { this.propagationStopped = true; },
-      stopImmediatePropagation() { this._immediate = true; this.immediateStopped = true; }
-    };
-    doc.dispatch(event);
-    return event;
+  const fiber = value => ({ tag: 10, type: {}, memoizedProps: { value } });
+  const editable = {
+    nodeType: 1,
+    closest(sel) { return sel.includes('contenteditable') || sel.includes('surface-composer-card') ? this : null; },
+    dispatchEvent(event) {
+      listeners.get('paste')?.({ ...event, isTrusted: false });
+      splice(...JSON.parse(event.clipboardData.getData(LEXICAL)).nodes);
+    },
+    __reactFiber$fixture: { ...fiber({ inputBoxRef: { current: box }, getLexicalEditor: () => editor }), return: fiber(service) }
   };
-  return { ctx, doc, attached, execCalls, paste, api: ctx.__agyLongPaste };
+  const docState = nodes => ({ toJSON: () => ({ root: { children: [{ type: 'paragraph', children: nodes }] } }) });
+  const nodes = () => state.toJSON().root.children[0].children;
+  function splice(...newNodes) { const list = [...nodes()]; list.splice(cursor, 0, ...newNodes); cursor += newNodes.length; state = docState(list); }
+  const editor = {
+    getRootElement: () => editable, getEditorState: () => state, setEditorState: next => { state = next; },
+    update(fn) {
+      const list = nodes();
+      editor._pendingEditorState = { _nodeMap: new Map(list.map((node, i) => [i, {
+        getData: () => node.data, setData: data => { node.data = data; }, getIndexWithinParent: () => i,
+        getParent: () => ({ select: (a, b) => ({ insertRawText: text => { const next = [...list]; next.splice(a, b - a, { type: 'text', text }); state = docState(next); } }) })
+      }])) };
+      try { fn(); } finally { editor._pendingEditorState = null; }
+    }
+  };
+  state = docState([]);
+  const copied = [];
+  const ctx = vm.createContext({
+    document: doc, navigator: { clipboard: { writeText: async value => copied.push(value) } }, File, TextEncoder, crypto: { randomUUID },
+    DataTransfer: class { data = {}; setData(key, value) { this.data[key] = value; } getData(key) { return this.data[key] || ''; } },
+    ClipboardEvent: class { constructor(_type, opts) { Object.assign(this, opts); } },
+    B: { createElement: (type, props, ...children) => ({ type, props, children }) }, pill: () => 'native',
+    __agyNativeBindings: {
+      names: { contextScopePill: 'pill' }, Gy(_editor, item) { if (insert) splice(mention(item)); }
+    }
+  });
+  vm.runInContext(client, ctx);
+  vm.runInContext(module, ctx);
+  ctx.__agyLongPaste.setOptions({ mode, threshold, language });
+  const paste = (text, { extra, ...mods } = {}) => {
+    const e = { target: editable, clipboardData: { getData: key => key === 'text/plain' ? text : extra?.lexical || '', files: extra?.files, items: extra?.items },
+      preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; }, ...mods };
+    listeners.get('paste')?.(e);
+    return e;
+  };
+  const type = text => splice({ type: 'text', text });
+  const payload = () => ({ cascadeId: 'conv', items: nodes().map(toItem), media: [...media] });
+  const sendDraft = () => service.sendUserCascadeMessage(payload());
+  return { ctx, doc, dialogs, calls, copied, paste, type, nodes, payload, sendDraft, service, editor, key: event => listeners.get('keydown')?.(event), getMedia: () => media, remove: index => { const list = [...nodes()]; list.splice(index, 1); state = docState(list); }, mention: data => splice({ type: 'contextScopeItemMention', data: { data: JSON.stringify(data) } }) };
 }
 
-const enabled = (h, threshold = 2000) => h.api.setOptions({ enabled: true, threshold });
+const multi = n => Array(n).fill('x').join('\n');
+const appendix = (ref, text) => `\n\n---\n${ref}\n${text}`;
 
-test('does nothing while the setting is off', () => {
-  const h = createHarness();
-  const ev = h.paste('x'.repeat(5000));
-  assert.equal(ev.defaultPrevented, false);
-  assert.equal(h.attached.length, 0);
+ test('legacy settings migrate explicitly without overriding a valid new mode', () => {
+  assert.equal(normalizeSettings().longPasteMode, 'chip');
+  assert.equal(normalizeSettings().longPasteThreshold, 1000);
+  assert.equal(normalizeSettings({ longPasteAttach: false }).longPasteMode, 'off');
+  assert.equal(normalizeSettings({ longPasteMode: 'invalid', longPasteAttach: true }).longPasteMode, 'attachment');
+  assert.equal(normalizeSettings({ longPasteAttach: true, longPasteMode: 'chip' }).longPasteMode, 'chip');
+  assert.deepEqual(importSanitizedSettings({ settings: { longPasteAttach: true, longPasteThreshold: 8000 } }), { longPasteMode: 'attachment', longPasteThreshold: 4000 });
+  assert.throws(() => importSanitizedSettings({ settings: { longPasteMode: 'broken' } }));
 });
 
-test('attaches a long plain-text paste as pasted-1.txt', async () => {
-  const h = createHarness();
-  enabled(h);
-  const text = 'a'.repeat(2000);
-  const ev = h.paste(text);
-  assert.equal(ev.defaultPrevented, true);
-  assert.equal(ev.propagationStopped, true);
-  assert.equal(ev.immediateStopped, undefined, 'must not block native-beta-ai listeners on the same node');
-  assert.equal(h.attached.length, 1);
-  assert.equal(h.attached[0].name, 'pasted-1.txt');
-  assert.equal(h.attached[0].parts[0], text);
+test('thresholds, plain-paste shortcut, off and file clipboard keep native behavior', () => {
+  const h = harness({ threshold: 500 });
+  assert.equal(h.paste('x'.repeat(499)).prevented, undefined);
+  assert.equal(h.paste(multi(20)).prevented, undefined);
+  assert.equal(h.paste(multi(21)).prevented, true);
+  assert.equal(h.paste('x'.repeat(500)).prevented, true);
+  h.key({ key: 'V', ctrlKey: true, shiftKey: true });
+  assert.equal(h.paste('x'.repeat(500)).prevented, undefined);
+  assert.equal(h.paste('x'.repeat(500)).prevented, true);
+  assert.equal(h.paste('x'.repeat(1000), { metaKey: true, shiftKey: true }).prevented, undefined);
+  assert.equal(h.paste('x'.repeat(1000), { extra: { files: [{}] } }).prevented, undefined);
+  assert.equal(h.paste('x'.repeat(1000), { extra: { items: [{ kind: 'file' }] } }).prevented, undefined);
+  h.ctx.__agyLongPaste.setOptions({ mode: 'off' });
+  assert.equal(h.paste('x'.repeat(5000)).prevented, undefined);
+  assert.equal(harness({ insert: false }).paste('x'.repeat(1000)).prevented, undefined);
 });
 
-test('respects the threshold and leaves shorter pastes alone', () => {
-  const h = createHarness();
-  enabled(h, 8000);
-  assert.equal(h.paste('b'.repeat(4000)).defaultPrevented, false);
-  assert.equal(h.paste('b'.repeat(8000)).defaultPrevented, true);
+test('mixed native mention nodes send ordered anchors and exact appendices; deletion omits the chip', async () => {
+  const h = harness({ existing: Array(5).fill({ description: 'media' }) });
+  const a = 'a'.repeat(998) + '\r\n', b = 'b'.repeat(1000), c = multi(21);
+  h.type('before '); h.paste(a); h.type(' then '); h.paste(b); h.paste(c); h.type(' after');
+  assert.equal(h.nodes()[1].data.resolving, 'true');
+  h.remove(3);
+  const sent = await h.sendDraft();
+  assert.deepEqual(json(sent.items.map(i => i.chunk.value)), [
+    'before ', '[Pasted text #1 +2 lines]', ' then ', '[Pasted text #3 +21 lines]', ' after',
+    appendix('[Pasted text #1 +2 lines]', a) + appendix('[Pasted text #3 +21 lines]', c)
+  ]);
+  assert.equal(sent.media.length, 5);
+  assert.equal(h.ctx.__agyLongPaste.hasDrafts, false);
 });
 
-test('invalid threshold falls back to 2000', () => {
-  const h = createHarness();
-  h.api.setOptions({ enabled: true, threshold: 3000 });
-  assert.equal(h.paste('c'.repeat(1999)).defaultPrevented, false);
-  assert.equal(h.paste('c'.repeat(2000)).defaultPrevented, true);
+test('native clipboard round-trip renumbers each copied chip and preserves surrounding nodes', async () => {
+  const h = harness();
+  const text = 'y'.repeat(1000);
+  h.type('begin '); h.paste(text); h.type(' end');
+  const lexical = JSON.stringify({ namespace: 'composer', nodes: h.nodes() });
+  assert.equal(h.paste('begin mention end', { extra: { lexical } }).prevented, true);
+  const sent = await h.sendDraft();
+  assert.deepEqual(json(sent.items.slice(0, 6).map(i => i.chunk.value)), ['begin ', '[Pasted text #1]', ' end', 'begin ', '[Pasted text #2]', ' end']);
+  assert.ok(sent.items[6].chunk.value.endsWith(appendix('[Pasted text #2]', text)));
 });
 
-test('skips a name already taken by an existing attachment', () => {
-  const h = createHarness({ existing: [{ description: 'pasted-1.txt' }, { name: 'PASTED-2.TXT' }] });
-  enabled(h);
-  h.paste('d'.repeat(2000));
-  assert.equal(h.attached[0].name, 'pasted-3.txt');
+test('Lexical linebreak nodes become newline text items in direct edit payloads', () => {
+  const h = harness();
+  h.paste('x'.repeat(1000));
+  const chip = h.nodes()[0];
+  h.editor.setEditorState({ toJSON: () => ({ root: { children: [{ type: 'paragraph', children: [{ type: 'text', text: 'before' }, { type: 'linebreak' }, chip, { type: 'text', text: 'after' }] }] } }) });
+  const items = h.ctx.__agyLongPaste.editorItems(h.editor);
+  assert.deepEqual(json(items.map(item => item.chunk.case)), ['text', 'text', 'item', 'text']);
+  assert.deepEqual(json(items.slice(0, 2).map(item => item.chunk.value)), ['before', '\n']);
 });
 
-test('falls back to native paste when 5 attachments already exist', () => {
-  const h = createHarness({ existing: [1, 2, 3, 4, 5].map(n => ({ description: `f${n}` })) });
-  enabled(h);
-  assert.equal(h.paste('e'.repeat(2000)).defaultPrevented, false);
-  assert.equal(h.attached.length, 0);
+test('direct edit-send adapter preserves chip order, whitespace and other native mentions', async () => {
+  const h = harness();
+  const pasted = ` raw ${'x'.repeat(1000)} `;
+  h.type(' start '); h.paste(pasted); h.type('\n'); h.mention({ dynamicContext: { providerLabel: 'native-file', itemValue: 'file:///workspace/a.txt', itemLabel: 'a.txt' } }); h.type(' end ');
+  const items = h.ctx.__agyLongPaste.editorItems(h.editor);
+  assert.deepEqual(json(items.map(item => item.chunk.case)), ['text', 'item', 'text', 'item', 'text']);
+  assert.equal(items[0].chunk.value, ' start ');
+  assert.equal(items[2].chunk.value, '\n');
+  assert.equal(items[3].chunk.value.scopeItem.value.providerLabel, 'native-file');
+  assert.equal(items[4].chunk.value, ' end ');
+  const sent = await h.ctx.__agyLongPaste.prepareOutgoingPayload({ cascadeId: 'conv', items, media: [] }).build();
+  assert.deepEqual(json(sent.items.slice(0, 5).map(item => item.chunk.value)), [' start ', '[Pasted text #1]', '\n', { scopeItem: { case: 'dynamicContext', value: { providerLabel: 'native-file', itemValue: 'file:///workspace/a.txt', itemLabel: 'a.txt' } } }, ' end ']);
+  assert.ok(sent.items.at(-1).chunk.value.endsWith(appendix('[Pasted text #1]', pasted)));
 });
 
-test('falls back to native paste for image or file clipboards', () => {
-  const h = createHarness();
-  enabled(h);
-  assert.equal(h.paste('f'.repeat(2000), { files: [{}] }).defaultPrevented, false);
-  assert.equal(h.paste('f'.repeat(2000), { items: [{ kind: 'file' }] }).defaultPrevented, false);
-  assert.equal(h.attached.length, 0);
+test('pill previews the first eight lines, copies and expands the exact input', async () => {
+  const h = harness({ language: 'zh-CN' });
+  const text = Array.from({ length: 21 }, (_, i) => `line${i}`).join('\n');
+  h.type('before'); h.paste(text); h.type('after');
+  const pill = h.ctx.pill({ item: h.payload().items[1].chunk.value });
+  assert.deepEqual(pill.children, ['≡ 粘贴的文本 #1 +21 行']);
+  assert.equal(pill.props.title.trimEnd(), text.split('\n').slice(0, 8).join('\n'));
+  pill.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(h.dialogs[0].children[1].value, text);
+  await h.dialogs[0].children[2].onclick();
+  assert.deepEqual(h.copied, [text]);
+  h.dialogs[0].children[3].onclick();
+  assert.deepEqual(json(h.nodes()), [ { type: 'text', text: 'before' }, { type: 'text', text }, { type: 'text', text: 'after' } ]);
 });
 
-test('falls back to native paste above 1 MB', () => {
-  const h = createHarness();
-  enabled(h);
-  // 400k CJK characters are 1.2 MB in UTF-8
-  assert.equal(h.paste('中'.repeat(400000)).defaultPrevented, false);
-  assert.equal(h.attached.length, 0);
+test('40k/1000-line boundaries do not attach; 3500-line paste defers native attachment until send', async t => {
+  const h = harness({ existing: [{ description: 'PASTED-1.TXT' }] });
+  const a = 'x'.repeat(40000), b = multi(1000), c = multi(3500), d = 'z'.repeat(40001);
+  h.paste(a); h.paste(b);
+  const started = performance.now();
+  assert.equal(h.paste(c).prevented, true);
+  t.diagnostic(`3500-line paste in VM: ${(performance.now() - started).toFixed(2)} ms (not a client render benchmark)`);
+  h.paste(d);
+  assert.equal(h.getMedia().length, 1);
+  const sent = await h.sendDraft();
+  assert.deepEqual(json(sent.items.slice(0, 4).map(i => i.chunk.value)), ['[Pasted text #1]', '[Pasted text #2 +1000 lines]', '[Pasted text #3 +3500 lines] (pasted-2.txt)', '[Pasted text #4] (pasted-3.txt)']);
+  assert.equal(sent.items[4].chunk.value, appendix('[Pasted text #1]', a) + appendix('[Pasted text #2 +1000 lines]', b));
+  assert.equal(await sent.media[1].file.text(), c);
+  assert.equal(await sent.media[2].file.text(), d);
+  assert.equal(h.getMedia().length, 1);
 });
 
-test('falls back to native paste in SSH-restricted windows', () => {
-  const h = createHarness();
-  enabled(h);
-  h.doc.title = 'Project (SSH: devbox)';
-  assert.equal(h.paste('g'.repeat(2000)).defaultPrevented, false);
-  assert.equal(h.attached.length, 0);
-});
-
-test('falls back to native paste when the target has no composer box', () => {
-  const h = createHarness({ hasBox: false });
-  enabled(h);
-  assert.equal(h.paste('h'.repeat(2000)).defaultPrevented, false);
-});
-
-test('puts the full text back when attachFiles rejects', async () => {
-  const h = createHarness({ attachFiles: () => Promise.reject(new Error('boom')) });
-  enabled(h);
-  const text = 'i'.repeat(2500);
+test('SSH, no-op, rejection, oversize and slot-limit fall back to an exact appendix', async () => {
+  for (const [opts, ssh, text] of [
+    [{}, true, multi(1001)], [{ attach: () => undefined }, false, multi(1001)],
+    [{ attach: () => { throw new Error('failed'); } }, false, multi(1001)],
+    [{ existing: Array(5).fill({ description: 'busy' }) }, false, multi(1001)]
+  ]) {
+    const h = harness(opts);
+    if (ssh) h.doc.title = 'Project (SSH: host)';
+    h.paste(text);
+    const sent = await h.sendDraft();
+    const ref = sent.items[0].chunk.value;
+    assert.ok(!ref.includes('.txt'));
+    assert.equal(sent.items[1].chunk.value, appendix(ref, text));
+  }
+  const h = harness();
+  const text = '中'.repeat(400000);
   h.paste(text);
-  await new Promise(r => setTimeout(r, 0));
-  assert.deepEqual(h.execCalls, [['insertText', text]]);
+  const sent = await h.sendDraft();
+  assert.equal(sent.items[0].chunk.value, '[Pasted text #1]');
+  assert.ok(sent.items[1].chunk.value.endsWith(text));
+  const accepted = harness({ attach: file => ({ description: file.name, file }) });
+  accepted.paste(text);
+  const attached = await accepted.sendDraft();
+  assert.equal(attached.items[0].chunk.value, '[Pasted text #1] (pasted-1.txt)');
+  assert.equal(await attached.media[0].file.text(), text);
+  assert.equal(attached.items.length, 1, 'accepted native attachment replaces the appendix');
 });
 
-test('puts the full text back when attachFiles throws synchronously', () => {
-  const h = createHarness({ attachFiles: () => { throw new Error('sync boom'); } });
-  enabled(h);
-  const text = 'j'.repeat(2500);
-  h.paste(text);
-  assert.deepEqual(h.execCalls, [['insertText', text]]);
+test('failed native send exposes the entire original and turning the feature off does not drop prior chips', async () => {
+  const h = harness({ send() { throw new Error('send failed'); } });
+  const text = multi(1001);
+  h.type('before '); h.paste(text); h.type(' after');
+  h.ctx.__agyLongPaste.setOptions({ mode: 'off' });
+  h.ctx.__agyNativeAdapter.setEnabled(false);
+  await assert.rejects(h.sendDraft(), /send failed/);
+  assert.equal(h.dialogs[0].children[1].value, `before ${text} after`);
+  assert.ok(h.calls[0].media.length > 0);
 });
 
-test('disposing removes the paste listener', () => {
-  const h = createHarness();
-  enabled(h);
-  h.api.dispose();
-  assert.equal(h.paste('k'.repeat(2000)).defaultPrevented, false);
-  assert.equal(h.attached.length, 0);
+test('missing chip data blocks the entire send rather than sending an unusable placeholder', async () => {
+  const h = harness();
+  h.ctx.__agyNativeAdapter.ensureRequestHook();
+  const item = scope({ scopeItem: { case: 'dynamicContext', value: { providerLabel: '__agy_inline_paste__', itemValue: 'expired' } } });
+  await assert.rejects(h.service.sendUserCascadeMessage({ items: [plain('keep '), item] }), /unavailable/);
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.dialogs[0].children[1].value, 'keep [Original unavailable]');
+});
+
+test('new chat-flow module accepts the previous core longPasteAttach bridge', async () => {
+  const h = harness({ mode: 'off', threshold: 2000 });
+  h.ctx.__agyLongPaste.setOptions({ enabled: true, threshold: 2000 });
+  assert.equal(h.paste('x'.repeat(2000)).prevented, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.getMedia()[0].description, 'pasted-1.txt');
+});
+
+test('legacy attachment mode uses the next filename and offers recovery on no-op or rejected upload', async () => {
+  const text = 'x'.repeat(1000);
+  const done = () => new Promise(resolve => setImmediate(resolve));
+  const h = harness({ mode: 'attachment', existing: [{ description: 'pasted-1.txt' }] });
+  assert.equal(h.paste(text).prevented, true);
+  await done();
+  assert.equal(h.getMedia()[1].description, 'pasted-2.txt');
+  assert.equal(await h.getMedia()[1].file.text(), text);
+  assert.equal(h.nodes().length, 0);
+  for (const attach of [() => undefined, () => { throw new Error('broken'); }]) {
+    const failed = harness({ mode: 'attachment', attach });
+    failed.paste(text); await done();
+    assert.equal(failed.dialogs[0].children[1].value, text);
+  }
+  const restored = harness({ mode: 'attachment', attach: () => undefined });
+  let restoredText = '';
+  restored.doc.execCommand = (command, _ui, value) => { assert.equal(command, 'insertText'); restoredText = value; return true; };
+  restored.paste(text); await done();
+  assert.equal(restoredText, text);
+  assert.equal(restored.dialogs.length, 0);
+  h.doc.title = '(SSH: server)';
+  assert.equal(h.paste(text).prevented, undefined);
+  h.doc.title = '';
+  const oversize = harness({ mode: 'attachment' });
+  assert.equal(oversize.paste('中'.repeat(400000)).prevented, undefined);
+  h.ctx.__agyLongPaste.dispose();
+  assert.equal(h.paste(text).prevented, undefined);
 });

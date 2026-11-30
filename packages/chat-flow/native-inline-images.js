@@ -1668,8 +1668,76 @@
     listeners.clear();
   }
 
+  async function isStaticAttachmentImage(file) {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size < 21) return false;
+    const header = new DataView(await file.slice(0, 21).arrayBuffer());
+    if (file.type === 'image/jpeg') return header.getUint16(0) === 0xffd8 && header.getUint8(2) === 0xff;
+    if (file.type === 'image/webp') {
+      const chunk = header.getUint32(12);
+      return header.getUint32(0) === 0x52494646 && header.getUint32(8) === 0x57454250 // RIFF / WEBP
+        && (chunk === 0x56503820 || chunk === 0x5650384c || (chunk === 0x56503858 && !(header.getUint8(20) & 2))); // VP8 / VP8L / VP8X animation flag
+    }
+    if (header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a) return false;
+    // shortcut: skip PNGs with over 128 pre-IDAT chunks, raise the bound if ordinary images reach it.
+    for (let offset = 8, chunks = 0; offset + 12 <= file.size && chunks < 128; chunks++) {
+      const chunk = new DataView(await file.slice(offset, offset + 8).arrayBuffer());
+      const kind = chunk.getUint32(4);
+      offset += chunk.getUint32(0) + 12;
+      if (offset > file.size || kind === 0x6163544c) return false; // acTL (APNG)
+      if (kind === 0x49444154) return true; // IDAT
+    }
+    return false;
+  }
+
+  async function compactAttachment(file, options, supportedMimeTypes) {
+    const type = 'image/webp', quality = 0.84;
+    let bitmap, canvas;
+    try {
+      options ??= globalThis.__agyPowertools?.settings ?? globalThis.__agyInitialSettings ?? globalThis.__agyNativeDefaults;
+      if (disposed || options?.enabled === false || options?.imageCompact !== true || typeof createImageBitmap !== 'function') return file;
+      if (!(file instanceof Blob)) return file;
+      if (supportedMimeTypes != null && (supportedMimeTypes.get(file.type) !== true || supportedMimeTypes.get(type) !== true)) return file;
+      if (!(await isStaticAttachmentImage(file))) return file;
+      const configuredEdge = options.imageCompactMaxEdge;
+      const maxEdge = Number.isFinite(configuredEdge) && configuredEdge >= 1 ? Math.floor(configuredEdge) : 1568;
+      bitmap = await createImageBitmap(file);
+      const edge = Math.max(bitmap.width, bitmap.height);
+      if (file.size <= 250 * 1024 && edge <= maxEdge) return file;
+      const scale = Math.min(1, maxEdge / edge);
+      const width = Math.max(1, Math.round(bitmap.width * scale));
+      const height = Math.max(1, Math.round(bitmap.height * scale));
+      let ctx;
+      if (typeof OffscreenCanvas === 'function') {
+        try {
+          canvas = new OffscreenCanvas(width, height);
+          if (typeof canvas.convertToBlob === 'function') ctx = canvas.getContext('2d', { alpha: true });
+        } catch {}
+      }
+      if (!ctx) {
+        if (canvas) canvas.width = canvas.height = 0;
+        canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        ctx = canvas.getContext('2d', { alpha: true });
+      }
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      const blob = typeof canvas.convertToBlob === 'function'
+        ? await canvas.convertToBlob({ type, quality })
+        : await new Promise(resolve => canvas.toBlob(resolve, type, quality));
+      if (disposed || blob?.type !== type || !blob.size || blob.size * 100 > file.size * 85) return file;
+      const stem = file.name?.replace(/\.[^.]*$/, '') || 'attachment';
+      return new File([blob], `${stem}.webp`, { type, lastModified: file.lastModified });
+    } catch {
+      return file;
+    } finally {
+      try { bitmap?.close(); } catch {}
+      try { if (canvas) canvas.width = canvas.height = 0; } catch {}
+    }
+  }
+
   globalThis.__agyInlineImages = {
     INLINE_IMG_PROVIDER,
+    compactAttachment,
     get enabled() { return enabled && !disposed; },
     setEnabled,
     setLanguage,

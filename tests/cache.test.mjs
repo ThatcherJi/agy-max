@@ -140,6 +140,26 @@ test('keep-alive state machine enforces configurable minContextTokens, maxPings,
   );
 });
 
+test('byte pressure can trigger hot compaction without lowering the ping threshold or bypassing safety gates', () => {
+  const lastTouchAtMs = 10_000;
+  const observation = { lastRequestAtMs: lastTouchAtMs, assumedWindowMs: 300_000, remainingMs: 45_000 };
+  const now = lastTouchAtMs + KEEPALIVE_INTERVAL_MS;
+  const opts = { observation, now, contextTokens: 80_000, payloadOverLimit: true, isForeground: true, isIdle: true, keepAliveEnabled: true };
+  const action = overrides => evaluateCacheKeepAliveState({ ...opts, ...overrides }).action;
+  assert.equal(action(), 'compact');
+  assert.equal(action({ now: now - 1 }), 'none');
+  assert.equal(action({ lastTypingAtMs: now - 5_000 }), 'defer_typing');
+  assert.equal(action({ now: lastTouchAtMs + KEEPALIVE_DEADLINE_MS, lastTypingAtMs: now + 30_000 }), 'compact');
+  assert.equal(action({ contextTokens: 180_000 }), 'ping');
+  assert.equal(action({ contextTokens: 180_000, sessionState: { pingCount: 3 } }), 'compact');
+  for (const gate of [
+    { payloadOverLimit: false }, { observation: null }, { now: lastTouchAtMs + 300_000 },
+    { hotCompactMinTokens: 0 }, { keepAliveEnabled: false }, { isIdle: false }, { isForeground: false },
+    { isCompactedTail: true }, { pausedForTurn: true }, { inFlight: true }, { quotaInfo: { fraction: .14 } },
+    { sessionState: { tripReason: 'low_hit' } }
+  ]) assert.equal(action(gate), 'none', JSON.stringify(gate));
+});
+
 test('PreToolUse cache keep-alive hook honors configurable cacheKeepAliveMinTokens and post-compact transcript token counts', () => {
   const payload = {
     hookEventName: 'PreToolUse',
@@ -192,9 +212,11 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
     { metadata: { index: 1 }, step: { case: 'plannerResponse' } }
   ];
   let genMetas = [];
+  let beforeTrajectoryReturns;
   const service = {
     forkConversation() {},
     async getCascadeTrajectory() {
+      await beforeTrajectoryReturns?.();
       return { trajectory: { steps: trajSteps, generatorMetadata: genMetas } };
     },
     async sendUserCascadeMessage(p) {
@@ -380,6 +402,33 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
   assert.equal(adapter.isConversationIdleForKeepAlive('conv-lock'), true);
   liveStatus = 2;
   assert.equal(adapter.isConversationIdleForKeepAlive('conv-lock'), false);
+
+  const sentBeforeCompactRace = sentPayloads.length;
+  let compactRpcCalls = 0;
+  service.compactConversation = async () => { compactRpcCalls++; };
+  liveStatus = 1;
+  trajSteps = busyTrajectories[1];
+  assert.equal((await adapter.sendBackgroundCompact('conv-lock')).reason, 'busy');
+  assert.equal(compactRpcCalls, 0, 'trajectory tail alone must block the RPC');
+
+  trajSteps = [{ metadata: { index: 1 }, step: { case: 'plannerResponse' } }];
+  let releaseTrajectory;
+  beforeTrajectoryReturns = () => new Promise(resolve => { releaseTrajectory = resolve; });
+  const pendingCompact = adapter.sendBackgroundCompact('conv-lock');
+  liveStatus = 2;
+  releaseTrajectory();
+  assert.equal((await pendingCompact).reason, 'busy');
+  assert.equal(compactRpcCalls, 0, 'live state changed while the trajectory was loading');
+  assert.equal(sentPayloads.length, sentBeforeCompactRace);
+
+  liveStatus = 1;
+  beforeTrajectoryReturns = undefined;
+  service.compactConversation = async () => {
+    liveStatus = 2;
+    throw new Error('compact RPC failed');
+  };
+  assert.equal((await adapter.sendBackgroundCompact('conv-lock')).reason, 'busy');
+  assert.equal(sentPayloads.length, sentBeforeCompactRace, 'a failed RPC must not fall back to /compact mid-turn');
 });
 
 test('normalizeSettings and readTranscriptLatestTokens validate configurable thresholds and post-compact transcripts', () => {

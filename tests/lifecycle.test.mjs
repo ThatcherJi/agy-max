@@ -8,6 +8,7 @@ import {spawn} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {collectPackage,writePackage,encodePackage,decodePackage,validatePackage,sha256,releaseName} from '../lib/package.mjs';
 import {installationPaths,installPlugin,uninstallPlugin,atomicJson,assertOwnedPath,acquireLockFile,releaseLockFile,removePathSafe,parseLifecycleArgs,planLifecycle} from '../lib/lifecycle.mjs';
+import {createSettingsStore} from '../lib/settings.mjs';
 import {runUpdateJob,updateStatus,startUpdate,mergeLoopbackNoProxy} from '../lib/update-manager.mjs';
 import {serveRuntime,stopRuntimes,waitForRuntime,runtimeRecords} from '../lib/runtime-control.mjs';
 
@@ -24,9 +25,12 @@ function sandbox(){const root=mkdtempSync(join(tmpdir(),'agy-lifecycle-')),home=
 
 test('install replaces obsolete files, preserves settings and other plugins, and records a usable backup',async()=>{
   const s=sandbox();try{
-    await installPlugin({bundle:older,home:s.home,stop});mkdirSync(s.paths.data,{recursive:true});const settings='{"language":"zh-CN","contextLimit":1000000}';writeFileSync(join(s.paths.data,'settings.json'),settings);writeFileSync(join(s.paths.installed,'obsolete.txt'),'old');
+    await installPlugin({bundle:older,home:s.home,stop});mkdirSync(s.paths.data,{recursive:true});
+    const settingsStore=createSettingsStore(s.paths.data);settingsStore.set({language:'zh-CN',contextLimit:1000000,imageCompactDedupRead:false});
+    const settings=readFileSync(join(s.paths.data,'settings.json'),'utf8');writeFileSync(join(s.paths.installed,'obsolete.txt'),'old');
     const result=await installPlugin({bundle:original,home:s.home,stop});assert.equal(result.version,original.version);assert.ok(existsSync(join(result.backup,'obsolete.txt')));assert.equal(existsSync(join(s.paths.installed,'obsolete.txt')),false);assert.equal(readFileSync(join(s.paths.data,'settings.json'),'utf8'),settings);
     const config=JSON.parse(readFileSync(s.paths.config));assert.deepEqual(config.plugins.other,{enabled:true});assert.equal(config.userSettings.language,'zh-CN');assert.equal(config.plugins['agy-max'].enabled,true);
+    assert.equal(JSON.parse(readFileSync(join(s.paths.installed,'hooks.json')))['agy-max/image-compact'].enabled,false);
     assert.ok(!readdirSync(join(s.paths.root,'config','plugins')).some(name=>name.startsWith('.agy-max-stage')));
   }finally{s.clean();}
 });
@@ -43,8 +47,9 @@ test('purge removes owned files, runtime data and registration while preserving 
   const s=sandbox();try{
     await installPlugin({bundle:original,home:s.home,stop});mkdirSync(s.paths.sidecars,{recursive:true});writeFileSync(join(s.paths.sidecars,'sidecar.log'),'plugin');
     const logs=join(s.paths.brain,'chat','.system_generated','logs');mkdirSync(logs,{recursive:true});writeFileSync(join(logs,'transcript.jsonl'),'native transcript');writeFileSync(join(logs,'max-telemetry.jsonl'),JSON.stringify({pluginId:'agy-max'}));writeFileSync(join(logs,'telemetry.jsonl'),JSON.stringify({belongs:'another plugin'}));
+    const ledger=join(s.paths.brain,'chat','scratch','.agy-img-compact');mkdirSync(ledger,{recursive:true});writeFileSync(join(ledger,'proof.json'),'{}');writeFileSync(join(s.paths.brain,'chat','scratch','native-file'),'keep');
     atomicJson(s.paths.config,{plugins:{other:{enabled:true},'agy-max':{enabled:true}},sidecars:{'agy-max/inspector':{},'other/tool':{keep:true}},userSettings:{keep:true}});
-    const result=await uninstallPlugin({home:s.home,stop});assert.equal(result.retained.length,1);assert.equal(existsSync(s.paths.installed),false);assert.equal(existsSync(s.paths.data),false);assert.equal(existsSync(s.paths.sidecars),false);assert.equal(existsSync(join(logs,'max-telemetry.jsonl')),false);assert.equal(readFileSync(join(logs,'transcript.jsonl'),'utf8'),'native transcript');assert.equal(existsSync(join(logs,'telemetry.jsonl')),true);
+    const result=await uninstallPlugin({home:s.home,stop});assert.equal(result.retained.length,1);assert.equal(existsSync(s.paths.installed),false);assert.equal(existsSync(s.paths.data),false);assert.equal(existsSync(s.paths.sidecars),false);assert.equal(existsSync(join(logs,'max-telemetry.jsonl')),false);assert.equal(readFileSync(join(logs,'transcript.jsonl'),'utf8'),'native transcript');assert.equal(existsSync(join(logs,'telemetry.jsonl')),true);assert.equal(existsSync(ledger),false);assert.equal(readFileSync(join(s.paths.brain,'chat','scratch','native-file'),'utf8'),'keep');
     const config=JSON.parse(readFileSync(s.paths.config));assert.equal(config.plugins['agy-max'],undefined);assert.deepEqual(config.plugins.other,{enabled:true});assert.equal(config.sidecars['agy-max/inspector'],undefined);assert.deepEqual(config.sidecars['other/tool'],{keep:true});assert.deepEqual(config.userSettings,{keep:true});
     await uninstallPlugin({home:s.home,stop});assert.equal(existsSync(s.paths.data),false);
   }finally{s.clean();}
@@ -138,6 +143,7 @@ test('owned paths accept dot-prefixed names and installation refuses linked back
 test('invalid package paths, checksums, versions and symlink destinations cannot overwrite other files',async()=>{
   const s=sandbox();try{
     for(const path of ['../outside','lib/../../outside','lib/CON','lib/x.','lib/C:\\outside']){const broken=structuredClone(original);broken.files[0].path=path;assert.throws(()=>validatePackage(broken));}
+    for(const path of ['scripts/image-compact-hook.mjs','lib/image-compact-hook.mjs']){const broken=structuredClone(original);broken.files=broken.files.filter(file=>file.path!==path);assert.throws(()=>validatePackage(broken),new RegExp(path.replaceAll('.','\\\\.')+'|必要文件'));}
     const broken=structuredClone(original);broken.files[0].sha256='0'.repeat(64);assert.throws(()=>validatePackage(broken),/校验/);assert.throws(()=>decodePackage(encodePackage(original),'9.9.9'),/信息/);
     const conflicted=structuredClone(original),uiEntry=conflicted.files.find(f=>f.path==='lib/native-ui.js'),conflictBytes=Buffer.from('<<<<<<< HEAD\nconst a=1;\n=======\nconst a=2;\n>>>>>>> refs/pr/15\n','utf8');
     uiEntry.data=conflictBytes.toString('base64');uiEntry.sha256=sha256(conflictBytes);

@@ -167,7 +167,7 @@ export function isSshModuleInstalled({ home = homedir() } = {}) {
     && existsSync(join(root, 'antigravity', 'plugin_data', 'agy-max', 'modules', 'ssh-remote', 'module.json'));
 }
 
-export function syncRuntimeModuleIntegrations({ installedPluginDir, sshActive, boundaryActive = sshActive, keepAliveHookActive = false }) {
+export function syncRuntimeModuleIntegrations({ installedPluginDir, sshActive, boundaryActive = sshActive, keepAliveHookActive = false, imageCompactHookActive = false }) {
   if (!installedPluginDir || !existsSync(join(installedPluginDir, 'plugin.json'))) return;
   try {
     const mcpPath = join(installedPluginDir, 'mcp_config.json');
@@ -194,6 +194,10 @@ export function syncRuntimeModuleIntegrations({ installedPluginDir, sshActive, b
           if (cur['agy-max/cache-keepalive'].enabled !== nextKeepAlive) {
             nextHooks = { ...(nextHooks || cur), 'agy-max/cache-keepalive': { ...cur['agy-max/cache-keepalive'], enabled: nextKeepAlive } };
           }
+        }
+        const imageHook = 'agy-max/image-compact';
+        if (cur[imageHook] && cur[imageHook].enabled !== imageCompactHookActive) {
+          nextHooks = { ...(nextHooks || cur), [imageHook]: { ...cur[imageHook], enabled: imageCompactHookActive } };
         }
         if (nextHooks) writeAtomicJson(hooksPath, nextHooks, 0o644);
       }
@@ -334,7 +338,8 @@ export function createModuleRegistry({
       sshActive: Boolean(resolveModuleState('ssh-remote', manifest)?.active),
       // Keep the local-execution guard while saved SSH projects exist, even with the module uninstalled.
       boundaryActive: Boolean(resolveModuleState('ssh-remote', manifest)?.active) || hasSavedSshProjects(),
-      keepAliveHookActive: Boolean(curOpts.enabled !== false && curOpts.cacheKeepAlive === true && telemetryActive)
+      keepAliveHookActive: Boolean(curOpts.enabled !== false && curOpts.cacheKeepAlive === true && telemetryActive),
+      imageCompactHookActive: telemetryActive && curOpts.enabled !== false && curOpts.imageCompactDedupRead !== false
     });
   }
 
@@ -549,6 +554,12 @@ export function createModuleRegistry({
       const cleanPatch = {};
       for (const [k, v] of Object.entries(savedPatch)) {
         if (allowed.has(k)) cleanPatch[k] = v;
+      }
+      if (id === 'chat-flow') {
+        if (cleanPatch.longPasteThreshold === 8000) cleanPatch.longPasteThreshold = 4000;
+        if (!['chip', 'attachment', 'off'].includes(cleanPatch.longPasteMode) && typeof savedPatch.longPasteAttach === 'boolean') {
+          cleanPatch.longPasteMode = savedPatch.longPasteAttach ? 'attachment' : 'off';
+        }
       }
       if (Object.keys(cleanPatch).length) settingsStore.set(cleanPatch);
     }

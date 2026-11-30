@@ -37,8 +37,8 @@ test('chat-flow package owns inline-images, workbench, chat-tree, and beta-ai sc
   assert.equal(existsSync(join(import.meta.dirname, 'native-chat-tree.js')), true);
   assert.equal(existsSync(join(import.meta.dirname, 'native-beta-ai.js')), true);
   assert.equal(existsSync(join(import.meta.dirname, 'native-long-paste.js')), true);
-  assert.equal(CHAT_FLOW_DEFAULTS.longPasteAttach, false);
-  assert.equal(CHAT_FLOW_DEFAULTS.longPasteThreshold, 2000);
+  assert.equal(CHAT_FLOW_DEFAULTS.longPasteMode, 'chip');
+  assert.equal(CHAT_FLOW_DEFAULTS.longPasteThreshold, 1000);
   assert.equal(CHAT_FLOW_DEFAULTS.inlineImages, true);
   assert.equal(CHAT_FLOW_DEFAULTS.conversationMove, true);
   assert.equal(CHAT_FLOW_DEFAULTS.btwSubtree, true);
@@ -663,6 +663,12 @@ test('sidebar /btw child conversation tree nests under parent, preserves active 
     { id: 'delete', label: 'Delete', onClick: () => { nativeDeleteCalled = true; } }
   ]);
   assert.equal(btw2Menu.some(x => x.id === 'pin'), false, 'pin hidden on nested /btw row');
+  const originalArchive = adapter.archiveBtwConversation;
+  adapter.archiveBtwConversation = async () => { throw new Error('archive failed'); };
+  assert.equal(await chatTree.archiveSideConversation('btw-2', true), false);
+  adapter.archiveBtwConversation = originalArchive;
+  const flatAfterFailedArchive = sandbox.VWc({ groupBy: 'project', groups, onlyShowFirstFewConvos: {} });
+  assert.equal(flatAfterFailedArchive.some(x => x.cascadeId === 'btw-2'), true, 'failed side-chat archive restores local visibility');
   await btw2Menu.find(x => x.id === 'archive').onClick();
   await new Promise(r => setImmediate(r));
   assert.equal(nativeArchiveCalled, false, 'must intercept native archive so code=5 not-on-disk never fires');

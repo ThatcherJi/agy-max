@@ -536,15 +536,12 @@
       if (!sqId) return false;
       const snap = env.adapter?.btwTreeSnapshot?.() || {};
       const parentId = snap.parentByChild?.[sqId] || btwMetaMap[sqId]?.parentId || '';
-      const nextArch = Boolean(archived);
+      const nextArch = Boolean(archived), wasArchived = archivedSet.has(sqId);
       try {
-        if (nextArch) {
-          closeRightSideQuestionTab(sqId, parentId);
-          archivedSet.add(sqId);
-        } else {
-          archivedSet.delete(sqId);
-        }
+        if (nextArch) archivedSet.add(sqId);
+        else archivedSet.delete(sqId);
         await env.adapter?.archiveBtwConversation?.(sqId, nextArch);
+        if (nextArch) closeRightSideQuestionTab(sqId, parentId);
         pushAdapterState();
         await env.request?.('chatTree.setAsideArchived', { conversationId: sqId, archived: nextArch }).catch(() => {});
         scheduleDecorate();
@@ -556,6 +553,9 @@
         });
         return true;
       } catch (err) {
+        if (wasArchived) archivedSet.add(sqId);
+        else archivedSet.delete(sqId);
+        pushAdapterState();
         env.notify?.({
           title: nextArch
             ? ui('归档侧边对话失败', 'Failed to archive side chat')

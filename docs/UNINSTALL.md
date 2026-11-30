@@ -68,10 +68,11 @@ cd "$HOME" && sh "$HOME/.gemini/config/plugins/agy-max/uninstall.sh"
 | `~/.gemini/config/plugins/agy-max/` | 插件主程序与内置脚本 | 已整个删除 |
 | `~/.gemini/config/plugins/agy-fast/` | 内置加速组件 | 若由本插件托管则自动删除；若你原本独立装过 `agy-fast` 则自动恢复你的原版 |
 | `~/.gemini/config/config.json` | 客户端插件配置 | 已移除 `plugins["agy-max"]` 与 `sidecars["agy-max*"]`，其他插件原样保留（修改前自动备份在 `~/.gemini/antigravity/backups/`） |
-| `~/.gemini/config/hooks.json` | 客户端 Hook 配置 | 已移除 `agy-max-telemetry`、`agy-max-ssh-boundary`、`agy-max/cache-keepalive` |
+| `~/.gemini/config/hooks.json` | 客户端 Hook 配置 | 已移除 `agy-max-telemetry`、`agy-max-ssh-boundary`、`agy-max/cache-keepalive`、`agy-max/image-compact` |
 | `~/.gemini/antigravity/sidecar_data/agy-max/` | 后台伴生进程运行目录 | 已整个删除 |
 | `~/.gemini/antigravity/plugin_data/agy-max/` | 插件设置、模块与缓存 | 已删除（仅当你用过会话归档且存在 `archived-conversations` 子目录时会自动保留以免误删归档记录，确认不需要可手动删掉） |
 | `~/.gemini/antigravity/brain/<会话ID>/.system_generated/logs/` | 单会话统计日志 | 仅删除确认归属本插件的 `telemetry.jsonl` / `max-telemetry.jsonl`，**原生对话记录毫发无损** |
+| `~/.gemini/antigravity/brain/<会话ID>/scratch/.agy-img-compact/` | 图片重复读取账本 | 默认清理；该插件专属目录之外的 scratch 与会话内容保留 |
 | 系统凭据（Windows 凭据管理器 / macOS 钥匙串） | 你保存过的账号备份、SSH 密码、AI 密钥 | 已自动按保存记录逐条清除 |
 | 启动快捷方式 / 启动器 | 本地调试端口参数 | Windows `.lnk` 已去掉 `--remote-debugging-port=0`；macOS 已删除 `~/Applications/Antigravity (Max).app` |
 

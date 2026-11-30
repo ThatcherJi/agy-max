@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
 import { createPriorityStore } from '../lib/priority.mjs';
+import { evaluateCacheKeepAliveState } from '../lib/cache.mjs';
 
 const source = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
 
@@ -1097,11 +1098,15 @@ test('composer under-card status strip mounts outside .surface-composer-card aft
   };
   p.context.HC = ({ children }) => children;
   p.context.IC = ({ children }) => children;
-  p.context.JC = ({ children: _c, ...props }) => ({ type: 'PopoverContent', props, children: [] });
+  p.context.JC = ({ children, ...props }) => ({ type: 'PopoverContent', props, children: props['data-testid'] === 'agy-context-popup' ? children : [] });
   p.context.Uy = ({ children, ...props }) => ({ type: 'Button', props, children: Array.isArray(children) ? children : [children] });
+  const compactCalls = [];
+  let idle = true;
   p.context.__agyNativeAdapter = {
     wrap: el => el,
     composerCascadeId: () => 'conv-under',
+    isConversationIdleForKeepAlive: () => idle,
+    sendBackgroundCompact: async cid => { compactCalls.push(cid); return { ok: true }; },
     workspaceUri: (_cid, src) => src === card ? 'file:///repo' : ''
   };
   p.context.ReactDOM = {
@@ -1165,9 +1170,12 @@ test('composer under-card status strip mounts outside .surface-composer-card aft
       }));
       return;
     }
-    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, {}));
+    if (req.method === 'settings.set') Object.assign(p.context.__agyInitialSettings, req.payload.settings);
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, req.method.startsWith('settings.') ? p.context.__agyInitialSettings : {}));
   };
-  p.context.__agyInitialSettings = { enabled: true, contextRing: true, speedStats: true, gitStatusPill: true, goalBar: true };
+  let change;
+  p.context.__agyPanels = env => { change = env.change; };
+  p.context.__agyInitialSettings = { enabled: true, contextRing: true, speedStats: true, gitStatusPill: true, goalBar: true, payloadWarnMb: 7 };
   vm.runInContext(source, p.context);
   await new Promise(r => setTimeout(r, 40));
 
@@ -1185,19 +1193,19 @@ test('composer under-card status strip mounts outside .surface-composer-card aft
   const stripTree = rootEl.type(rootEl.props);
   assert.equal(stripTree.props['data-testid'], 'agy-composer-under-strip');
   const flatText = [];
-  const testIds = [];
+  const testIds = new Map();
   const walk = node => {
     if (node == null || typeof node === 'boolean') return;
     if (typeof node === 'string' || typeof node === 'number') { flatText.push(String(node)); return; }
     if (Array.isArray(node)) { node.forEach(walk); return; }
     if (typeof node.type === 'function') { walk(node.type(node.props || {})); return; }
-    if (node.props?.['data-testid']) testIds.push(node.props['data-testid']);
+    if (node.props?.['data-testid']) testIds.set(node.props['data-testid'], node.props);
     (node.children || []).forEach(walk);
   };
   walk(stripTree);
-  assert.ok(testIds.includes('agy-git-status-trigger'));
-  assert.ok(testIds.includes('agy-context-ring-trigger'));
-  assert.ok(testIds.includes('agy-speed-stats-trigger'));
+  assert.ok(testIds.has('agy-git-status-trigger'));
+  assert.ok(testIds.has('agy-context-ring-trigger'));
+  assert.ok(testIds.has('agy-speed-stats-trigger'));
   const joined = flatText.join(' ');
   assert.ok(joined.includes('feat/composer-under-strip'));
   assert.ok(joined.includes('+1604'));
@@ -1207,9 +1215,80 @@ test('composer under-card status strip mounts outside .surface-composer-card aft
   assert.ok(joined.includes('29.5 tok/s'));
   assert.equal(joined.includes('\u00b7'), false);
 
+  const thresholdBytes = 7 * 1024 * 1024;
+  const renderPayload = (activePayloadBytes, activeImageSteps = 2) => {
+    testIds.clear();
+    flatText.length = 0;
+    const data = { ...rootEl.props.data, contextWindow: { ...rootEl.props.data.contextWindow, activePayloadBytes, activeImageSteps } };
+    walk(rootEl.type({ ...rootEl.props, data }));
+  };
+  renderPayload(thresholdBytes - 1);
+  assert.equal(testIds.has('agy-context-payload-warning'), false);
+  renderPayload(thresholdBytes);
+  assert.equal(testIds.get('agy-context-ring-trigger').style.color, 'var(--warning, #f59e0b)');
+  assert.match(testIds.get('agy-context-ring-trigger')['aria-label'], /7\.0 MiB/);
+  assert.match(flatText.join(' '), /7\.0 MiB\uff08\u5df2\u8bc6\u522b 2 \u4e2a\u8bfb\u56fe\u6b65\u9aa4\uff09/);
+  renderPayload(thresholdBytes, null);
+  assert.match(flatText.join(' '), /7\.0 MiB/);
+  assert.equal(flatText.join(' ').includes('undefined'), false);
+  assert.equal(testIds.get('agy-context-payload-compact').disabled, false);
+  idle = false;
+  testIds.get('agy-context-payload-compact').onClick();
+  assert.deepEqual(compactCalls, []);
+  renderPayload(thresholdBytes);
+  assert.equal(testIds.get('agy-context-payload-compact').disabled, true);
+  idle = true;
+  renderPayload(thresholdBytes);
+  testIds.get('agy-context-payload-compact').onClick();
+  testIds.get('agy-context-payload-compact').onClick();
+  assert.deepEqual(compactCalls, ['conv-under']);
+  await new Promise(resolve => setImmediate(resolve));
+  renderPayload(0);
+  assert.equal(testIds.get('agy-context-ring-trigger').style.color, undefined);
+  assert.equal(testIds.has('agy-context-payload-warning'), false);
+
   // Empty state (no telemetry, no git repo) returns null so no empty padding bar renders
   const emptyResult = rootEl.type({ data: null, conversationId: '', source: {} });
   assert.equal(emptyResult, null);
+
+  // With no visible indicators, the focused split pane still schedules cache actions.
+  await change({
+    composerCachePill: false, contextRing: false, speedStats: false,
+    composerQuota: false, gitStatusPill: false, cacheKeepAlive: true
+  });
+  let focusedPaneId = 'ping';
+  const adapter = p.context.__agyNativeAdapter;
+  adapter.store = () => ({ getState: () => ({ multiConvoLayout: {
+    focusedPaneId,
+    rootNode: { type: 'split', children: ['ping', 'compact'].map(id => ({ type: 'pane', id, cascadeId: `conv-${id}` })) }
+  } }) });
+  const pingCalls = [];
+  adapter.sendKeepAlivePing = async cid => { pingCalls.push(cid); return { ok: true }; };
+  const requestAt = Date.now() - 285_000;
+  p.context.__agyDashboard = {
+    cacheObservation: () => ({ lastRequestAtMs: requestAt, assumedWindowMs: 300_000, remainingMs: 15_000 }),
+    evaluateCacheKeepAliveState
+  };
+  const renderCacheEffects = (conversationId, contextWindow, data = { conversationId, contextWindow }) => {
+    const effects = [];
+    p.context.React.useEffect = effect => effects.push(effect);
+    testIds.clear();
+    walk(rootEl.type({ ...rootEl.props, conversationId, data }));
+    p.context.React.useEffect = () => {};
+    assert.equal(testIds.has('agy-cache-pill-trigger'), false);
+    assert.equal(testIds.has('agy-composer-under-strip'), false);
+    for (const effect of effects) effect()?.();
+  };
+  renderCacheEffects('conv-ping', { usedTokens: 200_000 }, null);
+  renderCacheEffects('conv-compact', { usedTokens: 100_000, activePayloadBytes: thresholdBytes });
+  assert.deepEqual(pingCalls, []);
+  assert.deepEqual(compactCalls, ['conv-under']);
+  renderCacheEffects('conv-ping', { usedTokens: 200_000 });
+  assert.deepEqual(pingCalls, ['conv-ping']);
+  focusedPaneId = 'compact';
+  renderCacheEffects('conv-compact', { usedTokens: 100_000, activePayloadBytes: thresholdBytes });
+  assert.deepEqual(compactCalls, ['conv-under', 'conv-compact']);
+  await new Promise(resolve => setImmediate(resolve));
 
   p.context.__agyPowertools.dispose();
 });
@@ -1760,6 +1839,64 @@ test('right-clicking a chat image opens the image menu; icons and file links do 
   assert.equal(fire(target(img('blob:https://x/2'), false)), false);
   assert.equal(fire(target(img('blob:https://x/3'), true, true)), false);
   assert.equal(rendered.length, before);
+  p.context.__agyPowertools.dispose();
+});
+
+test('right-clicking a priority conversation without a sidebar row opens its own context menu', async () => {
+  const p = page(true);
+  const rendered = [], calls = [];
+  let menuPage = 'main';
+  const summary = { annotations: { pinned: false }, trajectoryMetadata: { projectId: 'outside-of-project' } };
+  p.context.ReactDOM = { createRoot() { return { render(tree) { rendered.push(tree); }, unmount() {} }; } };
+  p.context.React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    useState: value => value === 'main' ? [menuPage, next => { menuPage = next; }] : [value, () => {}],
+    useLayoutEffect() {}, useEffect() {}
+  };
+  p.context.__agyNativeAdapter = {
+    wrap: tree => tree,
+    installPage: () => true,
+    store: () => ({ getState: () => ({ trajectorySummaries: { summaries: { 'hidden-conv': summary } } }) }),
+    conversationProjectId: () => 'outside-of-project',
+    btwTreeSnapshot: () => ({ parentByChild: {} }),
+    isMovableConversation: () => false,
+    updateConversationAnnotations: async (ids, patch) => { calls.push(['update', ids[0], patch.pinned]); },
+    deleteConversations: async ids => { calls.push(['delete', ids[0]]); }
+  };
+  p.context.window = { addEventListener() {} };
+  p.context.CSS = { escape: value => value };
+  p.context.lHc = () => [{ id: 'archive', label: 'Archive' }, { id: 'delete', label: 'Delete' }];
+  for (const name of ['IC', 'JC', 'KC', 'GC', 'dq']) p.context[name] = name;
+  p.context.__agyInitialSettings = { enabled: true, sidebarFocusBell: true };
+  p.document.body.appendChild = node => { node.isConnected = true; };
+  p.context.__agyPowertoolsHost = raw => { const req = JSON.parse(raw); queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, req.method === 'settings.get' ? { enabled: true } : {})); };
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+  const priority = { dataset: { conversationId: 'hidden-conv' } };
+  const target = { closest: selector => selector.includes('agy-sidebar-focus-item') ? priority : null };
+  let prevented = false;
+  for (const listener of p.callbacks.get('contextmenu')) listener({
+    clientX: 13, clientY: 27, target,
+    preventDefault() { prevented = true; },
+    stopPropagation() {}
+  });
+  assert.equal(prevented, true);
+  const component = rendered.at(-1);
+  assert.equal(component.type.name, 'PriorityConversationContextMenu');
+  const menu = () => component.type(component.props).children[1];
+  const action = key => menu().children.find(child => child?.props?.['data-testid'] === `agy-priority-action-${key}`);
+  const click = key => action(key).props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(menu().props['data-testid'], 'agy-priority-context-menu');
+  assert.ok(action('copy-id'));
+  assert.equal(action('pin-project'), undefined);
+  click('pin');
+  assert.deepEqual(calls, [['update', 'hidden-conv', true]]);
+  assert.equal(action('confirm-delete'), undefined);
+  click('delete');
+  assert.equal(calls.length, 1);
+  click('confirm-delete');
+  assert.deepEqual(calls.at(-1), ['delete', 'hidden-conv']);
+  await new Promise(resolve => setImmediate(resolve));
   p.context.__agyPowertools.dispose();
 });
 

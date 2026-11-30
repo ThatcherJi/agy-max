@@ -3,6 +3,37 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
+test('shared native media hook keeps paste and drop on the native attachment path', async () => {
+  const attached = [], pasted = [], transformed = [];
+  const native = { handleMediaFiles: files => attached.push(Array.from(files)), handleMediaPaste: item => pasted.push(item) };
+  const originalHook = () => native;
+  const allowed = new Map([['image/png', true], ['image/webp', true]]);
+  const image = { type: 'image/png' }, replacement = { type: 'image/webp' }, extra = { type: 'text/plain' };
+  const folder = { webkitGetAsEntry: () => ({ isDirectory: true }) };
+  const imageItem = { getAsFile: () => image }, textItem = { getAsFile: () => extra };
+  const context = vm.createContext({
+    composerMediaHook: originalHook,
+    __agyNativeBindings: { names: { composerMediaHandler: 'composerMediaHook' } },
+    __agyInlineImages: { async compactAttachment(file, _options, mime) { transformed.push(file); assert.equal(mime, allowed); return replacement; } }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const handlers = context.composerMediaHook(null, 4, false, null, 5, allowed);
+  await handlers.handleMediaPaste(imageItem);
+  assert.deepEqual(pasted, [imageItem]);
+  context.__agyNativeAdapter.setImageCompact(true);
+  await handlers.handleMediaPaste(imageItem);
+  await handlers.handleMediaPaste(textItem);
+  await handlers.handleMediaPaste(folder);
+  await handlers.handleMediaFiles([image, extra]);
+  context.__agyNativeAdapter.setImageCompact(false);
+  await handlers.handleMediaPaste(imageItem);
+  assert.deepEqual(attached, [[replacement], [replacement, extra]]);
+  assert.deepEqual(pasted, [imageItem, textItem, folder, imageItem]);
+  assert.deepEqual(transformed, [image, image]);
+  context.__agyNativeAdapter.dispose();
+  assert.equal(context.composerMediaHook, originalHook);
+});
+
 test('execution snapshot reads native lifecycle only for the requested conversation',()=>{
   let snapshot={conversationId:'current',status:2,turns:[{startStepIndex:7}],executorMetadata:{terminationReason:0}};
   const value={cascadeContext:{state:{agentStateProvider:{getState:()=>snapshot}}}};
@@ -761,7 +792,8 @@ test('fileTreeEntry extracts file and folder URIs and attachFileToComposer route
 
 test('stable sendUserCascadeMessage wrapper preserves edit revert even when composer destructured send while config overrides were off', async () => {
   const events = [];
-  const editor = { getEditorState: () => ({ toJSON: () => ({ root: {} }) }), setEditorState() {}, focus() {} };
+  let editorJson = { root: {} }, failSend = false;
+  const editor = { getEditorState: () => ({ toJSON: () => editorJson }), setEditorState(value) { editorJson = value; }, focus() {} };
   const box = { lexicalRef: { current: editor }, getMediaAttachments: () => [], setMediaAttachments() {}, floatingContentRef: { current: {} } };
   const inputBox = { parentNode: null, nextSibling: null };
   const bottomDock = { isConnected: true, children: [inputBox], insertBefore() {} };
@@ -769,7 +801,7 @@ test('stable sendUserCascadeMessage wrapper preserves edit revert even when comp
   const service = {
     forkConversation() {},
     async cancelCascadeInvocation() {},
-    async sendUserCascadeMessage(payload) { events.push(['send', payload.cascadeId]); return payload; }
+    async sendUserCascadeMessage(payload) { events.push(['send', payload.cascadeId]); if(failSend)throw new Error('send failed'); return payload; }
   };
   const stepHandler = {
     async revertToIndex(id, idx, opts) { events.push(['revert', id, idx, opts]); }
@@ -814,6 +846,10 @@ test('stable sendUserCascadeMessage wrapper preserves edit revert even when comp
     ['revert', 'conv-stable', 3, { conversationOnly: true }],
     ['send', 'conv-stable']
   ]);
+  failSend = true;
+  await adapter.beginEdit(element);
+  await assert.rejects(() => service.sendUserCascadeMessage({ cascadeId: 'conv-stable', items: [{ chunk: { case: 'text', value: 'edited again' } }], media: [] }), /send failed/);
+  assert.ok(JSON.stringify(editorJson).includes('edited again'));
 });
 
 test('conversationDirectory and workspaceUri classify running, unread, projects, and exclude subagents', () => {
@@ -1325,18 +1361,19 @@ test('resumeGoalInvocation dispatches continuation via matching ChatContext.send
 });
 
 test('inline edit submits directly on the configured send key when the composer kept a pre-hook send closure', async () => {
-  const run = async ({ shortcut, keys, click = false }) => {
+  const run = async ({ shortcut, keys, click = false, failRevert = false, failSend = false, upload, cancel = false, holdRevert = false }) => {
     const events = [];
+    let resolveUpload, resolveRevert, recoveredEditor, recoveredMedia;
     const listeners = [];
-    const editor = { getEditorState: () => ({ toJSON: () => ({ root: { type: 'root', children: [{ type: 'paragraph', children: [{ text: 'edited text' }] }] } }) }), setEditorState() {}, focus() {} };
-    const box = { lexicalRef: { current: editor }, getMediaAttachments: () => [], setMediaAttachments() {}, floatingContentRef: { current: {} } };
+    const editor = { getEditorState: () => ({ toJSON: () => ({ root: { type: 'root', children: [{ type: 'paragraph', children: [{ text: 'edited text' }] }] } }) }), setEditorState(value) { recoveredEditor = value; }, focus() {} };
+    const box = { lexicalRef: { current: editor }, getMediaAttachments: () => [], setMediaAttachments(value) { recoveredMedia = value; }, floatingContentRef: { current: {} } };
     const inputBox = { parentNode: null, nextSibling: null };
     const bottomDock = { isConnected: true, children: [inputBox], insertBefore(node) { node.parentNode = this; node.parentElement = this; } };
     inputBox.parentNode = bottomDock; inputBox.parentElement = bottomDock;
     const service = { forkConversation() {}, async cancelCascadeInvocation() {}, async sendUserCascadeMessage() { events.push(['rpcSend']); } };
     const chatCtx = {
-      stepHandler: { async revertToIndex(id, idx, opts) { events.push(['revert', id, idx, opts]); } },
-      async sendMessage(payload) { events.push(['ctxSend', payload]); }
+      stepHandler: { async revertToIndex(id, idx, opts) { events.push(['revert', id, idx, opts]); if(failRevert)throw new Error('revert failed'); if(holdRevert)await new Promise(resolve=>{resolveRevert=resolve;}); } },
+      async sendMessage(payload) { events.push(['ctxSend', payload]); if(failSend)throw new Error('send failed'); }
     };
     const message = { cascadeId: 'conv-cold', metadata: { index: 4 }, step: { items: [{ chunk: { case: 'text', value: 'old' } }, { chunk: { case: 'item', value: 'mention' } }], media: [] } };
     const element = {
@@ -1350,6 +1387,7 @@ test('inline edit submits directly on the configured send key when the composer 
     const context = vm.createContext({
       document: { querySelector: sel => /listbox|menu/.test(sel) ? null : element, createElement: makeNode },
       nativeStorage: { getItems: async () => (shortcut ? { sendMessageShortcut: shortcut } : {}) },
+      __agyLongPaste: upload ? { prepareOutgoingPayload: payload => ({ build: async isCurrent => { await new Promise(resolve => { resolveUpload = resolve; }); return isCurrent() ? payload : null; } }) } : undefined,
       HU: m => m.index, LN: items => JSON.stringify({ root: { items } }), IJ: (_, json) => JSON.parse(json),
       I: { CascadeConfigSchema: {} }, tc: (_, v) => structuredClone(v), Wb: (_, v) => v
     });
@@ -1361,8 +1399,23 @@ test('inline edit submits directly on the configured send key when the composer 
     const inEditor = { closest: sel => sel.includes('contenteditable') ? {} : null };
     const results = keys.map(over => fire('keydown', { key: 'Enter', keyCode: 13, target: inEditor, prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {}, stopImmediatePropagation() {}, ...over }).prevented);
     if (click) results.push(fire('click', { target: { closest: sel => sel.includes('send-button') ? { disabled: false } : null }, prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {}, stopImmediatePropagation() {} }).prevented);
+    if (upload) {
+      assert.equal(results[0], true);
+      if (cancel) {
+        assert.equal(adapter.cancelEdit(), true);
+        resolveUpload();
+      } else {
+        resolveUpload();
+        if (holdRevert) {
+          while (!resolveRevert) await new Promise(r => setImmediate(r));
+          assert.equal(adapter.cancelEdit(), false);
+          resolveRevert();
+        }
+      }
+      await new Promise(r => setImmediate(r));
+    }
     await new Promise(r => setImmediate(r));
-    return { events: JSON.parse(JSON.stringify(events)), results, adapter, inputBox, bottomDock };
+    return { events: JSON.parse(JSON.stringify(events)), results, adapter, inputBox, bottomDock, recoveredEditor, recoveredMedia };
   };
 
   // Default "Enter" setting: Shift+Enter stays a newline, Enter reverts then resends through the chat context.
@@ -1385,6 +1438,26 @@ test('inline edit submits directly on the configured send key when the composer 
   const click = await run({ keys: [], click: true });
   assert.deepEqual(click.results, [true]);
   assert.deepEqual(click.events.map(e => e[0]), ['revert', 'ctxSend']);
+
+  // Cancelling during the deferred attachment upload invalidates the send before conversation rewind.
+  const cancelledUpload = await run({ keys: [{}], upload: true, cancel: true });
+  assert.deepEqual(cancelledUpload.events, []);
+  assert.equal(cancelledUpload.adapter.pendingEdit, null);
+
+  // Once rewind starts it cannot be cancelled; the validated edit is sent exactly once.
+  const finishedUpload = await run({ keys: [{}], upload: true, holdRevert: true });
+  assert.deepEqual(finishedUpload.events.map(e => e[0]), ['revert', 'ctxSend']);
+
+  // A failed rewind leaves the active edit intact and permits retry.
+  const failedRewind = await run({ keys: [{}], failRevert: true });
+  assert.equal(failedRewind.adapter.pendingEdit?.rewinding, false);
+  assert.deepEqual(failedRewind.events.map(e => e[0]), ['revert']);
+
+  // If native send fails after a successful rewind, edited content is returned to the composer.
+  const failedSend = await run({ keys: [{}], failSend: true });
+  assert.deepEqual(failedSend.events.map(e => e[0]), ['revert', 'ctxSend']);
+  assert.ok(JSON.stringify(failedSend.recoveredEditor).includes('edited text'));
+
 });
 
 test('finalResponseText keeps only the answer after the last tool call', () => {

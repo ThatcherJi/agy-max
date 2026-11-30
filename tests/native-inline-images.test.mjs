@@ -457,7 +457,7 @@ test('native-bindings resolves all optional inline-image bindings uniquely', () 
     Wb: () => '.$typeName= .members oneof Object.create',
     IJ: () => '._dirtyElements ._dirtyLeaves ._parsed=!0 JSON.parse',
     LN: () => 'JSON.stringify version:1 contextScope chunk.case',
-    // Our 9 optional inline image symbols:
+    pEb: () => 'handleMediaFiles: handleMediaPaste: Maximum number of attachments reached webkitGetAsEntry',
     Aed: () => 'input-attachment-open input-attachment-remove selectedMedia:',
     eXc: () => 'user-message-media-scroll user-message-bubble user-message-content queuedMessageDecoratorsProps:',
     bXc: () => 'retargetStagedUpload pdfViewer resolveUrl nowrap:',
@@ -471,6 +471,8 @@ test('native-bindings resolves all optional inline-image bindings uniquely', () 
   vm.runInContext('resolve = function(checkpointConfig=void 0){ const x=tc(I.CascadeConfigSchema, checkpointConfig); return { lookupCustomModelInfo: x, customModelInfoOverride: 1 }; };', ctx);
   vm.runInContext(nativeBindingsSrc, ctx);
   const { names, bindings } = ctx.__agyResolveNativeBindings([]);
+  assert.equal(names.composerMediaHandler, 'pEb');
+  assert.equal(bindings.names.composerMediaHandler, 'pEb');
   assert.equal(names.composerMediaStrip, 'Aed');
   assert.equal(names.userStep, 'eXc');
   assert.equal(names.userMediaList, 'bXc');
@@ -1062,4 +1064,118 @@ test('copying and pasting text + image in composer upgrades plain [Image #N] wit
   assert.equal(chipNodes[0].data.resolving, 'true');
   assert.equal(chipNodes[1].data.resolving, 'true');
   assert.equal(currentMedia.length, 1);
+});
+
+const KiB = 1024;
+const png = '89504e470d0a1a0a0000000d494844520000000100000001080600000000000000';
+const idat = '000000004944415400000000';
+const fixture = (header = png + idat, type = 'image/png', size = 300 * KiB) => {
+  const bytes = Buffer.alloc(size);
+  bytes.write(header, 'hex');
+  return new File([bytes], 'scan.original.png', { type, lastModified: 127 });
+};
+function harness({ width = 3136, height = 784, bytes = 120 * KiB, mimeType = 'image/webp', fallback = false, fail, settings } = {}) {
+  const calls = [];
+  const bitmap = { width, height, close: () => calls.push('close') };
+  let canvas;
+  class Canvas {
+    constructor(w, h) { this.width = w; this.height = h; canvas = this; }
+    getContext(kind, { alpha }) {
+      calls.push(['context', kind, alpha]);
+      return { drawImage(image, ...rect) {
+        assert.equal(image, bitmap);
+        calls.push(['draw', ...rect]);
+        if (fail === 'draw') throw Error('draw failed');
+      } };
+    }
+    async convertToBlob({ type, quality }) {
+      calls.push(['encode', type, quality]);
+      if (fail === 'encode') throw Error('encoding failed');
+      return new Blob([Buffer.alloc(bytes)], { type: mimeType });
+    }
+  }
+  const globals = {
+    File, Blob, __agyInitialSettings: { enabled: true, imageCompact: true }, __agyPowertools: { settings },
+    async createImageBitmap(file) {
+      calls.push(['decode', file]);
+      if (fail === 'decode') throw Error('decode failed');
+      return bitmap;
+    },
+    OffscreenCanvas: fallback ? class { constructor() { throw Error('no OffscreenCanvas'); } } : Canvas,
+    document: { createElement(tag) {
+      calls.push(['element', tag]);
+      const htmlCanvas = new Canvas();
+      const encode = htmlCanvas.convertToBlob.bind(htmlCanvas);
+      htmlCanvas.convertToBlob = undefined;
+      htmlCanvas.toBlob = (callback, type, quality) => encode({ type, quality }).then(callback, () => callback(null));
+      return htmlCanvas;
+    } }
+  };
+  vm.runInNewContext(inlineImagesSrc, globals);
+  return { api: globals.__agyInlineImages, calls, globals, get canvas() { return canvas; } };
+}
+
+test('attachment compression scales proportionally, uses transparent WebP, and releases resources', async () => {
+  const run = harness();
+  const original = fixture();
+  const result = await run.api.compactAttachment(original);
+  assert.equal(run.api.enabled, false);
+  assert.notEqual(result, original);
+  assert.deepEqual([result.name, result.type, result.size, result.lastModified], ['scan.original.webp', 'image/webp', 120 * KiB, 127]);
+  assert.deepEqual(run.calls, [['decode', original], ['context', '2d', true], ['draw', 0, 0, 1568, 392], ['encode', 'image/webp', 0.84], 'close']);
+  assert.deepEqual([run.canvas.width, run.canvas.height], [0, 0]);
+});
+
+test('250 KiB and maxEdge are inclusive; oversize files do not upscale', async () => {
+  const run = harness({ width: 64, height: 1280, settings: { imageCompact: true, imageCompactMaxEdge: 1280 } });
+  const atLimit = fixture(undefined, undefined, 250 * KiB);
+  assert.equal(await run.api.compactAttachment(atLimit), atLimit);
+  assert.deepEqual(run.calls, [['decode', atLimit], 'close']);
+  assert.notEqual(await run.api.compactAttachment(atLimit, { imageCompact: true, imageCompactMaxEdge: 1000 }), atLimit);
+  assert.deepEqual(run.calls.find(call => call[0] === 'draw'), ['draw', 0, 0, 50, 1000]);
+  const large = fixture();
+  assert.notEqual(await run.api.compactAttachment(large), large);
+  assert.deepEqual(run.calls.filter(call => call[0] === 'draw').at(-1), ['draw', 0, 0, 64, 1280]);
+});
+
+test('unsupported MIME, animated images, and disabled settings skip decoding', async () => {
+  const { api, calls } = harness();
+  const original = fixture();
+  for (const input of [
+    fixture('', 'image/gif'), fixture('', 'image/svg+xml'), fixture('', 'image/avif'), fixture('', 'image/bmp'),
+    fixture('474946383961'),
+    fixture(png + '000000086163544c000000020000000000000000' + idat), // APNG: two frames
+    fixture('524946460000000057454250565038580a00000002', 'image/webp')
+  ]) assert.equal(await api.compactAttachment(input), input);
+  assert.equal(await api.compactAttachment(original, { imageCompact: false }), original);
+  assert.equal(await api.compactAttachment(original, { enabled: false, imageCompact: true }), original);
+  assert.equal(await api.compactAttachment(original, undefined, new Map([['image/png', true]])), original);
+  assert.equal(await api.compactAttachment(original, undefined, new Map([['image/webp', true]])), original);
+  assert.deepEqual(calls, []);
+});
+
+test('HTML Canvas fallback works with static JPEG/WebP and exactly 15% savings', async () => {
+  const run = harness({ fallback: true, bytes: 255 * KiB });
+  for (const file of [fixture('ffd8ffe0', 'image/jpeg'), fixture('524946460000000057454250565038580a00000010', 'image/webp')]) {
+    const result = await run.api.compactAttachment(file, undefined, new Map([[file.type, true], ['image/webp', true]]));
+    assert.equal(result.type, 'image/webp');
+    assert.equal(result.size, 255 * KiB);
+    assert.deepEqual(run.calls.slice(-5), [['element', 'canvas'], ['context', '2d', true], ['draw', 0, 0, 1568, 392], ['encode', 'image/webp', 0.84], 'close']);
+    assert.deepEqual([run.canvas.width, run.canvas.height], [0, 0]);
+  }
+});
+
+test('decoding, drawing or encoding failures, non-WebP output, and <15% savings keep the original', async () => {
+  const original = fixture();
+  for (const options of [{ fail: 'decode' }, { fail: 'draw' }, { fail: 'encode' }, { mimeType: 'image/png' }, { bytes: 0 }, { bytes: 255 * KiB + 1 }]) {
+    const run = harness(options);
+    assert.equal(await run.api.compactAttachment(original), original);
+    if (options.fail !== 'decode') {
+      assert.equal(run.calls.at(-1), 'close');
+      assert.deepEqual([run.canvas.width, run.canvas.height], [0, 0]);
+    }
+  }
+  const run = harness();
+  run.globals.createImageBitmap = undefined;
+  assert.equal(await run.api.compactAttachment(original), original);
 });

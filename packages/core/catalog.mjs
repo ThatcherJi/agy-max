@@ -16,6 +16,7 @@ export const MODULE_CATALOG = Object.freeze([
       'overviewRange', 'contextRing', 'speedStats', 'tokenUnit', 'currency',
       'composerIndicatorTone', 'composerIndicatorCompact', 'composerQuota', 'composerQuotaWindow',
       'composerCachePill', 'cacheKeepAlive', 'cacheKeepAliveMinTokens', 'cacheKeepAliveMaxPings', 'cacheHotCompactMinTokens',
+      'imageCompact', 'imageCompactMaxEdge', 'imageCompactDedupRead', 'payloadWarnMb',
       'progress', 'overviewQuota', 'subagentTelemetry', 'timing', 'toolDetails'
     ]),
     clientHelpers: Object.freeze(['dashboard.mjs', 'cache.mjs', 'account-helpers.mjs']),
@@ -42,7 +43,7 @@ export const MODULE_CATALOG = Object.freeze([
       'omniViewer', 'linkTarget', 'quickContextMenu', 'contextLimit',
       'betaThinkingTranslate', 'betaActivityTranslate', 'betaThinkingEngine', 'betaThinkingDisplay', 'betaThinkingTrigger',
       'betaComposerPredict', 'betaAiModel', 'betaAiTranslateModel', 'betaAiPredictModel',
-      'longPasteAttach', 'longPasteThreshold',
+      'longPasteMode', 'longPasteThreshold',
       'chatModeBeta', 'homeStudio'
     ]),
     clientHelpers: Object.freeze([]),

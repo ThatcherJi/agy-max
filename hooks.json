@@ -52,5 +52,32 @@
         ]
       }
     ]
+  },
+  "agy-max/image-compact": {
+    "enabled": false,
+    "PreToolUse": [
+      {
+        "matcher": "read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"const f=require('fs'),p=require('path'),u=require('url'),e=process.env,d=[e.PLUGIN_ROOT,e.AGY_PLUGIN_ROOT,p.join(require('os').homedir(),'.gemini','config','plugins','agy-max')].find(x=>x&&f.existsSync(p.join(x,'plugin.json'))&&f.existsSync(p.join(x,'scripts','image-compact-hook.mjs'))),pass=()=>process.stdout.write(JSON.stringify(process.argv[2]==='PostToolUse'?{}:{decision:'allow'}));if(d){const s=p.resolve(d,'scripts','image-compact-hook.mjs');process.argv.splice(1,0,s);import(u.pathToFileURL(s).href).catch(pass)}else pass()\" PreToolUse",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node -e \"const f=require('fs'),p=require('path'),u=require('url'),e=process.env,d=[e.PLUGIN_ROOT,e.AGY_PLUGIN_ROOT,p.join(require('os').homedir(),'.gemini','config','plugins','agy-max')].find(x=>x&&f.existsSync(p.join(x,'plugin.json'))&&f.existsSync(p.join(x,'scripts','image-compact-hook.mjs'))),pass=()=>process.stdout.write(JSON.stringify(process.argv[2]==='PostToolUse'?{}:{decision:'allow'}));if(d){const s=p.resolve(d,'scripts','image-compact-hook.mjs');process.argv.splice(1,0,s);import(u.pathToFileURL(s).href).catch(pass)}else pass()\" PostToolUse",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
   }
 }
