@@ -185,7 +185,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 - **应用内更新**：打开 **Antigravity Max -> 设置 -> 版本更新**，点击 **检查更新** 或 **自动更新** 即可自动完成 SHA-256 校验与替换，启动失败会自动回滚旧版。
 - **从 v1.4.1 及更早版本升级**：v1.4.2 起安装包结构变了，旧版的应用内更新会显示「打开下载页」。请用上面「老用户升级」那句话，或按方式二直接覆盖安装一次，**不要先卸载**（个人设置、账号和 SSH 项目都会保留，用过的可选模块会自动装回），之后恢复应用内更新。
 - **安装或卸载模块**：打开 **Antigravity Max -> 模块**，点击对应模块的安装或卸载。卸载时默认保留配置，勾选「同时清除」会删除该模块的本地配置与系统钥匙串里的凭据，不可恢复。
-- **卸载**：运行 `sh ./uninstall.sh`（macOS / Linux / WSL2）或 `powershell -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1`（Windows）。末尾加 `--keep-settings` 可保留个人配置。卸载时会自动清理本插件托管的组件，同时完整保留你之前独立安装的插件、聊天记录和账号。
+- **卸载**：无需保留源码包，直接运行本机已安装目录内的卸载脚本即可——Windows PowerShell 执行 `Set-Location $HOME; powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.gemini\config\plugins\agy-max\uninstall.ps1"`，macOS / Linux / WSL2 执行 `cd "$HOME" && sh "$HOME/.gemini/config/plugins/agy-max/uninstall.sh"`（或在源码目录运行 `./uninstall.ps1` / `sh ./uninstall.sh`），卸载后完全退出并重开客户端。末尾加 `--keep-settings` 可保留个人配置；不加则一并清理插件数据、快捷方式参数与系统钥匙串中保存的凭据，同时完整保留原生聊天记录、客户端本体与独立安装的其他插件。包含一键复制给 AI 自动卸载与残留自查清单的完整说明见 [完整卸载与自查指南](docs/UNINSTALL.md)。
 
 ---
 

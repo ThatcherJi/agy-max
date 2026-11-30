@@ -2257,6 +2257,19 @@ test('Codex PowerSlider: deduplicates pointerup+click on ticks and prevents back
     wbStyle.includes('[data-agy-codex-stage="models"] [data-testid="model-selector-effort-option"]{display:none!important}'),
     'Stage 2 CSS should hide inline effort fallback options'
   );
+  assert.equal(
+    wbStyle.includes('background:#ffffff!important'),
+    false,
+    'Effort and model popups must follow theme variables instead of hardcoding pure white in dark mode (Issue #39)'
+  );
+  assert.ok(
+    wbStyle.includes('background:var(--popover,var(--card,var(--background,#ffffff)))!important'),
+    'Effort and model popups should resolve background from --popover / --card / --background'
+  );
+  assert.ok(
+    wbStyle.includes('html[data-agy-effort-slider-ready="1"] .dark [data-agy-codex-popup="effort"]'),
+    'Dark popup rules should match descendant .dark containers as well as html.dark / data-theme=dark'
+  );
 
   wb.dispose();
 });

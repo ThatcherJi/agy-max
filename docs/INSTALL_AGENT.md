@@ -42,6 +42,6 @@ v1.4.1 及更早版本的应用内更新不支持 v1.4.2 的新安装包结构�
 
 ## 卸载
 
-Windows 执行 `powershell -NoProfile -ExecutionPolicy Bypass -File ./uninstall.ps1`；macOS、Linux 执行 `sh ./uninstall.sh`。也可以从安装目录执行 `node scripts/uninstall.mjs`。默认清理插件数据，显式传入 `--keep-settings` 可以保留个人设置。
+无需保留源码目录，切换到用户主目录后直接运行已安装目录内的卸载脚本即可：Windows 执行 `Set-Location $HOME; powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.gemini\config\plugins\agy-max\uninstall.ps1"`；macOS、Linux、WSL2 执行 `cd "$HOME" && sh "$HOME/.gemini/config/plugins/agy-max/uninstall.sh"`（若在源码目录也可执行 `./uninstall.ps1` 或 `sh ./uninstall.sh`，或调用 `node scripts/uninstall.mjs`）。默认清理插件数据、启动器参数及保存的系统凭据，显式传入 `--keep-settings` 可保留个人设置。不要强关正在承载当前会话的客户端窗口，卸载并核验完成后提醒用户完全退出再重启客户端。
 
-卸载保留原生聊天、工作区、下载的源码和用户主动导出的文件。对不能确认归属的日志不会强行删除，命令会报告保留数量。
+卸载不触碰客户端安装目录本体，完整保留原生聊天、工作区、下载的源码和用户主动导出的文件。完整清理清单、残留核验命令及一键复制给 Agent 的卸载口令见 [完整卸载与自查指南](UNINSTALL.md)。

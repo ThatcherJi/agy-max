@@ -121,6 +121,7 @@ export async function registerModule(bus, ctx) {
     let protocol;
     let baseUrl;
     let apiKey;
+    let savedThinking = 'default';
     if (providerId) {
       const saved = aiProviders.get(providerId);
       if (!saved) return { ok: false, code: 'provider-not-found', error: `AI provider not found: ${providerId}` };
@@ -129,11 +130,13 @@ export async function registerModule(bus, ctx) {
         : ((typeof request.provider === 'string' && request.provider.trim()) ? request.provider : saved.protocol);
       baseUrl = request.baseUrl !== undefined ? request.baseUrl : saved.baseUrl;
       apiKey = request.apiKey !== undefined ? request.apiKey : saved.apiKey;
+      savedThinking = saved.thinking === 'off' ? 'off' : 'default';
     } else {
       protocol = request?.protocol || request?.provider || '';
       baseUrl = request?.baseUrl;
       apiKey = typeof request?.apiKey === 'string' ? request.apiKey : '';
     }
+    const thinking = request?.thinking === 'off' || request?.thinking === 'default' ? request.thinking : savedThinking;
     const cleanKey = typeof apiKey === 'string' ? apiKey.trim() : '';
     const endpoint = aiProvider.validateAiEndpoint({
       protocol,
@@ -148,7 +151,8 @@ export async function registerModule(bus, ctx) {
       provider: resolvedProtocol,
       protocol: resolvedProtocol,
       baseUrl: endpoint.baseUrl || DEFAULT_BASE_URLS[resolvedProtocol] || '',
-      apiKey: cleanKey
+      apiKey: cleanKey,
+      thinking
     };
   };
 
@@ -313,6 +317,10 @@ export async function registerModule(bus, ctx) {
         ? request.provider
         : { ...request, id: typeof request.providerId === 'string' ? request.providerId : '' };
       const saved = aiProviders.upsert(input);
+      if (saved.ok) {
+        try { thinkingTranslator.purgeCache(); } catch {}
+        try { intentPredictor.purgeCache(); } catch {}
+      }
       return saved.ok
         ? { ok: true, provider: saved.provider, providers: saved.providers }
         : { ok: false, code: saved.code, error: saved.error };
@@ -325,6 +333,8 @@ export async function registerModule(bus, ctx) {
       const removedRes = aiProviders.remove(targetId);
       let currentSettings = ctx.settings.get();
       if (removedRes.removed && targetId) {
+        try { thinkingTranslator.purgeCache(); } catch {}
+        try { intentPredictor.purgeCache(); } catch {}
         const prefix = `${targetId}::`;
         const patch = {};
         for (const key of ['betaAiModel', 'betaAiTranslateModel', 'betaAiPredictModel']) {
@@ -375,6 +385,7 @@ export async function registerModule(bus, ctx) {
         provider: resolved.protocol,
         baseUrl: resolved.baseUrl,
         model: targetModel,
+        thinking: resolved.thinking,
         apiKey: resolved.apiKey,
         home: ctx.home,
         dataDir: ctx.dataDir

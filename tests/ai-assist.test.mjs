@@ -552,6 +552,36 @@ test('provider thinking "off" sends reasoning_effort none only to OpenAI-compati
     await translator.translateBatch({ items: ['Run npm test'], targetLang: 'zh-CN', engine: 'ai', aiConfig });
     assert.deepEqual(bodies.map(b => b.reasoning_effort), ['none', 'none', 'none']);
 
+    // Empty stream/completion output (when thinking exhausted budget) must not poison the disk cache.
+    const emptyThenOkTranslator = createThinkingTranslator({ dataDir: join(root, 'tr-empty') });
+    let emptyCalls = 0;
+    const emptyFirst = await emptyThenOkTranslator.translate({
+      text: 'Inspecting cache behavior',
+      targetLang: 'zh-CN',
+      engine: 'ai',
+      aiConfig: {
+        provider: 'openai',
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        model: 'qwen3.5:4b',
+        apiKey: '',
+        thinking: 'default',
+        fetcher: async () => {
+          emptyCalls += 1;
+          return { ok: true, status: 200, headers: new Map([['content-type', 'application/json']]), json: async () => ({ choices: [{ message: { content: '' } }] }) };
+        }
+      }
+    });
+    assert.equal(emptyFirst.text, '');
+    assert.equal(emptyCalls, 1);
+    const recovered = await emptyThenOkTranslator.translate({
+      text: 'Inspecting cache behavior',
+      targetLang: 'zh-CN',
+      engine: 'ai',
+      aiConfig
+    });
+    assert.equal(recovered.cached, false);
+    assert.equal(recovered.text, '继续');
+
     // A server that rejects the parameter gets one retry without it.
     const retried = [];
     await completeText({ ...base, thinking: 'off', fetcher: async (_u, init) => {
@@ -562,10 +592,18 @@ test('provider thinking "off" sends reasoning_effort none only to OpenAI-compati
     } });
     assert.equal(retried.length, 2);
 
-    // chat-flow forwards the provider's setting into both translation and prediction aiConfig.
+    // testConnection also forwards thinking: 'off' on OpenAI-compatible endpoints.
+    bodies.length = 0;
+    const connRes = await testConnection({ provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen3.5:4b', thinking: 'off', fetcher });
+    assert.equal(connRes.ok, true);
+    assert.equal(bodies[0]?.reasoning_effort, 'none');
+
+    // chat-flow forwards the provider's setting into both translation and prediction aiConfig, and purges caches on provider save.
     const settings = createSettingsStore(dataDir);
     const bus = createHookBus();
     const seen = [];
+    let purgedTranslate = 0;
+    let purgedPredict = 0;
     await registerChatFlow(bus, {
       home: root,
       pluginRoot: REPO_ROOT,
@@ -573,14 +611,21 @@ test('provider thinking "off" sends reasoning_effort none only to OpenAI-compati
       appDir: join(root, 'app'),
       settings,
       vault: null,
-      translator: { async translate({ aiConfig: cfg }) { seen.push(cfg.thinking); return { ok: true, text: 'x' }; }, purgeCache() {} },
-      intentPredictor: { async predict({ aiConfig: cfg }) { seen.push(cfg.thinking); return { ok: true, suggestion: 'x' }; }, purgeCache() {} }
+      translator: { async translate({ aiConfig: cfg }) { seen.push(cfg.thinking); return { ok: true, text: 'x' }; }, purgeCache() { purgedTranslate += 1; } },
+      intentPredictor: { async predict({ aiConfig: cfg }) { seen.push(cfg.thinking); return { ok: true, suggestion: 'x' }; }, purgeCache() { purgedPredict += 1; } }
     });
     const ref = formatModelRef(local.provider.id, 'qwen3.5:4b');
     settings.set({ betaThinkingTranslate: true, betaThinkingEngine: 'ai', betaComposerPredict: true, betaAiModel: ref });
     await bus.dispatchRpc('beta.translateThinking', { method: 'beta.translateThinking', reqId: 'tr-1', text: 'Step one' });
     await bus.dispatchRpc('beta.predictIntent', { method: 'beta.predictIntent', reqId: 'pr-1', turns: [] });
     assert.deepEqual(seen, ['off', 'off']);
+    const saveRes = await bus.dispatchRpc('beta.providerSave', {
+      method: 'beta.providerSave',
+      provider: { id: local.provider.id, name: 'Ollama', protocol: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', models: ['qwen3.5:4b'], thinking: 'default' }
+    });
+    assert.equal(saveRes.reply.ok, true);
+    assert.equal(purgedTranslate, 1);
+    assert.equal(purgedPredict, 1);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
