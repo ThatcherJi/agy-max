@@ -588,3 +588,167 @@ test('aux-file-tree preserves expandedDirs across conversations in the same work
   tree = await h.render();
   assert.equal(findByTestId(tree, 'agy-ftree-dir-row').props['aria-expanded'], false);
 });
+
+test('workspace-explorer cold instance authorizes files under persisted recent workspaces without prior mount', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-explorer-cold-'));
+  try {
+    const dataDir = join(root, 'data');
+    const appDir = join(root, 'app');
+    const homeDir = join(root, 'home');
+    const projDir = join(homeDir, 'projects', 'persisted-repo');
+    const outsideDir = join(root, 'outside');
+    mkdirSync(projDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    const insideFile = join(projDir, 'notes.md');
+    const outsideFile = join(outsideDir, 'other.md');
+    writeFileSync(insideFile, 'persisted content\n', 'utf8');
+    writeFileSync(outsideFile, 'outside content\n', 'utf8');
+
+    const writer = createWorkspaceExplorer({ dataDir, appDir, homeDir, platform: process.platform });
+    writer.mountWorkspace(projDir);
+
+    // Cold explorer has an empty in-memory approvedRoots Map and must hydrate from recent-workspaces.json.
+    const cold = createWorkspaceExplorer({ dataDir, appDir, homeDir, platform: process.platform });
+    const preview = cold.readFilePreview({ fileUri: pathToFileURL(insideFile).href });
+    assert.equal(preview.ok, true);
+    assert.equal(preview.content, 'persisted content\n');
+
+    assert.throws(() => cold.readFilePreview({ fileUri: pathToFileURL(outsideFile).href }), /不在当前已授权/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('aux-file-tree ignores stale search and preview responses arriving out of order or after workspace switch', async () => {
+  const repoA = 'file:///C:/Projects/repo-a';
+  const repoB = 'file:///C:/Projects/repo-b';
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise(r => { resolve = r; });
+    return { promise, resolve };
+  };
+  const searchWaiters = new Map();
+  const readWaiters = [];
+
+  const h = createAuxTreeHarness({
+    conversationId: 'conv-a',
+    workspaceUri: repoA,
+    requestHandler(method, payload) {
+      if (method === 'workspace.listDir') {
+        return Promise.resolve({
+          ok: true,
+          rootUri: payload.rootUri,
+          rootName: payload.rootUri === repoA ? 'repo-a' : 'repo-b',
+          entries: [
+            { name: 'slow.txt', relPath: 'slow.txt', uri: `${payload.rootUri}/slow.txt`, isDirectory: false },
+            { name: 'fast.txt', relPath: 'fast.txt', uri: `${payload.rootUri}/fast.txt`, isDirectory: false }
+          ]
+        });
+      }
+      if (method === 'workspace.searchFiles') {
+        const d = deferred();
+        searchWaiters.set(payload.query, d);
+        return d.promise;
+      }
+      if (method === 'workspace.readFile') {
+        const d = deferred();
+        readWaiters.push({ payload, ...d });
+        return d.promise;
+      }
+      return Promise.resolve({ ok: true });
+    }
+  });
+
+  h.auxTree.sync({ enabled: true });
+  let tree = await h.render();
+
+  // 1. Out-of-order search responses: slow "old" resolves after fast "new".
+  findByTestId(tree, 'agy-ftree-filter').props.onChange({ target: { value: 'old' } });
+  tree = await h.render();
+  await new Promise(r => setTimeout(r, 140));
+  assert.ok(searchWaiters.has('old'));
+
+  findByTestId(tree, 'agy-ftree-filter').props.onChange({ target: { value: 'new' } });
+  tree = await h.render();
+  await new Promise(r => setTimeout(r, 140));
+  assert.ok(searchWaiters.has('new'));
+
+  searchWaiters.get('new').resolve({
+    ok: true,
+    entries: [{ name: 'new-match.ts', relPath: 'new-match.ts', uri: `${repoA}/new-match.ts`, isDirectory: false }]
+  });
+  tree = await h.render();
+  assert.match(collectText(tree), /new-match\.ts/);
+
+  searchWaiters.get('old').resolve({
+    ok: true,
+    entries: [{ name: 'stale-match.ts', relPath: 'stale-match.ts', uri: `${repoA}/stale-match.ts`, isDirectory: false }]
+  });
+  tree = await h.render();
+  assert.match(collectText(tree), /new-match\.ts/);
+  assert.doesNotMatch(collectText(tree), /stale-match\.ts/);
+
+  // Clearing the filter resets search results and ignores any subsequent late reply.
+  findByTestId(tree, 'agy-ftree-filter').props.onChange({ target: { value: 'pending-clear' } });
+  tree = await h.render();
+  await new Promise(r => setTimeout(r, 140));
+  findByTestId(tree, 'agy-ftree-filter').props.onChange({ target: { value: '' } });
+  tree = await h.render();
+  searchWaiters.get('pending-clear').resolve({
+    ok: true,
+    entries: [{ name: 'ghost-match.ts', relPath: 'ghost-match.ts', uri: `${repoA}/ghost-match.ts`, isDirectory: false }]
+  });
+  tree = await h.render();
+  assert.doesNotMatch(collectText(tree), /ghost-match\.ts/);
+
+  // 2. Out-of-order preview responses: slow.txt resolves after fast.txt.
+  const rows = findAllByTestId(tree, 'agy-ftree-file-row');
+  assert.equal(rows.length, 2);
+  rows[0].props.onClick();
+  rows[1].props.onClick();
+  assert.equal(readWaiters.length, 2);
+
+  readWaiters[1].resolve({
+    ok: true,
+    kind: 'text',
+    name: 'fast.txt',
+    path: '/Projects/repo-a/fast.txt',
+    uri: `${repoA}/fast.txt`,
+    size: 9,
+    content: 'FAST BODY'
+  });
+  tree = await h.render();
+  assert.match(collectText(findByTestId(tree, 'agy-ftree-preview')), /FAST BODY/);
+
+  readWaiters[0].resolve({
+    ok: true,
+    kind: 'text',
+    name: 'slow.txt',
+    path: '/Projects/repo-a/slow.txt',
+    uri: `${repoA}/slow.txt`,
+    size: 9,
+    content: 'SLOW BODY'
+  });
+  tree = await h.render();
+  assert.match(collectText(findByTestId(tree, 'agy-ftree-preview')), /FAST BODY/);
+  assert.doesNotMatch(collectText(findByTestId(tree, 'agy-ftree-preview')), /SLOW BODY/);
+
+  // 3. In-flight preview from repo-a must not open after switching to repo-b.
+  findByTestId(tree, 'agy-ftree-preview-back').props.onClick();
+  tree = await h.render();
+  findAllByTestId(tree, 'agy-ftree-file-row')[0].props.onClick();
+  assert.equal(readWaiters.length, 3);
+  h.setConversation('conv-b', repoB);
+  tree = await h.render();
+  readWaiters[2].resolve({
+    ok: true,
+    kind: 'text',
+    name: 'slow.txt',
+    path: '/Projects/repo-a/slow.txt',
+    uri: `${repoA}/slow.txt`,
+    size: 14,
+    content: 'STALE REPO A'
+  });
+  tree = await h.render();
+  assert.equal(findByTestId(tree, 'agy-ftree-preview'), null);
+});

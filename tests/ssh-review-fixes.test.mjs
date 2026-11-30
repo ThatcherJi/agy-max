@@ -203,3 +203,46 @@ test('full CLI uninstall removes saved account backups, SSH passwords, and AI pr
     assert.deepEqual(collectSavedCredentialIds(join(tmp, 'nothing-here')), { accounts: [], sshHosts: [], aiProviders: [] });
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test('ssh runner ignores stale saved password for key-auth hosts so startTerminal is not blocked', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'agy-ssh-key-auth-'));
+  try {
+    const vault = makeFakeVault();
+    let readCount = 0;
+    const trackedVault = {
+      ...vault,
+      readPassword(id) {
+        readCount++;
+        return vault.readPassword(id);
+      }
+    };
+    const store = createSshProjectsStore({ dataDir: join(tmp, 'data'), home: join(tmp, 'home'), vault: trackedVault });
+    const host = store.upsertHost({ name: 'gpu-key', host: '10.0.0.12', user: 'ubuntu', port: 22, authType: 'password', password: 'old-password' });
+    const switched = store.upsertHost({ id: host.id, name: 'gpu-key', host: '10.0.0.12', user: 'ubuntu', port: 22, authType: 'key' });
+    assert.equal(switched.authType, 'key');
+    assert.equal(switched.hasPassword, true, 'stale password remains in vault/metadata after switching to key auth');
+
+    const pwHost = store.upsertHost({ name: 'gpu-pw', host: '10.0.0.13', user: 'ubuntu', port: 22, authType: 'password', password: 'pw-secret' });
+
+    const calls = [];
+    const spawnProcess = (cmd, args, opts) => {
+      const child = new EventEmitter();
+      child.stdout = Object.assign(new EventEmitter(), { setEncoding() {} });
+      child.stderr = Object.assign(new EventEmitter(), { setEncoding() {} });
+      child.stdin = Object.assign(new EventEmitter(), { write() {}, end() {} });
+      child.kill = () => {};
+      calls.push({ cmd, args, opts });
+      return child;
+    };
+    const runner = createSshRunner({ store, spawnProcess, platform: 'darwin', env: {}, home: join(tmp, 'home') });
+
+    const term = runner.startTerminal(switched.id, {});
+    assert.ok(term.termId);
+    assert.equal(readCount, 0, 'key-auth host must not read stale saved password from vault');
+    assert.equal(calls.length, 1);
+    runner.closeTerminal(term.termId);
+
+    assert.throws(() => runner.startTerminal(pwHost.id, {}), /一键配置免密公钥/);
+    assert.equal(readCount, 1, 'password-auth host should still read saved password');
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
