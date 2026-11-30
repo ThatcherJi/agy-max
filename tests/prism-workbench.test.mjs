@@ -2257,19 +2257,150 @@ test('Codex PowerSlider: deduplicates pointerup+click on ticks and prevents back
     wbStyle.includes('[data-agy-codex-stage="models"] [data-testid="model-selector-effort-option"]{display:none!important}'),
     'Stage 2 CSS should hide inline effort fallback options'
   );
-  assert.equal(
-    wbStyle.includes('background:#ffffff!important'),
-    false,
-    'Effort and model popups must follow theme variables instead of hardcoding pure white in dark mode (Issue #39)'
-  );
-  assert.ok(
-    wbStyle.includes('background:var(--popover,var(--card,var(--background,#ffffff)))!important'),
-    'Effort and model popups should resolve background from --popover / --card / --background'
-  );
-  assert.ok(
-    wbStyle.includes('html[data-agy-effort-slider-ready="1"] .dark [data-agy-codex-popup="effort"]'),
-    'Dark popup rules should match descendant .dark containers as well as html.dark / data-theme=dark'
-  );
 
+  wb.dispose();
+});
+
+test('effortSlider pre-cloak clears data-agy-codex-selector when an open model panel has 0 effort options or an external .ces-slider', () => {
+  const dom = createMockDom();
+  const { document } = dom;
+  const trigger = document.createElement('button');
+  trigger.setAttribute('data-testid', 'model-selector-trigger');
+  trigger.textContent = 'Gemini Flash';
+  document.body.appendChild(trigger);
+
+  const wb = dom.createWorkbench({ options: () => ({ enabled: true, language: 'zh-CN', effortSlider: true, effortMemory: true }) });
+  assert.equal(document.documentElement.getAttribute('data-agy-codex-selector'), '1');
+
+  // Case 1: open panel with 0 effort options (non-effort model list) must NOT stay cloaked
+  trigger.setAttribute('aria-expanded', 'true');
+  const zeroPanel = document.createElement('div');
+  zeroPanel.setAttribute('data-testid', 'model-selector-panel');
+  const item = document.createElement('div');
+  item.setAttribute('data-testid', 'model-selector-item');
+  item.textContent = 'Gemini Flash';
+  zeroPanel.appendChild(item);
+  document.body.appendChild(zeroPanel);
+  wb.sync();
+  assert.equal(document.documentElement.getAttribute('data-agy-codex-selector'), null, '0-effort open panel must clear pre-cloak attribute');
+  assert.equal(zeroPanel.getAttribute('data-agy-codex-stage'), null);
+
+  // Case 2: open panel yielding to an external .ces-slider must also clear pre-cloak
+  zeroPanel.remove();
+  const extPanel = document.createElement('div');
+  extPanel.setAttribute('data-testid', 'model-selector-panel');
+  const extSlider = document.createElement('div');
+  extSlider.className = 'ces-slider';
+  extPanel.appendChild(extSlider);
+  document.body.appendChild(extPanel);
+  wb.sync();
+  assert.equal(document.documentElement.getAttribute('data-agy-codex-selector'), null, 'external .ces-slider panel must clear pre-cloak attribute');
+
+  wb.dispose();
+});
+
+test('codeBlockFold attaches independent fold buttons to sibling <pre> blocks in the same container', () => {
+  const dom = createMockDom();
+  const { document } = dom;
+  const convView = document.createElement('div');
+  convView.setAttribute('data-testid', 'conversation-view');
+  const mdRoot = document.createElement('div');
+  mdRoot.setAttribute('data-markdown-root', 'true');
+
+  const lines50 = Array.from({ length: 50 }, (_, i) => `const line${i} = ${i};`).join('\n');
+  const pre1 = document.createElement('pre');
+  const code1 = document.createElement('code');
+  code1.textContent = lines50;
+  pre1.appendChild(code1);
+
+  const para = document.createElement('p');
+  para.textContent = 'Between code blocks';
+
+  const pre2 = document.createElement('pre');
+  const code2 = document.createElement('code');
+  code2.textContent = lines50 + '\nconst extra = 50;';
+  pre2.appendChild(code2);
+
+  mdRoot.appendChild(pre1);
+  mdRoot.appendChild(para);
+  mdRoot.appendChild(pre2);
+  convView.appendChild(mdRoot);
+  document.body.appendChild(convView);
+
+  const wb = dom.createWorkbench({ options: () => ({ enabled: true, language: 'en', codeBlockFold: true }) });
+  const btns = mdRoot.querySelectorAll('[data-testid="agy-code-fold-btn"]');
+  assert.equal(btns.length, 2, 'each sibling <pre> must get its own fold button');
+
+  btns[1].click();
+  assert.equal(pre1.hasAttribute('data-agy-code-folded'), false);
+  assert.equal(pre2.getAttribute('data-agy-code-folded'), '1');
+
+  wb.dispose();
+});
+
+test('chatModeBeta resolves conversation ID from data-sidebar-row-id and hides the outer [data-sidebar-row-id] wrapper', async () => {
+  const dom = createMockDom();
+  const { document } = dom;
+
+  const sidebar = document.createElement('aside');
+  sidebar.setAttribute('role', 'navigation');
+  sidebar.setAttribute('aria-label', 'Sidebar');
+
+  const wrap1 = document.createElement('div');
+  wrap1.setAttribute('data-sidebar-row-id', 'conv-alpha');
+  const row1 = document.createElement('div');
+  row1.className = 'agy-sidebar-row';
+  row1.textContent = 'Alpha';
+  wrap1.appendChild(row1);
+
+  const wrap2 = document.createElement('div');
+  wrap2.setAttribute('data-sidebar-row-id', 'conv-beta');
+  const row2 = document.createElement('div');
+  row2.className = 'agy-sidebar-row';
+  row2.textContent = 'Beta';
+  wrap2.appendChild(row2);
+
+  sidebar.appendChild(wrap1);
+  sidebar.appendChild(wrap2);
+  document.body.appendChild(sidebar);
+
+  const wb = dom.createWorkbench({
+    options: () => ({ enabled: true, language: 'en', chatModeBeta: true }),
+    request: async method => {
+      if (method === 'chatFolders.get') {
+        return { ok: true, folders: [{ id: 'f1', name: 'Work' }], assignments: { 'conv-alpha': 'f1' } };
+      }
+      return { ok: true };
+    }
+  });
+  await new Promise(r => setTimeout(r, 10));
+
+  sidebar.querySelector('[data-testid="agy-mode-chat"]')?.click();
+  await new Promise(r => setTimeout(r, 10));
+  sidebar.querySelector('[data-testid="agy-chat-folder-f1"]')?.click();
+
+  assert.equal(wrap1.hasAttribute('data-agy-chat-hidden'), false);
+  assert.equal(wrap2.getAttribute('data-agy-chat-hidden'), '1', 'hidden attribute must be set on [data-sidebar-row-id] wrapper');
+  assert.equal(row2.hasAttribute('data-agy-chat-hidden'), false);
+
+  wb.dispose();
+  assert.equal(wrap2.hasAttribute('data-agy-chat-hidden'), false);
+});
+test('both PowerSlider popup stages use paired popover colors in light and dark themes', () => {
+  const { createWorkbench, document } = createMockDom();
+  const wb = createWorkbench();
+  const css = document.querySelector('style[data-agy-workbench-style="1"]').textContent;
+  const popup = 'html[data-agy-effort-slider-ready="1"] :is([data-agy-codex-popup],:is([role="menu"],[role="dialog"]):has([data-testid="model-selector-panel"][data-agy-codex-stage]))';
+  const dark = ':is(.dark,[data-theme="dark"],[data-agy-optics-mode="dark"])';
+  for (const [selector, background, foreground] of [
+    [popup, '#ffffff', '#0f172a'],
+    [`${popup}:is(${dark} *)`, '#1c1c1e', '#ffffff']
+  ]) {
+    const declarations = css.split(`${selector}{`)[1]?.split('}')[0];
+    assert.ok(declarations, `Missing popup rule for ${selector}`);
+    assert.ok(declarations.includes(`background:var(--popover,var(--card,var(--background,${background})))!important`));
+    assert.ok(declarations.includes(`color:var(--popover-foreground,var(--foreground,${foreground}))!important`));
+  }
+  assert.ok(css.includes(`${dark} .agy-effort-val{color:#339cff}`));
   wb.dispose();
 });

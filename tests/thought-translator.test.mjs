@@ -713,3 +713,46 @@ test('translateBatch packs single-line items into one request, falls back on lin
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('fetchViaProxy rejects malformed percent-encoded credentials and overlong SOCKS5 credentials without uncaught errors', async () => {
+  const uncaught = [];
+  const onUncaught = err => uncaught.push(err);
+  process.on('uncaughtException', onUncaught);
+
+  const httpServer = net.createServer(socket => { socket.resume(); });
+  const socksServer = net.createServer(socket => {
+    socket.once('data', () => {
+      socket.write(Buffer.from([0x05, 0x02]));
+    });
+  });
+  await new Promise(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+  await new Promise(resolve => socksServer.listen(0, '127.0.0.1', resolve));
+  const httpPort = httpServer.address().port;
+  const socksPort = socksServer.address().port;
+
+  try {
+    await assert.rejects(
+      () => fetchViaProxy('http://example.test/ok', { method: 'GET' }, `http://user%ZZ:pass@127.0.0.1:${httpPort}`, 2000),
+      /代理凭据编码无效/
+    );
+    await assert.rejects(
+      () => fetchViaProxy('https://example.test/ok', { method: 'GET' }, `http://user%ZZ:pass@127.0.0.1:${httpPort}`, 2000),
+      /代理凭据编码无效/
+    );
+    await assert.rejects(
+      () => fetchViaProxy('http://example.test/ok', { method: 'GET' }, `socks5://user%ZZ:pass@127.0.0.1:${socksPort}`, 2000),
+      /凭据编码无效/
+    );
+    const longUser = '中'.repeat(86);
+    await assert.rejects(
+      () => fetchViaProxy('http://example.test/ok', { method: 'GET' }, `socks5://${longUser}:p@127.0.0.1:${socksPort}`, 2000),
+      /用户名或密码过长/
+    );
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(uncaught.length, 0, `Unexpected uncaughtException: ${uncaught[0]?.message}`);
+  } finally {
+    process.off('uncaughtException', onUncaught);
+    await new Promise(resolve => httpServer.close(resolve));
+    await new Promise(resolve => socksServer.close(resolve));
+  }
+});

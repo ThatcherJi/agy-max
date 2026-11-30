@@ -533,7 +533,7 @@ export function createModuleRegistry({
     return resolveModuleState(id)?.dir || '';
   }
 
-  async function installModule(id, { preferSeed = false } = {}) {
+  async function installModule(id, { preferSeed = false, deferReload = false } = {}) {
     if (!isKnownModuleId(id)) throw new Error(`未知的模块标识: ${id}`);
     const manifest = ensureInitialized();
     const current = resolveModuleState(id, manifest);
@@ -588,7 +588,7 @@ export function createModuleRegistry({
     const nextManifest = { ...latest, installed: nextInstalled, explicitlyUninstalled: nextUninstalled };
     saveManifest(nextManifest);
     syncIntegrationsIfNeeded(nextManifest);
-    if (typeof onModulesChanged === 'function') await onModulesChanged({ action: 'install', id, activeIds: activeIds() });
+    if (typeof onModulesChanged === 'function') await onModulesChanged({ action: 'install', id, activeIds: activeIds(), deferReload: Boolean(deferReload) });
     return { ok: true, id, delivery, modules: listModules() };
   }
 
@@ -635,7 +635,7 @@ export function createModuleRegistry({
     return failures;
   }
 
-  async function uninstallModule(id, { purgeData = false } = {}) {
+  async function uninstallModule(id, { purgeData = false, deferReload = false } = {}) {
     if (!isKnownModuleId(id)) throw new Error(`未知的模块标识: ${id}`);
     const manifest = ensureInitialized();
     const current = resolveModuleState(id, manifest);
@@ -680,7 +680,7 @@ export function createModuleRegistry({
     const nextManifest = { ...manifest, installed: nextInstalled, explicitlyUninstalled: nextUninstalled };
     saveManifest(nextManifest);
     syncIntegrationsIfNeeded(nextManifest);
-    if (typeof onModulesChanged === 'function') await onModulesChanged({ action: 'uninstall', id, purgeData: Boolean(purgeData), activeIds: activeIds() });
+    if (typeof onModulesChanged === 'function') await onModulesChanged({ action: 'uninstall', id, purgeData: Boolean(purgeData), activeIds: activeIds(), deferReload: Boolean(deferReload) });
     return {
       ok: true,
       id,

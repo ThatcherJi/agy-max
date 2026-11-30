@@ -304,3 +304,61 @@ test('Prism diff.inline supports percent-encoded spaces/CJK URIs, deleted tracke
     rmSync(rawTemp, { recursive: true, force: true });
   }
 });
+
+test('prism-integration reconciles optics and chat-flow dynamically on hot-install and hot-uninstall even with unchanged options', () => {
+  const events = [];
+  const active = new Set(['chat-flow']);
+  const options = { enabled: true, effortSlider: true, themePalette: 'native' };
+  const context = vm.createContext({
+    location: { pathname: '/c/c1' },
+    __agyCreateOptics: () => {
+      events.push('optics.create');
+      return {
+        sync: () => events.push('optics.sync'),
+        dispose: () => events.push('optics.dispose')
+      };
+    },
+    __agyCreateWorkbench: () => {
+      events.push('workbench.create');
+      return {
+        sync: () => events.push('workbench.sync'),
+        dispose: () => events.push('workbench.dispose')
+      };
+    }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/prism-integration.js', import.meta.url), 'utf8'), context);
+  const integration = context.__agyCreatePrismIntegration({
+    options: () => options,
+    hasModule: id => active.has(id),
+    adapter: {},
+    notify() {},
+    uiText: (_zh, en) => en
+  });
+
+  integration.syncSettings();
+  assert.deepEqual(events, ['workbench.create', 'workbench.sync']);
+
+  // Hot-install optics with identical options object: optics must instantiate and sync immediately
+  active.add('optics');
+  integration.syncSettings();
+  assert.deepEqual(events, ['workbench.create', 'workbench.sync', 'optics.create', 'optics.sync']);
+
+  // Hot-uninstall optics: optics must dispose without disturbing workbench
+  active.delete('optics');
+  integration.syncSettings();
+  assert.deepEqual(events, ['workbench.create', 'workbench.sync', 'optics.create', 'optics.sync', 'optics.dispose']);
+
+  // Hot-uninstall chat-flow and re-install optics
+  active.delete('chat-flow');
+  active.add('optics');
+  integration.syncSettings();
+  assert.deepEqual(events, [
+    'workbench.create', 'workbench.sync',
+    'optics.create', 'optics.sync',
+    'optics.dispose',
+    'optics.create', 'workbench.dispose', 'optics.sync'
+  ]);
+
+  integration.dispose();
+  assert.equal(events.at(-1), 'optics.dispose');
+});

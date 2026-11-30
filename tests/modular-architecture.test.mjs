@@ -734,3 +734,174 @@ test('purge keeps the credential index file and reports failures when keychain r
     s.clean();
   }
 });
+
+test('writeModuleBundle handles omitted file.size and registry forwards deferReload to onModulesChanged', async () => {
+  const { writeModuleBundle } = await import('../packages/core/module-bundle.mjs');
+  const s = makeSandbox();
+  try {
+    const dest = join(s.root, 'bundle-out');
+    const manifestBytes = Buffer.from(JSON.stringify({ id: 'optics', version: PKG_VERSION }) + '\n', 'utf8');
+    const payload = Buffer.from('console.log("hello");\n', 'utf8');
+    const receipt = writeModuleBundle({
+      format: 1,
+      kind: 'agy-max-module',
+      id: 'optics',
+      version: PKG_VERSION,
+      files: [
+        { path: 'module.json', sha256: sha256Hex(manifestBytes), data: manifestBytes.toString('base64') },
+        { path: 'index.js', sha256: sha256Hex(payload), data: payload.toString('base64') }
+      ]
+    }, dest);
+    assert.equal(receipt.files.find(f => f.path === 'index.js').size, payload.length);
+
+    const events = [];
+    const registry = makeRegistry(s, {
+      onModulesChanged: info => { events.push(info); }
+    });
+    await registry.installModule('optics', { preferSeed: true, deferReload: true });
+    await registry.uninstallModule('optics', { deferReload: true });
+    await registry.installModule('optics', { preferSeed: true });
+    assert.equal(events.length, 3);
+    assert.equal(events[0].deferReload, true);
+    assert.equal(events[1].deferReload, true);
+    assert.equal(events[2].deferReload, false);
+  } finally {
+    s.clean();
+  }
+});
+
+test('native-panels decouples Accounts & Quota tab and gitStatusPill from telemetry and deduplicates Errors rows', () => {
+  const panelsSrc = readFileSync(join(REPO_ROOT, 'lib', 'native-panels.js'), 'utf8');
+  const prismPanelsSrc = readFileSync(join(REPO_ROOT, 'lib', 'prism-panels.js'), 'utf8');
+
+  let stateSlots = [];
+  let hookIdx = 0;
+  const effects = [];
+  const h = (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter(Boolean) });
+  const React = {
+    Fragment: Symbol.for('react.fragment'),
+    createElement: h,
+    useState: init => {
+      const i = hookIdx++;
+      if (!(i in stateSlots)) stateSlots[i] = typeof init === 'function' ? init() : init;
+      return [stateSlots[i], v => { stateSlots[i] = typeof v === 'function' ? v(stateSlots[i]) : v; }];
+    },
+    useEffect: fn => { effects.push(fn); },
+    useRef: v => ({ current: v }),
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useId: () => 'id-1',
+    useSyncExternalStore: (_sub, get) => get()
+  };
+
+  const ctx = vm.createContext({
+    React,
+    document: { head: { append() {}, appendChild() {} }, createElement: () => ({ dataset: {}, textContent: '', remove() {} }) },
+    location: { pathname: '/powertools' },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    Intl,
+    __agyDashboard: {
+      dateRange: () => ({ start: 0, end: 1 }),
+      summarizeRequests: () => ({ requests: [], models: [], points: [] }),
+      distributionModels: () => [],
+      subscriptionIdentity: () => ({ family: 'pro', style: 'pro', label: 'Pro' })
+    },
+    Uy: props => h('button', props, props.children),
+    TP: props => h('div', props, props.children),
+    VP: props => h('section', props, props.title, props.children),
+    UP: props => h('div', { 'data-testid': props['data-testid'] }, props.label, props.rightElement),
+    XP: props => h('input', { type: 'checkbox', checked: props.checked, 'data-testid': props['data-testid'] }),
+    kT: props => h('div', props, props.children),
+    lT: props => h('div', props, props.children),
+    mT: props => h('div', props, props.children),
+    nT: props => h('div', props, props.children),
+    Wz: props => h('div', { 'data-testid': 'modal' }, props.children),
+    dq: props => h('span', props),
+    setInterval: () => 0,
+    clearInterval: () => {},
+    setTimeout: () => 0,
+    clearTimeout: () => {}
+  });
+  vm.runInContext(prismPanelsSrc, ctx);
+  vm.runInContext(panelsSrc, ctx);
+
+  let loadAccountsCalls = 0;
+  const activeSet = new Set(['accounts', 'workspace-nav']);
+  const panels = ctx.__agyPanels({
+    adapter: { capabilities: () => ({ email: 'me@example.com' }) },
+    t: s => s,
+    version: PKG_VERSION,
+    defaults: DEFAULT_SETTINGS,
+    options: () => ({ ...DEFAULT_SETTINGS, enabled: true, multiAccount: true }),
+    hasModuleCenter: true,
+    hasModule: id => activeSet.has(id),
+    activeModuleCount: () => activeSet.size,
+    modules: () => [],
+    consumeRequestedTab: () => 'quota',
+    loadModules: async () => {},
+    loadAccounts: async () => { loadAccountsCalls++; },
+    accounts: () => null,
+    account: () => null,
+    dashboard: () => null,
+    state: () => ({
+      conversationId: 'conv-1',
+      modelName: 'Gemini',
+      errors: [
+        { id: 'err-dup-id', timestampMs: 20000, message: 'Rate limit exceeded' },
+        { id: 'state-only-id', timestampMs: 30005, message: 'Upstream   timeout' },
+        { id: 'state-unique', timestampMs: 90000, message: 'Distinct failure' }
+      ]
+    }),
+    capabilities: () => ({ email: 'me@example.com' }),
+    settingsError: () => '',
+    change: async () => {},
+    request: async () => ({}),
+    subscribe: () => () => {},
+    revision: () => 1
+  });
+
+  function expand(node) {
+    if (node == null || typeof node === 'boolean' || typeof node === 'string' || typeof node === 'number') return node;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node.type === 'function') return expand(node.type({ ...(node.props || {}), children: node.children }));
+    return { ...node, children: (node.children || []).map(expand) };
+  }
+  function findNodes(node, pred, out = []) {
+    if (!node || typeof node !== 'object') return out;
+    if (Array.isArray(node)) { for (const c of node) findNodes(c, pred, out); return out; }
+    if (pred(node)) out.push(node);
+    for (const c of node.children || []) findNodes(c, pred, out);
+    return out;
+  }
+
+  // 1. Page without telemetry still shows 'quota' tab when accounts + multiAccount is enabled and loads accounts
+  hookIdx = 0; stateSlots = []; effects.length = 0;
+  const pageTree = expand(h(panels.Page));
+  for (const eff of effects) eff();
+  assert.equal(loadAccountsCalls, 1);
+  const tabsNode = findNodes(pageTree, n => n.props?.['data-testid'] === 'agy-page-tabs')[0];
+  assert.ok(tabsNode, 'Page should render tab bar');
+  assert.ok(findNodes(pageTree, n => n.props?.['data-testid'] === 'agy-tab-quota').length >= 1 || JSON.stringify(pageTree).includes('Accounts & Quota') || JSON.stringify(pageTree).includes('账号与额度'));
+
+  // 2. Settings workbench category renders gitStatusPill when workspace-nav is active without telemetry
+  hookIdx = 0; stateSlots = [false, 'workbench']; effects.length = 0;
+  const settingsTree = expand(h(panels.Settings));
+  const gitRow = findNodes(settingsTree, n => n.props?.['data-testid'] === 'agy-setting-row-gitStatusPill');
+  assert.equal(gitRow.length, 1, 'gitStatusPill must stay accessible under workbench without telemetry');
+
+  // 3. EventTable errors mode deduplicates matching dashboard.errors and state.errors rows
+  hookIdx = 0; stateSlots = []; effects.length = 0;
+  const errTree = expand(h(panels.EventTable, {
+    errors: true,
+    dashboard: {
+      activeAccountEmail: 'me@example.com',
+      errors: [
+        { id: 'err-dup-id', timestampMs: 20000, error: 'Rate limit exceeded', conversationId: 'conv-1', model: 'Gemini', accountEmail: 'me@example.com' },
+        { id: 'dash-id-2', timestampMs: 30000, error: 'upstream timeout', conversationId: 'conv-1', model: 'Gemini', accountEmail: 'me@example.com' }
+      ]
+    }
+  }));
+  const tbody = findNodes(errTree, n => n.type === 'tbody')[0];
+  const rows = findNodes(tbody, n => n.type === 'tr');
+  assert.equal(rows.length, 3, '2 dashboard errors + 1 distinct state error = 3 rows after dedup');
+});

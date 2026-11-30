@@ -602,13 +602,23 @@
         const res = await env.adapter?.detachBtwConversation?.(sqId, parentId);
         detachedSet.add(sqId);
         pushAdapterState();
-        await env.request?.('chatTree.detachAside', { conversationId: sqId }).catch(() => {});
-        if (res?.newConversationId) {
-          const parentPid = parentId ? (env.adapter?.conversationProjectId?.(parentId) || OUTSIDE) : OUTSIDE;
-          if (parentPid && parentPid !== OUTSIDE) {
-            await moveConversation(res.newConversationId, parentPid);
+        const newConversationId = res?.newConversationId || '';
+        const parentPid = parentId ? (env.adapter?.conversationProjectId?.(parentId) || OUTSIDE) : OUTSIDE;
+        const inheritProjectId = newConversationId && parentPid && parentPid !== OUTSIDE ? parentPid : '';
+        await env.request?.('chatTree.detachAside', {
+          conversationId: sqId,
+          ...(inheritProjectId && !enabledMove ? { newConversationId, projectId: inheritProjectId } : {})
+        }).catch(() => {});
+        if (newConversationId) {
+          if (inheritProjectId) {
+            if (enabledMove) {
+              await moveConversation(newConversationId, inheritProjectId);
+            } else {
+              projectOverrides = { ...projectOverrides, [newConversationId]: inheritProjectId };
+              try { env.adapter?.applySingleProjectMove?.(newConversationId, inheritProjectId); } catch {}
+            }
           }
-          await env.navigateToConversation?.(res.newConversationId, parentPid !== OUTSIDE ? parentPid : '');
+          await env.navigateToConversation?.(newConversationId, inheritProjectId);
         }
         scheduleDecorate();
         env.notify?.({

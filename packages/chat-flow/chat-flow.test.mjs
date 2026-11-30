@@ -15,6 +15,7 @@ import {
 } from './conversation-tree-store.mjs';
 import { registerModule } from './service.mjs';
 import { fields, string } from '../../lib/protobuf.mjs';
+import { DEFAULT_SETTINGS } from '../../lib/settings.mjs';
 import { createHookBus } from '../core/hook-bus.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -820,6 +821,7 @@ test('extendedMenu nests Copy Conversation as Markdown inside the native Copy su
     ],
     __agyNativeBindings: { names: { menu: 'lHc' } },
     __agyNativeAdapter: { wrap() {} },
+    __agyNativeDefaults: DEFAULT_SETTINGS,
     MutationObserver: class { observe() {} disconnect() {} },
     setInterval: () => 1,
     clearInterval() {},
@@ -935,4 +937,88 @@ test('patchProtoStringField rejects malformed blobs and keeps other fields intac
   const decoded = fields(patched);
   assert.equal(string(decoded, 7), 'file:///workspace/demo');
   assert.equal(string(decoded, 18), 'proj-new');
+});
+
+test('detachSideConversation persists parent project via chatTree.detachAside when conversationMove is disabled', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-ct-detach-nomove-'));
+  try {
+    const dataDir = join(root, 'data');
+    const appDir = join(root, 'app');
+    const curSettings = { ...CHAT_FLOW_DEFAULTS, conversationMove: false, btwSubtree: true };
+    const bus = createHookBus();
+    await registerModule(bus, {
+      pluginRoot: REPO_ROOT,
+      dataDir,
+      appDir,
+      settings: { get: () => curSettings },
+      remote: { markdown: async () => '' }
+    });
+
+    const rpcLog = [];
+    const movedLocally = [];
+    const navigated = [];
+    const notifications = [];
+
+    const doc = {
+      head: { appendChild() {} },
+      body: { appendChild() {} },
+      documentElement: { toggleAttribute() {} },
+      createElement: () => ({ setAttribute() {}, remove() {}, dataset: {}, style: {} }),
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      addEventListener() {},
+      removeEventListener() {}
+    };
+    const ctx = vm.createContext({
+      document: doc,
+      window: { addEventListener() {}, removeEventListener() {}, getComputedStyle: () => ({}) },
+      AbortController,
+      MutationObserver: class { observe() {} disconnect() {} },
+      setTimeout,
+      clearTimeout
+    });
+    vm.runInContext(chatTreeSource, ctx);
+
+    const ctrl = ctx.__agyCreateChatTree({
+      options: () => ({ enabled: true, conversationMove: false, btwSubtree: true }),
+      adapter: {
+        btwTreeSnapshot: () => ({ parentByChild: { 'btw-9': 'main-9' } }),
+        detachBtwConversation: async () => ({ newConversationId: 'promoted-9' }),
+        conversationProjectId: id => (id === 'main-9' ? 'proj-keep' : OUTSIDE_OF_PROJECT),
+        applySingleProjectMove: (cid, pid) => { movedLocally.push([cid, pid]); },
+        setBtwSubtree() {},
+        setChatTreeState() {}
+      },
+      request: async (method, payload) => {
+        rpcLog.push({ method, payload });
+        const dispatched = await bus.dispatchRpc(method, payload || {}, {});
+        assert.equal(dispatched.handled, true);
+        return dispatched.reply;
+      },
+      navigateToConversation: async (cid, pid) => { navigated.push([cid, pid]); },
+      notify: note => { notifications.push(note); },
+      t: s => s,
+      uiText: (_zh, en) => en
+    });
+
+    await ctrl.detachSideConversation('btw-9');
+    assert.equal(rpcLog.some(r => r.method === 'chatTree.moveProject'), false, 'must not call chatTree.moveProject when conversationMove is false');
+    const detachCall = rpcLog.find(r => r.method === 'chatTree.detachAside');
+    assert.deepEqual({ ...detachCall?.payload }, {
+      conversationId: 'btw-9',
+      newConversationId: 'promoted-9',
+      projectId: 'proj-keep'
+    });
+    assert.deepEqual(movedLocally, [['promoted-9', 'proj-keep']]);
+    assert.deepEqual(navigated, [['promoted-9', 'proj-keep']]);
+    assert.equal(notifications.at(-1)?.tag, 'agy-btw-detach-ok');
+
+    const loaded = (await bus.dispatchRpc('chatTree.get', {}, {})).reply;
+    assert.equal(loaded.projectOverrides['promoted-9'], 'proj-keep');
+    assert.ok(loaded.detachedAsides.includes('btw-9'));
+
+    ctrl.dispose();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -672,8 +672,31 @@
   const composerByCard = new WeakMap();
   let lastClearedSnapshot = null;
 
+  function isComposerDisconnected(rec) {
+    return Boolean(rec && rec.card && rec.card.isConnected === false);
+  }
+
+  function disposeComposerRecord(id, rec) {
+    try { rec?.unsubLexical?.(); } catch {}
+    try { rec?.unsubMedia?.(); } catch {}
+    rec?.pool?.clear?.();
+    rec?.chipConfirmed?.clear?.();
+    composerById.delete(id);
+  }
+
+  function pruneDisconnectedComposers() {
+    for (const [id, rec] of [...composerById.entries()]) {
+      if (isComposerDisconnected(rec)) disposeComposerRecord(id, rec);
+    }
+  }
+
   function getOrCreateComposerRecord({ editor, box, card, cascadeId, setSelectedMedia }) {
+    pruneDisconnectedComposers();
     let record = (editor && composerByEditor.get(editor)) || (card && composerByCard.get(card)) || null;
+    if (record && isComposerDisconnected(record)) {
+      disposeComposerRecord(record.id, record);
+      record = null;
+    }
     if (!record) {
       const id = `agy-c-${++composerSeq}`;
       record = {
@@ -723,22 +746,27 @@
   }
 
   function findComposerRecordForChip(scopeTag, cascadeId) {
-    if (scopeTag && composerById.has(scopeTag)) return composerById.get(scopeTag);
+    pruneDisconnectedComposers();
+    if (scopeTag && composerById.has(scopeTag)) {
+      const tagged = composerById.get(scopeTag);
+      if (tagged && !isComposerDisconnected(tagged)) return tagged;
+    }
     if (cascadeId) {
       for (const rec of composerById.values()) {
-        if (rec.cascadeId === cascadeId && rec.pool.size > 0) return rec;
+        if (!isComposerDisconnected(rec) && rec.cascadeId === cascadeId && rec.pool.size > 0) return rec;
       }
     }
     for (const rec of composerById.values()) {
-      if (rec.pool.size > 0) return rec;
+      if (!isComposerDisconnected(rec) && rec.pool.size > 0) return rec;
     }
     return null;
   }
 
   function findComposerPoolForCascade(cascadeId) {
+    pruneDisconnectedComposers();
     const merged = new Map();
     for (const rec of composerById.values()) {
-      if (!rec.pool.size) continue;
+      if (isComposerDisconnected(rec) || !rec.pool.size) continue;
       if (cascadeId && rec.cascadeId && rec.cascadeId !== cascadeId) continue;
       if (!cascadeId && rec.cascadeId) continue;
       for (const [num, media] of rec.pool) {
@@ -757,6 +785,7 @@
   }
 
   function clearComposerPool(cascadeId) {
+    pruneDisconnectedComposers();
     let cleared = false;
     if (lastClearedSnapshot && (!cascadeId || !lastClearedSnapshot.cascadeId || lastClearedSnapshot.cascadeId === cascadeId)) {
       lastClearedSnapshot = null;
@@ -1276,8 +1305,9 @@
       if (!images.length) return;
       const adapter = getAdapter();
       const anchor = anchorRef.current;
-      const card = anchor?.closest?.('.surface-composer-card') || null;
-      const found = adapter?.findComposer?.(anchor || card) || null;
+      const initialCard = anchor?.closest?.('.surface-composer-card') || null;
+      const found = adapter?.findComposer?.(anchor || initialCard) || null;
+      const card = initialCard || found?.card || null;
       const editor = found?.editor || card?.querySelector?.('[contenteditable="true"]')?.__lexicalEditor || null;
       const box = found?.box || null;
       if (!editor) {
@@ -1506,6 +1536,7 @@
     const h = R.createElement;
     R.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     const msgCtx = InlineMsgCtx ? R.useContext(InlineMsgCtx) : null;
+    if (!enabled || disposed) return h(Original, props);
     const num = parseInlineImageNumberFromScope(props?.item?.scopeItem);
     if (!num) return h(Original, props);
 
@@ -1582,7 +1613,7 @@
     installHook('contextScopePill', Original => function AgyContextScopePill(props) {
       const dc = props?.item?.scopeItem?.case === 'dynamicContext' ? props.item.scopeItem.value : null;
       if (dc?.providerLabel === '__agy_tail_ctx__') return null;
-      if (dc?.providerLabel === INLINE_IMG_PROVIDER) {
+      if (enabled && !disposed && dc?.providerLabel === INLINE_IMG_PROVIDER) {
         return getReact().createElement(InlineImageMention, { props, dc, Original });
       }
       return getReact().createElement(Original, props);
@@ -1613,13 +1644,14 @@
 
   function buildPromptSectionForCascade(cascadeId = '', { stepsOverride = null } = {}) {
     if (!enabled || disposed) return '';
+    pruneDisconnectedComposers();
     const pool = findComposerPoolForCascade(cascadeId);
     let currentImages = [];
     if (pool && pool.size) {
       // Read live chip order from the active composer's editor if available
       let rec = null;
       for (const r of composerById.values()) {
-        if (r.pool.size && (!cascadeId || !r.cascadeId || r.cascadeId === cascadeId)) { rec = r; break; }
+        if (!isComposerDisconnected(r) && r.pool.size && (!cascadeId || !r.cascadeId || r.cascadeId === cascadeId)) { rec = r; break; }
       }
       let orderedNums = [...pool.keys()];
       try {

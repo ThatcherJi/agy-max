@@ -152,7 +152,7 @@ export function writeModuleBundle(bundle, destination) {
     version: bundle.version,
     totalBytes,
     installedAt: Date.now(),
-    files: bundle.files.map(({ path, sha256, size }) => ({ path, sha256, size: size ?? Buffer.from(file?.data || '', 'base64').length }))
+    files: bundle.files.map(({ path, sha256, size, data }) => ({ path, sha256, size: size ?? Buffer.from(data || '', 'base64').length }))
   };
   writeFileSync(join(root, '.agy-module-receipt.json'), JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 });
   return receipt;

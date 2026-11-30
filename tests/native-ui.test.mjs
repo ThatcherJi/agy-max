@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import vm from 'node:vm';
 import { createPriorityStore } from '../lib/priority.mjs';
 import { evaluateCacheKeepAliveState } from '../lib/cache.mjs';
+import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
 
 const source = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
 
@@ -31,6 +32,7 @@ function page(ready = false) {
     document, location: { pathname: '/' }, AbortController,
     React: { createElement() { return {}; } }, ReactDOM: { createRoot() { throw new Error('No DOM roots expected'); } }, HC() {},
     __agyNativeAdapter: { wrap() {} },
+    __agyNativeDefaults: DEFAULT_SETTINGS,
     MutationObserver: class { observe() {} disconnect() {} },
     setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {}
   });

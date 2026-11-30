@@ -256,7 +256,14 @@ export async function registerModule(bus, ctx) {
 
   bus.registerRpc('chat-flow', 'chatTree.detachAside', request => {
     if (!ctx.settings.get().btwSubtree) throw new Error('侧边对话子会话树功能已关闭');
-    return chatTree.detachAside(request.conversationId);
+    const res = chatTree.detachAside(request.conversationId);
+    if (request.newConversationId && typeof request.projectId === 'string' && request.projectId) {
+      try {
+        const moved = chatTree.moveProject(request.newConversationId, request.projectId);
+        return { ...res, projectOverrides: moved.projectOverrides };
+      } catch {}
+    }
+    return res;
   });
 
   bus.registerRpc('chat-flow', 'chatTree.setAsideArchived', request => {

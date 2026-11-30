@@ -1,6 +1,21 @@
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+
+const WINDOWS_REPLACE_ERRORS = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+function renameWithRetry(srcPath, destPath) {
+  for (const delay of [0, 10, 25, 50]) {
+    if (delay) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+    try {
+      renameSync(srcPath, destPath);
+      return;
+    } catch (err) {
+      if (process.platform !== 'win32' || !WINDOWS_REPLACE_ERRORS.has(err?.code) || delay === 50) throw err;
+    }
+  }
+}
 
 let DatabaseSync;
 try {
@@ -266,10 +281,15 @@ export function removeAsideFromAppDir(appDir, sqId, parentId = '') {
         if (!raw.includes(sqId)) continue;
         const next = pruneSideQuestionFromPbtxtText(raw, sqId);
         if (next !== raw) {
-          const tmp = `${fullPath}.${process.pid}.${Date.now()}.tmp`;
-          writeFileSync(tmp, next, 'utf8');
-          renameSync(tmp, fullPath);
-          touched = true;
+          const tmp = `${fullPath}.${randomUUID()}.tmp`;
+          try {
+            writeFileSync(tmp, next, { encoding: 'utf8', flag: 'wx' });
+            renameWithRetry(tmp, fullPath);
+            touched = true;
+          } catch (err) {
+            try { unlinkSync(tmp); } catch {}
+            throw err;
+          }
         }
       } catch {}
     }
@@ -401,10 +421,10 @@ export function createChatTreeStore(dataDir, { appDir = '', proto = null } = {})
   function writeState(next) {
     const clean = sanitizeState(next);
     mkdirSync(dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    const tmp = `${filePath}.${randomUUID()}.tmp`;
     try {
-      writeFileSync(tmp, JSON.stringify(clean, null, 2) + '\n', { mode: 0o600 });
-      renameSync(tmp, filePath);
+      writeFileSync(tmp, JSON.stringify(clean, null, 2) + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      renameWithRetry(tmp, filePath);
     } catch (err) {
       try { unlinkSync(tmp); } catch {}
       throw err;

@@ -234,3 +234,31 @@ test('shouldBypassProxy, resolveEffectiveProxyConfig, and createProxyFetcher res
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('proxy rejects malformed percent-encoded credentials and overlong SOCKS5 UTF-8 credentials without uncaught throws', async () => {
+  assert.equal(normalizeProxyUrl('http://user%ZZ:pass@127.0.0.1:7890'), null);
+  assert.equal(normalizeProxyUrl('socks5://u:p%2@127.0.0.1:1080'), null);
+  assert.equal(isValidProxyUrl('http://user%ZZ:pass@127.0.0.1:7890'), false);
+
+  const socksAuthServer = await listenTcp(socket => {
+    socket.once('data', () => {
+      socket.write(Buffer.from([0x05, 0x02]));
+    });
+  });
+  try {
+    // 86 CJK chars = 258 UTF-8 bytes (> 255 SOCKS5 RFC 1929 limit) while raw URL stays <= 256 chars
+    const longUser = '中'.repeat(86);
+    const socksUrl = `socks5://${longUser}:p@127.0.0.1:${socksAuthServer.port}`;
+    assert.ok(normalizeProxyUrl(socksUrl), 'raw URL passes length check before SOCKS5 byte-length guard');
+
+    const probe = await probeProxyConnectivity(socksUrl, { targetUrl: 'https://example.com', timeoutMs: 2000 });
+    assert.equal(probe.ok, false);
+    assert.equal(probe.tunnelOk, false);
+    assert.match(probe.error, /过长/);
+
+    const strictFetch = createProxyFetcher({ proxyUrl: socksUrl, strictProxy: true });
+    await assert.rejects(() => strictFetch('https://example.com/test'), /过长/);
+  } finally {
+    await socksAuthServer.close();
+  }
+});
