@@ -322,15 +322,17 @@ test('module RPC replies finish before recovery can reload, and chat-flow state 
             events.push('register renderer');
             return { identifier: 'script' };
           }
-          if (method !== 'Runtime.evaluate') return {};
-          const expression = params.expression;
-          const response = expression.match(/^globalThis\.__agyPowertoolsReceive\?\.\((\d+),([\s\S]+)\)$/);
-          if (response) {
-            const id = Number(response[1]);
-            replies.set(id, JSON.parse(response[2]));
+          if (method === 'Runtime.callFunctionOn') {
+            const [id, payload] = params.arguments.map(arg => arg.value);
+            replies.set(id, JSON.parse(payload));
             if (id === 1) { responding.resolve(); await gate.promise; }
             events.push(`reply ${id}`);
-          } else if (expression.includes('__agyInitialModulesCatalog=')) {
+            return { result: { value: true } };
+          }
+          if (method !== 'Runtime.evaluate') return {};
+          const expression = params.expression;
+          if (expression === 'globalThis') return { result: { objectId: 'test-window' } };
+          if (expression.includes('__agyInitialModulesCatalog=')) {
             events.push('evaluate renderer');
           }
           return { result: { value: true } };
