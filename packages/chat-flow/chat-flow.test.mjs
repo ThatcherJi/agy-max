@@ -2646,3 +2646,129 @@ test('browser floating composer hides native Ask anything / Unread message bar r
   assert.equal(htmlEl.getAttribute('data-agy-browser-composer'), null);
   assert.equal(nativeFloatingWrap.getAttribute('data-agy-hidden-native-browser-bar'), null);
 });
+
+test('two-layer stack keeps backdrop click-through for Hub UI and forwards browser-hole mouse, wheel, key, and paste via CDP', () => {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const bodyChildren = [];
+  const head = { children: [], appendChild(el) { this.children.push(el); } };
+  const makeEl = tag => ({
+    tagName: String(tag).toUpperCase(), attrs: new Map(), dataset: {}, children: [], style: {}, isConnected: true,
+    setAttribute(k, v) { this.attrs.set(k, String(v)); },
+    getAttribute(k) { return this.attrs.get(k) ?? null; },
+    removeAttribute(k) { this.attrs.delete(k); },
+    appendChild(c) { c.parentElement = this; c.isConnected = true; this.children.push(c); return c; },
+    remove() { this.isConnected = false; }
+  });
+  const renderedRoots = new Map();
+  const hookMap = new Map();
+  let curSlots = [], slotIdx = 0;
+  const wcvLog = [];
+  let activeEl = null;
+  const hole = {
+    getBoundingClientRect: () => ({ left: 400, top: 50, right: 1200, bottom: 800, width: 800, height: 750 }),
+    closest: sel => (sel.includes('data-browser-hole') ? hole : null),
+    contains: () => true
+  };
+  const ctx = vm.createContext({
+    document: {
+      head,
+      body: { children: bodyChildren, appendChild(el) { el.parentElement = this; el.isConnected = true; bodyChildren.push(el); return el; } },
+      get activeElement() { return activeEl; },
+      createElement: makeEl,
+      querySelector: sel => (sel.includes('data-browser-hole') ? hole : null),
+      querySelectorAll: () => [],
+      addEventListener(type, fn) { docListeners.set(type, fn); },
+      removeEventListener(type) { docListeners.delete(type); }
+    },
+    window: {
+      innerWidth: 1200,
+      innerHeight: 800,
+      electronNative: {
+        wcvBrowser: {
+          isThreeLayerStack: false,
+          setPortalOverlayOpen: open => wcvLog.push(['portal', open]),
+          setOverlayActive: (k, a) => wcvLog.push(['overlay', k, a]),
+          focusHub: k => wcvLog.push(['focusHub', k]),
+          sendMouse: (k, params, space) => wcvLog.push(['sendMouse', k, params, space]),
+          sendKey: (k, params) => wcvLog.push(['sendKey', k, params]),
+          insertText: (k, text) => wcvLog.push(['insertText', k, text])
+        }
+      },
+      getComputedStyle: () => ({ backgroundColor: 'rgba(0, 0, 0, 0)' }),
+      addEventListener(type, fn) { winListeners.set(type, fn); },
+      removeEventListener(type) { winListeners.delete(type); }
+    },
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter(x => x !== false && x !== null && x !== undefined) }),
+      useReducer: (fn, init) => { if (!curSlots[slotIdx]) curSlots[slotIdx] = init; const i = slotIdx++; return [curSlots[i], () => { curSlots[i] = fn(curSlots[i]); }]; },
+      useState: init => { if (!curSlots[slotIdx]) curSlots[slotIdx] = init; const i = slotIdx++; return [curSlots[i], v => { curSlots[i] = typeof v === 'function' ? v(curSlots[i]) : v; }]; },
+      useRef: init => { if (!curSlots[slotIdx]) curSlots[slotIdx] = { current: init }; return curSlots[slotIdx++]; },
+      useEffect: () => {}
+    },
+    ReactDOM: { createRoot: el => ({ render: vnode => renderedRoots.set(el, { vnode }), unmount: () => renderedRoots.delete(el) }) },
+    setTimeout, clearTimeout, setInterval: () => 99, clearInterval: () => {}
+  });
+  vm.runInContext(browserComposerSource, ctx);
+  const composer = ctx.__agyCreateBrowserComposer({
+    options: () => ({ enabled: true, language: 'zh-CN', browserFloatingComposer: true, browserFloatingAutoOpen: false }),
+    uiText: (zh, en) => zh || en,
+    currentId: () => 'main-2l',
+    adapter: {
+      browserPanelState: () => ({ isOpen: true, isBrowser: true, isMaximized: false, cascadeId: 'main-2l', tabId: 'browser__1', tabKey: 'cascadeId:main-2l::browser__1', url: 'https://example.com', title: 'Example' }),
+      executionState: () => ({ conversationId: 'main-2l', status: 1 }),
+      store: () => null
+    }
+  });
+  const expand = v => (!v || typeof v !== 'object')
+    ? v
+    : (typeof v.type === 'function' ? (() => { if (!hookMap.has(v.type)) hookMap.set(v.type, []); curSlots = hookMap.get(v.type); slotIdx = 0; return expand(v.type(v.props || {})); })() : { ...v, children: (v.children || []).map(expand) });
+  const findById = (n, id) => (!n || typeof n !== 'object') ? null : (n.props?.['data-testid'] === id ? n : (n.children || []).map(c => findById(c, id)).find(Boolean) || null);
+
+  composer.sync({ enabled: true, autoOpen: false });
+  composer.open({ mode: 'normal' });
+  const host = bodyChildren.find(c => c.dataset?.agyPowertoolsRoot === 'browser-composer');
+  const tree = expand(renderedRoots.get(host)?.vnode);
+  assert.equal(findById(tree, 'agy-browser-composer-backdrop').props['data-passthrough'], 'true');
+  assert.equal(findById(tree, 'agy-browser-chat-window').props.role, 'region');
+
+  // Hub sidebar button clicks pass straight through natively
+  let sidebarPrevented = false;
+  const sidebarBtn = { closest: sel => (sel.includes('button') || sel.includes('aside') ? {} : null) };
+  docListeners.get('mousedown')({ target: sidebarBtn, clientX: 60, clientY: 120, button: 0, preventDefault() { sidebarPrevented = true; } });
+  assert.equal(sidebarPrevented, false);
+  assert.equal(wcvLog.filter(x => x[0] === 'sendMouse').length, 0);
+
+  // Clicking, dragging, scrolling, typing, and pasting on [data-browser-hole] forward cleanly to CDP
+  let blurred = 0;
+  activeEl = { blur() { blurred++; }, closest: sel => (sel.includes('.agy-bc-win') ? {} : null) };
+  docListeners.get('mousedown')({ target: hole, clientX: 520, clientY: 200, button: 0, buttons: 1, detail: 1, preventDefault() {}, stopPropagation() {} });
+  assert.equal(blurred, 1);
+  docListeners.get('mousemove')({ target: hole, clientX: 580, clientY: 240, buttons: 1 });
+  winListeners.get('mouseup')({ clientX: 580, clientY: 240, buttons: 0 });
+  docListeners.get('wheel')({ target: hole, clientX: 580, clientY: 240, deltaX: 0, deltaY: 120, deltaMode: 0, preventDefault() {}, stopPropagation() {} });
+  activeEl = null;
+  docListeners.get('keydown')({ target: hole, key: 'x', code: 'KeyX', keyCode: 88, preventDefault() {}, stopPropagation() {} });
+  docListeners.get('keyup')({ target: hole, key: 'x', code: 'KeyX', keyCode: 88 });
+  docListeners.get('paste')({ clipboardData: { getData: () => 'code99' }, preventDefault() {}, stopPropagation() {} });
+
+  const mouseCalls = wcvLog.filter(x => x[0] === 'sendMouse');
+  assert.equal(mouseCalls[0][2].type, 'mousePressed');
+  assert.equal(mouseCalls[0][2].x, 120);
+  assert.equal(mouseCalls[0][2].y, 150);
+  assert.equal(mouseCalls[0][3], 'hub-css');
+  assert.equal(mouseCalls[1][2].type, 'mouseMoved');
+  assert.equal(mouseCalls[2][2].type, 'mouseReleased');
+  assert.equal(mouseCalls[3][2].type, 'mouseWheel');
+  assert.equal(wcvLog.filter(x => x[0] === 'sendKey').length, 2);
+  assert.equal(wcvLog.filter(x => x[0] === 'insertText')[0][2], 'code99');
+
+  // Clicking back into floating window restores Hub keyboard focus
+  const winEl = { closest: sel => (sel.includes('.agy-bc-win') ? {} : null) };
+  docListeners.get('mousedown')({ target: winEl, clientX: 900, clientY: 500, button: 0 });
+  const beforeKeys = wcvLog.filter(x => x[0] === 'sendKey').length;
+  docListeners.get('keydown')({ target: winEl, key: 'y', code: 'KeyY', keyCode: 89 });
+  assert.equal(wcvLog.filter(x => x[0] === 'sendKey').length, beforeKeys);
+
+  composer.dispose();
+});

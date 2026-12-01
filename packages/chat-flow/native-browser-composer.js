@@ -388,8 +388,42 @@
     }
 
     let dragModalLocked = false;
+    let guestKeyFocus = false;
+    let activeHolePress = null;
+    let pendingHoleMove = null;
+    let holeMoveRafId = 0;
+
+    function clearHoleInteraction({ releasePress = false } = {}) {
+      guestKeyFocus = false;
+      if (holeMoveRafId && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(holeMoveRafId);
+        holeMoveRafId = 0;
+      }
+      pendingHoleMove = null;
+      if (releasePress && activeHolePress) {
+        const press = activeHolePress;
+        activeHolePress = null;
+        const wcv = getWcvBrowser();
+        if (typeof wcv?.sendMouse === 'function' && press.tabKey) {
+          try {
+            void wcv.sendMouse(press.tabKey, {
+              type: 'mouseReleased',
+              x: press.lastX || 0,
+              y: press.lastY || 0,
+              button: press.button || 'left',
+              buttons: 0,
+              clickCount: press.clickCount || 1,
+              modifiers: 0
+            }, 'hub-css');
+          } catch {}
+        }
+      } else {
+        activeHolePress = null;
+      }
+    }
 
     function focusHubIfNeeded() {
+      guestKeyFocus = false;
       const wcv = getWcvBrowser();
       if (wcv?.isThreeLayerStack !== true || !lastPanelState.tabKey) return;
       if (typeof doc?.hasFocus === 'function' && doc.hasFocus()) return;
@@ -448,6 +482,7 @@
       const next = Boolean(active);
       if (dragModalLocked === next) return;
       dragModalLocked = next;
+      if (next) clearHoleInteraction({ releasePress: true });
       const bd = doc?.querySelector?.('[data-testid="agy-browser-composer-backdrop"]');
       if (bd) {
         if (next) bd.setAttribute?.('data-dragging', 'true');
@@ -1540,6 +1575,7 @@
       clearAutoOpenTimer();
       clearFeedPoll();
       clearWindowDrag();
+      clearHoleInteraction({ releasePress: true });
       stopDictation();
       dragActive = false;
       sendError = '';
@@ -2779,11 +2815,10 @@
       } : undefined;
       const entries = snapshot?.entries || [];
 
-      const isPassThrough = getWcvBrowser()?.isThreeLayerStack === true;
       return h('div', {
         className: 'agy-bc-backdrop',
         'data-testid': 'agy-browser-composer-backdrop',
-        'data-passthrough': isPassThrough ? 'true' : undefined,
+        'data-passthrough': 'true',
         'data-dragging': dragModalLocked ? 'true' : undefined,
         onClick: e => {
           if (e?.target === e?.currentTarget) {
@@ -2796,7 +2831,7 @@
         isWindowOpen
           ? h('section', {
             className: 'agy-bc-win',
-            role: 'dialog',
+            role: 'region',
             'aria-label': titleText,
             'data-mode': windowMode,
             'data-testid': 'agy-browser-chat-window',
@@ -3084,16 +3119,262 @@
       return Boolean(el.closest('input, textarea, [contenteditable="true"], .monaco-editor, .xterm'));
     }
 
-    function onGlobalKeyDown(e) {
-      if (disposed || !enabled || !e) return;
-      if (panelOpen && e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
-        if (!doc?.querySelector?.('[role="listbox"],[role="menu"],[data-select-popup]')) {
-          e.preventDefault?.();
-          e.stopPropagation?.();
-          closePanel();
-          return;
+    const HOLE_SEL = '[data-browser-hole]:not([data-browser-hole="false"])';
+    const ANY_HOLE_SEL = '[data-browser-hole]';
+    const OVERLAY_GUARD_SEL = '.agy-bc-win, .agy-bc-dock, .agy-bc-bottom-pill-row, [data-agy-powertools-root], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-select-popup]';
+    const INTERACTIVE_HUB_SEL = 'button, a, input, textarea, select, [contenteditable="true"], [role="button"], [role="menuitem"], [role="tab"], [role="textbox"], [data-testid="conversation-view"], [data-testid="pane-titlebar-toolbar"], nav, aside';
+    const CDP_BUTTONS = ['left', 'middle', 'right', 'back', 'forward'];
+
+    function cdpModifiers(e) {
+      return (e?.altKey ? 1 : 0) | (e?.ctrlKey ? 2 : 0) | (e?.metaKey ? 4 : 0) | (e?.shiftKey ? 8 : 0);
+    }
+
+    function activeTwoLayerTabKey() {
+      const wcv = getWcvBrowser();
+      if (!wcv || wcv.isThreeLayerStack === true || typeof wcv.sendMouse !== 'function') return '';
+      return String(lastPanelState.tabKey || overlayLock.tabKey || wcvTabKey || '').trim();
+    }
+
+    function isTransparentSurface(el) {
+      if (!el || typeof win?.getComputedStyle !== 'function') return true;
+      try {
+        const bg = String(win.getComputedStyle(el)?.backgroundColor || '').trim().toLowerCase();
+        return !bg || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)' || bg === 'rgba(0,0,0,0)';
+      } catch {
+        return false;
+      }
+    }
+
+    function findPassthroughHole(e) {
+      if (disposed || !enabled || !panelOpen || dragModalLocked || !e) return null;
+      const tabKey = activeTwoLayerTabKey();
+      if (!tabKey) return null;
+      const rawTarget = (typeof e.composedPath === 'function' && e.composedPath()?.[0]) || e.target;
+      if (!rawTarget || typeof rawTarget.closest !== 'function') return null;
+      if (rawTarget.closest(OVERLAY_GUARD_SEL)) return null;
+      const directHole = rawTarget.closest(HOLE_SEL);
+      if (directHole && typeof directHole.getBoundingClientRect === 'function') {
+        const rect = directHole.getBoundingClientRect();
+        if (rect && rect.width > 0 && rect.height > 0) return { tabKey, hole: directHole, rect };
+      }
+      if (rawTarget.closest(INTERACTIVE_HUB_SEL)) return null;
+      let anyHole = rawTarget.closest(ANY_HOLE_SEL) || doc?.querySelector?.(HOLE_SEL) || doc?.querySelector?.(ANY_HOLE_SEL);
+      if (!anyHole && isTransparentSurface(rawTarget) && !rawTarget.closest('[data-testid="conversation-view"],[data-testid="sidebar"],nav,aside')) {
+        const selfRect = typeof rawTarget.getBoundingClientRect === 'function' ? rawTarget.getBoundingClientRect() : null;
+        if (selfRect && selfRect.width >= 200 && selfRect.height >= 160) {
+          anyHole = rawTarget;
         }
       }
+      if (!anyHole || typeof anyHole.getBoundingClientRect !== 'function') return null;
+      const rect = anyHole.getBoundingClientRect();
+      if (!rect || !(rect.width >= 120) || !(rect.height >= 120)) return null;
+      const cx = Number(e.clientX);
+      const cy = Number(e.clientY);
+      if (!Number.isFinite(cx) || !Number.isFinite(cy)) return null;
+      if (cx < rect.left || cx > rect.right || cy < rect.top || cy > rect.bottom) return null;
+      const insideHole = rawTarget === anyHole || (typeof anyHole.contains === 'function' && anyHole.contains(rawTarget));
+      if (!insideHole) {
+        const hitsHole = typeof doc?.elementsFromPoint === 'function'
+          ? (doc.elementsFromPoint(cx, cy) || []).includes(anyHole)
+          : false;
+        if (!hitsHole && !isTransparentSurface(rawTarget)) return null;
+        if (!isTransparentSurface(rawTarget)) return null;
+      }
+      return { tabKey, hole: anyHole, rect };
+    }
+
+    function flushPendingHoleMove() {
+      if (holeMoveRafId && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(holeMoveRafId);
+        holeMoveRafId = 0;
+      }
+      const next = pendingHoleMove;
+      pendingHoleMove = null;
+      if (!next) return;
+      const wcv = getWcvBrowser();
+      if (typeof wcv?.sendMouse !== 'function') return;
+      try { void wcv.sendMouse(next.tabKey, next.params, 'hub-css'); } catch {}
+    }
+
+    function queueHoleMove(tabKey, params) {
+      pendingHoleMove = { tabKey, params };
+      if (typeof requestAnimationFrame === 'function') {
+        if (holeMoveRafId) return;
+        holeMoveRafId = requestAnimationFrame(() => {
+          holeMoveRafId = 0;
+          flushPendingHoleMove();
+        });
+      } else {
+        flushPendingHoleMove();
+      }
+    }
+
+    function onHoleMouseDown(e) {
+      if (disposed || !enabled || !panelOpen || dragModalLocked || !e) return;
+      const hit = findPassthroughHole(e);
+      if (!hit) {
+        guestKeyFocus = false;
+        return;
+      }
+      const wcv = getWcvBrowser();
+      const x = Math.round((e.clientX || 0) - hit.rect.left);
+      const y = Math.round((e.clientY || 0) - hit.rect.top);
+      const button = CDP_BUTTONS[e.button] || 'left';
+      const clickCount = Math.max(1, Math.min(3, Number(e.detail) || 1));
+      flushPendingHoleMove();
+      try {
+        const activeEl = doc?.activeElement;
+        if (activeEl && activeEl !== doc.body && typeof activeEl.blur === 'function') activeEl.blur();
+      } catch {}
+      guestKeyFocus = true;
+      activeHolePress = { tabKey: hit.tabKey, hole: hit.hole, button, clickCount, lastX: x, lastY: y };
+      e.preventDefault?.();
+      e.stopPropagation?.();
+      try {
+        void wcv.sendMouse(hit.tabKey, {
+          type: 'mousePressed',
+          x,
+          y,
+          button,
+          buttons: typeof e.buttons === 'number' ? e.buttons : 1,
+          clickCount,
+          modifiers: cdpModifiers(e)
+        }, 'hub-css');
+      } catch {}
+    }
+
+    function onHoleMouseMove(e) {
+      if (disposed || !enabled || !panelOpen || dragModalLocked || !e) return;
+      if (activeHolePress) {
+        const rect = activeHolePress.hole?.getBoundingClientRect?.();
+        if (!rect || !(rect.width > 0) || !(rect.height > 0)) return;
+        const x = Math.round((e.clientX || 0) - rect.left);
+        const y = Math.round((e.clientY || 0) - rect.top);
+        activeHolePress.lastX = x;
+        activeHolePress.lastY = y;
+        queueHoleMove(activeHolePress.tabKey, {
+          type: 'mouseMoved',
+          x,
+          y,
+          button: activeHolePress.button,
+          buttons: typeof e.buttons === 'number' ? e.buttons : 1,
+          modifiers: cdpModifiers(e)
+        });
+        return;
+      }
+      const hit = findPassthroughHole(e);
+      if (!hit) return;
+      const x = Math.round((e.clientX || 0) - hit.rect.left);
+      const y = Math.round((e.clientY || 0) - hit.rect.top);
+      queueHoleMove(hit.tabKey, {
+        type: 'mouseMoved',
+        x,
+        y,
+        button: 'none',
+        buttons: typeof e.buttons === 'number' ? e.buttons : 0,
+        modifiers: cdpModifiers(e)
+      });
+    }
+
+    function onHoleMouseUp(e) {
+      if (!activeHolePress) return;
+      const press = activeHolePress;
+      activeHolePress = null;
+      flushPendingHoleMove();
+      const wcv = getWcvBrowser();
+      if (typeof wcv?.sendMouse !== 'function') return;
+      const rect = press.hole?.getBoundingClientRect?.();
+      const x = rect ? Math.round((e?.clientX ?? 0) - rect.left) : (press.lastX || 0);
+      const y = rect ? Math.round((e?.clientY ?? 0) - rect.top) : (press.lastY || 0);
+      try {
+        void wcv.sendMouse(press.tabKey, {
+          type: 'mouseReleased',
+          x,
+          y,
+          button: press.button,
+          buttons: typeof e?.buttons === 'number' ? e.buttons : 0,
+          clickCount: press.clickCount,
+          modifiers: cdpModifiers(e)
+        }, 'hub-css');
+      } catch {}
+    }
+
+    function onHoleWheel(e) {
+      const hit = findPassthroughHole(e);
+      if (!hit) return;
+      const wcv = getWcvBrowser();
+      const x = Math.round((e.clientX || 0) - hit.rect.left);
+      const y = Math.round((e.clientY || 0) - hit.rect.top);
+      const scale = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? (hit.rect.height || 600) : 1;
+      e.preventDefault?.();
+      e.stopPropagation?.();
+      try {
+        void wcv.sendMouse(hit.tabKey, {
+          type: 'mouseWheel',
+          x,
+          y,
+          deltaX: Math.round((Number(e.deltaX) || 0) * scale),
+          deltaY: Math.round((Number(e.deltaY) || 0) * scale),
+          modifiers: cdpModifiers(e)
+        }, 'hub-css');
+      } catch {}
+    }
+
+    function onHoleContextMenu(e) {
+      const hit = findPassthroughHole(e);
+      if (!hit) return;
+      e.preventDefault?.();
+      e.stopPropagation?.();
+    }
+
+    function onHolePaste(e) {
+      if (!guestKeyFocus || disposed || !enabled || !panelOpen || dragModalLocked || !e) return;
+      const activeEl = doc?.activeElement;
+      if (activeEl && (isEditableTarget(activeEl) || activeEl.closest?.(OVERLAY_GUARD_SEL))) {
+        guestKeyFocus = false;
+        return;
+      }
+      const tabKey = activeTwoLayerTabKey();
+      const wcv = getWcvBrowser();
+      if (!tabKey || typeof wcv?.insertText !== 'function') return;
+      const text = e.clipboardData?.getData?.('text/plain') || '';
+      if (!text) return;
+      e.preventDefault?.();
+      e.stopPropagation?.();
+      try { void wcv.insertText(tabKey, text); } catch {}
+    }
+
+    function onHoleKeyUp(e) {
+      if (!guestKeyFocus || disposed || !enabled || !panelOpen || dragModalLocked || !e) return;
+      if (e.isComposing || e.keyCode === 229) return;
+      const activeEl = doc?.activeElement;
+      if (activeEl && (isEditableTarget(activeEl) || activeEl.closest?.(OVERLAY_GUARD_SEL))) {
+        guestKeyFocus = false;
+        return;
+      }
+      const tabKey = activeTwoLayerTabKey();
+      const wcv = getWcvBrowser();
+      if (!tabKey || typeof wcv?.sendKey !== 'function') return;
+      if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 'v') return;
+      try {
+        void wcv.sendKey(tabKey, {
+          type: 'keyUp',
+          key: String(e.key || ''),
+          code: String(e.code || ''),
+          windowsVirtualKeyCode: Number(e.keyCode) || 0,
+          modifiers: cdpModifiers(e)
+        });
+      } catch {}
+    }
+
+    function onWindowBlurPassthrough() {
+      if (activeHolePress || pendingHoleMove) {
+        clearHoleInteraction({ releasePress: true });
+      }
+    }
+
+    function onGlobalKeyDown(e) {
+      if (disposed || !enabled || !e) return;
       const realTarget = (typeof e.composedPath === 'function' && e.composedPath()?.[0]) || e.target;
       if (
         e.altKey
@@ -3105,9 +3386,50 @@
       ) {
         const cur = readEffectivePanelState();
         if (cur.isBrowser && cur.isOpen) {
+          guestKeyFocus = false;
           e.preventDefault?.();
           e.stopPropagation?.();
           togglePanel();
+          return;
+        }
+      }
+      if (guestKeyFocus && panelOpen && !dragModalLocked && !e.isComposing && e.keyCode !== 229) {
+        const activeEl = doc?.activeElement;
+        if (isEditableTarget(realTarget) || isEditableTarget(activeEl) || realTarget?.closest?.(OVERLAY_GUARD_SEL)) {
+          guestKeyFocus = false;
+        } else {
+          const tabKey = activeTwoLayerTabKey();
+          const wcv = getWcvBrowser();
+          if (tabKey && typeof wcv?.sendKey === 'function') {
+            const key = String(e.key || '');
+            const lower = key.toLowerCase();
+            if ((e.ctrlKey || e.metaKey) && lower === 'v') return;
+            const modifiers = cdpModifiers(e);
+            const code = String(e.code || '');
+            const vk = Number(e.keyCode) || 0;
+            const isPrintable = key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey;
+            e.preventDefault?.();
+            e.stopPropagation?.();
+            try {
+              if (isPrintable) {
+                void wcv.sendKey(tabKey, { type: 'keyDown', key, code, windowsVirtualKeyCode: vk, modifiers, text: key, unmodifiedText: key });
+              } else {
+                void wcv.sendKey(tabKey, { type: 'rawKeyDown', key, code, windowsVirtualKeyCode: vk, modifiers });
+                if (key === 'Enter') {
+                  void wcv.sendKey(tabKey, { type: 'char', key, code, windowsVirtualKeyCode: 13, modifiers, text: '\r', unmodifiedText: '\r' });
+                }
+              }
+            } catch {}
+            return;
+          }
+        }
+      }
+      if (panelOpen && e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+        if (!doc?.querySelector?.('[role="listbox"],[role="menu"],[data-select-popup]')) {
+          e.preventDefault?.();
+          e.stopPropagation?.();
+          closePanel();
+          return;
         }
       }
     }
@@ -3122,6 +3444,14 @@
       if (listenersInstalled) return;
       listenersInstalled = true;
       doc?.addEventListener?.('keydown', onGlobalKeyDown, true);
+      doc?.addEventListener?.('keyup', onHoleKeyUp, true);
+      doc?.addEventListener?.('paste', onHolePaste, true);
+      doc?.addEventListener?.('mousedown', onHoleMouseDown, true);
+      doc?.addEventListener?.('mousemove', onHoleMouseMove, true);
+      doc?.addEventListener?.('wheel', onHoleWheel, { capture: true, passive: false });
+      doc?.addEventListener?.('contextmenu', onHoleContextMenu, true);
+      win?.addEventListener?.('mouseup', onHoleMouseUp, true);
+      win?.addEventListener?.('blur', onWindowBlurPassthrough);
       win?.addEventListener?.('pagehide', onWindowPageHide);
       win?.addEventListener?.('resize', scheduleReconcile);
       const st = env.adapter?.store?.();
@@ -3178,7 +3508,16 @@
     function removeListeners() {
       if (!listenersInstalled) return;
       listenersInstalled = false;
+      clearHoleInteraction({ releasePress: false });
       doc?.removeEventListener?.('keydown', onGlobalKeyDown, true);
+      doc?.removeEventListener?.('keyup', onHoleKeyUp, true);
+      doc?.removeEventListener?.('paste', onHolePaste, true);
+      doc?.removeEventListener?.('mousedown', onHoleMouseDown, true);
+      doc?.removeEventListener?.('mousemove', onHoleMouseMove, true);
+      doc?.removeEventListener?.('wheel', onHoleWheel, { capture: true, passive: false });
+      doc?.removeEventListener?.('contextmenu', onHoleContextMenu, true);
+      win?.removeEventListener?.('mouseup', onHoleMouseUp, true);
+      win?.removeEventListener?.('blur', onWindowBlurPassthrough);
       win?.removeEventListener?.('pagehide', onWindowPageHide);
       win?.removeEventListener?.('resize', scheduleReconcile);
       try { nativeBarObserver?.disconnect?.(); } catch {}
@@ -3232,6 +3571,7 @@
         clearFlushTimer();
         clearFeedPoll();
         clearWindowDrag();
+        clearHoleInteraction({ releasePress: true });
         if (copiedCodeTimer) { clearTimeout(copiedCodeTimer); copiedCodeTimer = 0; }
         if (rafSyncId && typeof cancelAnimationFrame === 'function') {
           cancelAnimationFrame(rafSyncId);
