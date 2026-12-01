@@ -633,6 +633,45 @@ test('openLocalFile dispatches platform commands and blocks runnable Windows fil
       opts: { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true }
     });
 
+    // Local Windows drive paths with spaces (and Unicode/commas/anchors) must also quote cleanly for explorer /select
+    await openLocalFile('file:///C:/Program%20Files/My%20App/notes.md', {
+      action: 'reveal',
+      platform: 'win32',
+      spawnProcess: fakeSpawn,
+      ...fakeWinFile
+    });
+    assert.deepEqual(calls[7], {
+      cmd: 'explorer.exe',
+      args: ['/select,"C:\\Program Files\\My App\\notes.md"'],
+      opts: { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true }
+    });
+
+    await openLocalFile('file:///D:/%E6%B5%8B%E8%AF%95%20%E7%9B%AE%E5%BD%95/a,b.md#L10-L20', {
+      action: 'reveal',
+      platform: 'win32',
+      spawnProcess: fakeSpawn,
+      ...fakeWinFile
+    });
+    assert.deepEqual(calls[8], {
+      cmd: 'explorer.exe',
+      args: ['/select,"D:\\测试 目录\\a,b.md"'],
+      opts: { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true }
+    });
+
+    // Revealing a Windows drive root directory opens the root directly instead of passing /select,D:\
+    await openLocalFile('file:///D:/', {
+      action: 'reveal',
+      platform: 'win32',
+      spawnProcess: fakeSpawn,
+      exists: () => true,
+      stat: () => ({ isDirectory: () => true })
+    });
+    assert.deepEqual(calls[9], {
+      cmd: 'explorer.exe',
+      args: ['D:\\'],
+      opts: { detached: true, stdio: 'ignore', windowsHide: true }
+    });
+
     assert.equal(isWindowsRunnableFile(winScript), true);
     assert.equal(isWindowsRunnableFile(winDoc), false);
     await assert.rejects(() => openLocalFile(winScriptUri, { action: 'open', platform: 'win32', spawnProcess: fakeSpawn, ...fakeWinFile }), /可能直接执行/);

@@ -201,8 +201,16 @@
       }, [nativeWsUri, uiText]);
 
       const activeWsKey = uriKey(activeWsUri) || '';
+      const activeWsKeyRef = R.useRef(activeWsKey);
+      activeWsKeyRef.current = activeWsKey;
       const prevSessionRef = R.useRef(sessionKey);
       const prevWsKeyRef = R.useRef(activeWsKey);
+      const searchSeqRef = R.useRef(0);
+      const previewSeqRef = R.useRef(0);
+      R.useEffect(() => () => {
+        searchSeqRef.current++;
+        previewSeqRef.current++;
+      }, []);
       R.useEffect(() => {
         const prevKey = prevSessionRef.current;
         if (prevKey === sessionKey) {
@@ -220,6 +228,8 @@
         }
         const sameWorkspace = Boolean(prevWsKeyRef.current && activeWsKey && prevWsKeyRef.current === activeWsKey);
         prevWsKeyRef.current = activeWsKey;
+        previewSeqRef.current++;
+        setLoadingPreview(false);
         setPreview(null);
         setDraft(null);
         setFilterQuery('');
@@ -237,19 +247,29 @@
       }, [activeWsUri, choosingFolder, loadDirectory, refreshRecents]);
 
       R.useEffect(() => {
-        if (!activeWsUri || choosingFolder) return;
+        const seq = ++searchSeqRef.current;
+        const reqWsKey = activeWsKey;
+        if (!activeWsUri || choosingFolder) {
+          setSearchEntries(null);
+          return;
+        }
         const q = filterQuery.trim().replaceAll('\\', '/');
         if (!q) {
           setSearchEntries(null);
           return;
         }
+        let cancelled = false;
         const timer = setTimeout(() => {
           void env.request('workspace.searchFiles', { rootUri: activeWsUri, query: q }).then(res => {
+            if (cancelled || seq !== searchSeqRef.current || activeWsKeyRef.current !== reqWsKey) return;
             if (Array.isArray(res?.entries)) setSearchEntries(res.entries);
           }).catch(() => {});
         }, 120);
-        return () => clearTimeout(timer);
-      }, [activeWsUri, choosingFolder, filterQuery]);
+        return () => {
+          cancelled = true;
+          clearTimeout(timer);
+        };
+      }, [activeWsKey, activeWsUri, choosingFolder, filterQuery]);
 
       const selectWorkspace = async uri => {
         if (!uri) return;
@@ -258,9 +278,13 @@
           const nextUri = res?.uri || uri;
           mountedWorkspaces.set(sessionKey, nextUri);
           prevWsKeyRef.current = uriKey(nextUri) || '';
+          previewSeqRef.current++;
+          setLoadingPreview(false);
           setChoosingFolder(false);
           setPreview(null);
+          setDraft(null);
           setFilterQuery('');
+          setSearchEntries(null);
           setExpandedDirs(new Set());
           await loadDirectory(nextUri, '', true);
         } catch (err) {
@@ -274,9 +298,13 @@
           if (res?.cancelled || !res?.uri) return;
           mountedWorkspaces.set(sessionKey, res.uri);
           prevWsKeyRef.current = uriKey(res.uri) || '';
+          previewSeqRef.current++;
+          setLoadingPreview(false);
           setChoosingFolder(false);
           setPreview(null);
+          setDraft(null);
           setFilterQuery('');
+          setSearchEntries(null);
           setExpandedDirs(new Set());
           await loadDirectory(res.uri, '', true);
         } catch (err) {
@@ -286,18 +314,22 @@
 
       const openFilePreview = async fileUri => {
         if (!fileUri) return;
+        const seq = ++previewSeqRef.current;
+        const reqWsKey = activeWsKey;
         setLoadingPreview(true);
         try {
           const res = await env.request('workspace.readFile', { rootUri: activeWsUri, fileUri });
+          if (seq !== previewSeqRef.current || activeWsKeyRef.current !== reqWsKey) return;
           if (res?.ok) {
             setPreview(res);
             setDraft(null);
             setChoosingFolder(false);
           }
         } catch (err) {
+          if (seq !== previewSeqRef.current || activeWsKeyRef.current !== reqWsKey) return;
           env.notify?.({ title: uiText('打开文件失败', 'Failed to open file'), message: err?.message || '' });
         } finally {
-          setLoadingPreview(false);
+          if (seq === previewSeqRef.current) setLoadingPreview(false);
         }
       };
 
@@ -452,7 +484,7 @@
             type: 'button',
             className: 'agy-ftree-sec-btn !h-6 !px-2 text-xs',
             'data-testid': 'agy-ftree-preview-back',
-            onClick: () => { if (confirmDiscard()) { setDraft(null); setPreview(null); } }
+            onClick: () => { if (confirmDiscard()) { previewSeqRef.current++; setLoadingPreview(false); setDraft(null); setPreview(null); } }
           }, icon('arrow_back', 13), h('span', null, uiText('目录', 'Tree'))),
           h('span', { className: 'truncate text-xs font-medium flex-1 px-1', title: preview.path }, dirty ? `● ${preview.name}` : preview.name),
           h('div', { className: 'flex items-center gap-0.5 shrink-0' },
@@ -593,6 +625,10 @@
               'data-testid': 'agy-ftree-switch-folder',
               onClick: () => {
                 const next = !choosingFolder;
+                if (next) {
+                  previewSeqRef.current++;
+                  setLoadingPreview(false);
+                }
                 setChoosingFolder(next);
                 if (next) void refreshRecents();
               }
