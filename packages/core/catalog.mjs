@@ -63,12 +63,12 @@ export const MODULE_CATALOG = Object.freeze([
     }),
     settingsKeys: Object.freeze([
       'auxFileTree', 'gitStatusPill', 'fileContextMenu', 'externalEditor',
-      'sessionSearch', 'sessionSearchShortcut', 'sidebarProjectPin',
+      'sessionSearch', 'sessionSearchShortcut', 'sidebarProjectPin', 'sidebarDrawerCards',
       'sidebarProjectLimit', 'sidebarFocusBell', 'priorityWindow',
       'priorityMaxItems', 'priorityVisibleRows', 'taskbarBadge', 'agyFast'
     ]),
     clientHelpers: Object.freeze([]),
-    clientScripts: Object.freeze(['aux-file-tree.js']),
+    clientScripts: Object.freeze(['aux-file-tree.js', 'sidebar-drawers.js']),
     dataFiles: Object.freeze(['priority.json', 'recent-workspaces.json'])
   }),
   Object.freeze({
@@ -84,7 +84,7 @@ export const MODULE_CATALOG = Object.freeze([
     }),
     settingsKeys: Object.freeze(['language', 'marketplaceTranslate']),
     clientHelpers: Object.freeze(['zh-tw.mjs']),
-    clientScripts: Object.freeze(['native-i18n.js']),
+    clientScripts: Object.freeze(['ja-locale.js', 'native-i18n.js']),
     dataFiles: Object.freeze(['marketplace-i18n-cache.json'])
   }),
   Object.freeze({

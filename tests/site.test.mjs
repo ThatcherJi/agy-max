@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,6 +44,23 @@ test('buildSite generates bilingual pages with valid relative assets', () => {
     }
   } finally {
     rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('buildSite refuses an output path that would erase its source directory', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-max-site-source-'));
+  const marker = join(root, 'keep-me.txt');
+  try {
+    writeFileSync(join(root, 'package.json'), '{"version":"1.0.0"}');
+    writeFileSync(marker, 'source must survive');
+    mkdirSync(join(root, 'site'), { recursive: true });
+    writeFileSync(join(root, 'site', 'content.mjs'), 'source site must survive');
+    assert.throws(() => buildSite({ root, outDir: root }), /output|source|源码|输出/);
+    assert.throws(() => buildSite({ root, outDir: join(root, 'site') }), /output|source|源码|输出/);
+    assert.equal(readFileSync(marker, 'utf8'), 'source must survive');
+    assert.equal(readFileSync(join(root, 'site', 'content.mjs'), 'utf8'), 'source site must survive');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

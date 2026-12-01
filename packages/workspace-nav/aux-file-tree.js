@@ -312,14 +312,14 @@
         const crlf = (original.match(/\r\n/g) || []).length;
         const newlines = (baseline.match(/\n/g) || []).length;
         const content = crlf > newlines / 2 ? draft.replace(/\n/g, '\r\n') : draft;
-        const write = overwrite => env.request('workspace.writeFile', { rootUri: activeWsUri, fileUri: preview.uri, content, expectedMtimeMs: preview.mtimeMs, overwrite });
+        const write = overwrite => env.request('workspace.writeFile', { rootUri: activeWsUri, fileUri: preview.uri, content, ...(preview.contentHash ? { expectedHash: preview.contentHash } : { expectedMtimeMs: preview.mtimeMs }), overwrite });
         setSaving(true);
         try {
           let res = await write(false);
           if (res?.conflict && globalThis.confirm?.(uiText('这个文件已在别处被修改（可能是 AI 刚改过）。仍要用你的版本覆盖吗？', 'This file changed on disk (maybe the agent edited it). Overwrite it with your version?')) === true) {
             res = await write(true);
           }
-          if (res?.ok) setPreview({ ...preview, content, size: res.size, mtimeMs: res.mtimeMs });
+          if (res?.ok) setPreview({ ...preview, content, size: res.size, mtimeMs: res.mtimeMs, contentHash: res.contentHash ?? null });
         } catch (err) {
           env.notify?.({ title: uiText('保存失败', 'Save failed'), message: err?.message || '' });
         } finally {

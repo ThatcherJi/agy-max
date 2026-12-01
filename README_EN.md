@@ -18,6 +18,7 @@
     <strong>English</strong>
   </p>
   <p>
+    <a href="#account-safety">Account Safety</a> |
     <a href="#credits--open-source-origins">Credits &amp; Origins</a> |
     <a href="#screenshots">Screenshots</a> |
     <a href="#features">Features</a> |
@@ -32,6 +33,20 @@
 </p>
 
 > **Vision &amp; Open-Source Credits**: `Antigravity Max` is independently maintained as an all-in-one batteries-included workbench for Antigravity 2.0. Its debugging attachment and telemetry foundation are derived from [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) (MIT), its optical themes and workbench UX draw inspiration from [RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism), and it ships with [INK-Q/agy-fast](https://github.com/INK-Q/agy-fast) (MIT) enabled out of the box with a one-click toggle to turn it off anytime. See [Credits &amp; Open-Source Origins](#credits--open-source-origins) below.
+
+---
+
+## Account Safety
+
+A common question is whether installing this plugin could get a Google account banned. Here is how it actually works: **this plugin does not run any reverse proxy and does not touch Google's account or anti-abuse policies.**
+
+- **No API reverse proxy, relay, or account pooling**: `Antigravity Max` runs purely on your own machine to enhance the official desktop client UI and workflow. It never exports your Google session, tokens, or quota to expose an API, relay traffic to external tools, share accounts, or bypass rate limits.
+- **Official client communication stays untouched**: All model requests continue to go straight from the official Antigravity client to Google's official servers. The plugin does not tamper with authentication protocols or model transport headers.
+- **Everything stays local**: The usage dashboard, full-text search, File Tree, localization, optical themes, and the bundled `agy-fast` accelerator all run locally—your chats and telemetry are never uploaded to third-party servers.
+- **Clarifying two optional modules** (both **not installed by default**):
+  - **Standalone Proxy (No-TUN)**: Simply routes your local Antigravity client through your own local HTTP/SOCKS5 network proxy (just like a system proxy or Clash/Shadowrocket)—it is **not** an API reverse proxy.
+  - **Multi-Account Switcher**: Uses your OS native Keychain / Credential Manager to back up and switch between your own accounts **locally**; credentials never leave your machine.
+- **100% MIT open source**: Every line of code is auditable in this repository, and uninstalling restores the stock client cleanly.
 
 ---
 

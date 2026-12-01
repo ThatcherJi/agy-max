@@ -1715,7 +1715,7 @@
 
       const resolveFiberRowAction = target => {
         if (disposed || !getOpts().enabled || !getOpts().effortSlider) return null;
-        if (!target?.closest || target.closest('[data-agy-effort-slider], [data-agy-codex-back], button[aria-label="Edit Model"], a[href]')) return null;
+        if (!target?.closest || target.closest('[data-agy-effort-slider], [data-agy-codex-back], button[aria-label="Edit Model"], button[data-agy-original-aria-label="Edit Model"], a[href]')) return null;
         const menuItem = target.closest('[role="menuitem"]');
         if (!menuItem || !containsNode(panel, menuItem)) return null;
         const fiberCtx = readModelSelectorFiber(panel);

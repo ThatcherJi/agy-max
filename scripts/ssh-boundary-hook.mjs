@@ -22,7 +22,7 @@ export function probeSshMarker(payload = {}) {
   const candidates = [payload.cwd, ...(Array.isArray(payload.workspacePaths) ? payload.workspacePaths : [])];
   for (const candidate of candidates) {
     let cur = toDir(candidate);
-    for (let depth = 0; depth < 6 && cur; depth++) {
+    while (cur) {
       const markerPath = join(cur, MARKER);
       if (existsSync(markerPath)) {
         try {

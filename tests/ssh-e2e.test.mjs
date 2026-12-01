@@ -167,6 +167,39 @@ test('real sshd: runner file and command round trip', { timeout: 60000 }, async 
   await exerciseRunner();
 });
 
+test('real sshd: remote saves detect outside edits, preserve mode, and refuse symlink replacement', { timeout: 60000 }, async t => {
+  if (guard(t)) return;
+  setRcNoise(false);
+  const { runner, host, home } = env;
+  const dir = `${home}/save-check`;
+  const file = `${dir}/script.sh`;
+  const target = `${dir}/target.txt`;
+  const link = `${dir}/link.txt`;
+  await runner.runCommand(host, { command: `mkdir -p '${dir}'`, waitMs: 5000 });
+  await runner.writeFile(host, file, '#!/bin/sh\necho original\n', { overwrite: true });
+  const original = await runner.readFile(host, file);
+  assert.match(original.contentHash, /^[a-f0-9]{64}$/);
+  await runner.runCommand(host, { command: `chmod 755 '${file}'; printf 'outside edit\\n' > '${file}'`, waitMs: 5000 });
+  const conflict = await runner.writeFile(host, file, '#!/bin/sh\necho mine\n', { expectedHash: original.contentHash, overwrite: false });
+  assert.equal(conflict.conflict, true);
+  assert.match((await runner.readFile(host, file)).content, /outside edit/);
+
+  await runner.writeFile(host, target, 'target remains\n', { overwrite: true });
+  await runner.runCommand(host, { command: `ln -s '${target}' '${link}'`, waitMs: 5000 });
+  const linked = await runner.readFile(host, link);
+  assert.equal(linked.isSymlink, true);
+  assert.equal(linked.editable, false);
+  await assert.rejects(() => runner.writeFile(host, link, 'replace link\n', { overwrite: true }), /符号链接/);
+  assert.match((await runner.readFile(host, target)).content, /target remains/);
+
+  const overwritten = await runner.writeFile(host, file, '#!/bin/sh\necho mine\n', { expectedHash: original.contentHash, overwrite: true });
+  assert.equal(overwritten.ok, true);
+  const edited = await runner.editFile(host, file, 'echo mine', 'echo edited');
+  assert.equal(edited.ok, true);
+  const mode = await runner.runCommand(host, { command: `stat -c %a '${file}' 2>/dev/null || stat -f %Lp '${file}'`, waitMs: 5000 });
+  assert.equal(mode.output.trim().split(/\s+/).at(-1), '755');
+});
+
 test('real sshd: scp upload and download keep bytes intact', { timeout: 60000 }, async t => {
   if (guard(t)) return;
   if (!SFTP) return t.skip('未找到 sftp-server');

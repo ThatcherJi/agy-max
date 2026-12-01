@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
 import { createSshCredentialVault, ensureLocalPublicKey, sshVaultTarget, withSshAskpass } from '../lib/ssh-vault.mjs';
 import { createSshProjectsStore, discoverLocalCapabilities, parseSshConfigHosts, readSshProjectMarker } from '../lib/ssh-projects.mjs';
 import { buildScpArgs, buildSshArgs, createSshRunner, makeRemoteUri, parseRemoteUri, shQuote } from '../lib/ssh-runner.mjs';
@@ -271,6 +272,81 @@ test('ssh-runner builds cross-platform args and runs remote commands, detached j
   assert.equal(txRes.ok, true);
 
   rmSync(tmp, { recursive: true, force: true });
+});
+
+function makeNoPythonSpawn({ truncateBytes = null } = {}) {
+  return (_cmd, args, options) => {
+    const command = String(args.at(-1) || '');
+    if (command.includes('python3 -c')) {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.stdin = new EventEmitter();
+      child.stdin.end = () => queueMicrotask(() => {
+        const marker = command.match(/__AGY_BEGIN_[0-9a-f]+__/)?.[0];
+        child.stdout.emit('data', Buffer.from(`${marker}\n`));
+        child.stderr.emit('data', Buffer.from('python3: not found\n'));
+        child.emit('close', 127);
+      });
+      child.kill = () => {};
+      return child;
+    }
+    const child = spawn('/bin/sh', ['-c', command], options);
+    if (truncateBytes !== null) {
+      const end = child.stdin.end.bind(child.stdin);
+      child.stdin.end = data => end(data == null ? undefined : Buffer.from(data).subarray(0, truncateBytes));
+    }
+    return child;
+  };
+}
+
+test('SSH write fallback is atomic, keeps mode, and refuses symlink replacement', { skip: process.platform === 'win32' }, async () => {
+  const tmp = makeTempDir('agy-ssh-write-fallback-');
+  try {
+    const file = join(tmp, 'script.sh');
+    const source = '#!/bin/sh\necho old\n';
+    writeFileSync(file, source);
+    chmodSync(file, 0o751);
+    const host = { id: 'fallback', name: 'fallback', host: '127.0.0.1', user: 'test', authType: 'key' };
+    const runner = createSshRunner({ spawnProcess: makeNoPythonSpawn(), platform: 'darwin', env: {}, retryDelayMs: 0 });
+    const preview = await runner.readFile(host, file);
+    assert.equal(preview.editable, true);
+    assert.equal(preview.contentHash, createHash('sha256').update(source).digest('hex'));
+    writeFileSync(file, 'outside edit');
+    const conflict = await runner.writeFile(host, file, 'agent edit', { expectedHash: preview.contentHash, overwrite: false });
+    assert.equal(conflict.conflict, true);
+    assert.equal(readFileSync(file, 'utf8'), 'outside edit');
+    const result = await runner.writeFile(host, file, '#!/bin/sh\necho new\n', { expectedHash: preview.contentHash, overwrite: true });
+    assert.equal(result.ok, true);
+    assert.match(result.contentHash, /^[a-f0-9]{64}$/);
+    assert.equal(readFileSync(file, 'utf8'), '#!/bin/sh\necho new\n');
+    assert.equal(statSync(file).mode & 0o777, 0o751);
+
+    const target = join(tmp, 'target.txt'), link = join(tmp, 'link.txt');
+    writeFileSync(target, 'target survives');
+    symlinkSync(target, link);
+    const linkedPreview = await runner.readFile(host, link);
+    assert.equal(linkedPreview.isSymlink, true);
+    assert.equal(linkedPreview.editable, false);
+    await assert.rejects(() => runner.writeFile(host, link, 'replace link', { overwrite: true }), /符号链接/);
+    assert.equal(readFileSync(target, 'utf8'), 'target survives');
+    assert.equal(readlinkSync(link), target);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('SSH write fallback keeps the old file when streamed content is truncated', { skip: process.platform === 'win32' }, async () => {
+  const tmp = makeTempDir('agy-ssh-write-truncated-');
+  try {
+    const file = join(tmp, 'keep.txt');
+    const original = 'do not lose this complete file';
+    writeFileSync(file, original);
+    const host = { id: 'fallback', name: 'fallback', host: '127.0.0.1', user: 'test', authType: 'key' };
+    const runner = createSshRunner({ spawnProcess: makeNoPythonSpawn({ truncateBytes: 3 }), platform: 'darwin', env: {}, retryDelayMs: 0 });
+    await assert.rejects(() => runner.writeFile(host, file, 'replacement data that gets cut off', {
+      expectedHash: createHash('sha256').update(original).digest('hex'), overwrite: false
+    }), /写入不完整|完整性/);
+    assert.equal(readFileSync(file, 'utf8'), original);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
 test('ssh-boundary hook enforces ADR-0002 isolation, preserves artifact access, and filters selected skills/plugins', () => {

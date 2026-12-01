@@ -190,7 +190,7 @@
       const step = doc.querySelector('[data-testid="project-folder-selection-step"]');
       if (!step) return;
       const dialog = step.closest('[role="dialog"], .fixed');
-      const closeBtn = dialog?.querySelector?.('button[aria-label="Close"], button[aria-label="关闭"], button[data-testid*="close"]');
+      const closeBtn = dialog?.querySelector?.('button[aria-label="Close"], button[data-agy-original-aria-label="Close"], button[aria-label="关闭"], button[data-testid*="close"]');
       if (closeBtn) {
         closeBtn.click();
       } else {

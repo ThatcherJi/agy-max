@@ -177,6 +177,21 @@ test('payload without cwd (or empty stdin) is judged by the process cwd', async 
   }
 });
 
+test('SSH marker lookup and local-tool blocking continue through deeply nested directories', () => {
+  const f = makeFixture();
+  try {
+    let cwd = f.proj.proxyWorkspaceDir;
+    for (let depth = 0; depth < 6; depth++) {
+      cwd = join(cwd, `level-${depth}`);
+      mkdirSync(cwd);
+    }
+    const payload = { hookEventName: 'PreToolUse', cwd, toolCall: { name: 'run_command', args: { CommandLine: 'pwd' } } };
+    assert.equal(probeSshMarker(payload)?.projectId, f.proj.id);
+    assert.equal(evaluateSshBoundaryHook(payload, { home: f.fakeHome }).decision, 'deny');
+    assert.equal(sshProjectMarkerFileExists(cwd), true);
+  } finally { f.cleanup(); }
+});
+
 test('an unreadable marker fails closed for tool calls; directories without markers are unchanged', () => {
   const f = makeFixture();
   try {

@@ -429,11 +429,11 @@ test('aux-file-tree edits text files inline, keeps CRLF, and asks before overwri
         return { ok: true, rootUri: demoUri, rootName: 'demo-repo', entries: [{ name: 'a.py', relPath: 'a.py', uri: `${demoUri}/a.py`, isDirectory: false }] };
       }
       if (method === 'workspace.readFile') {
-        return { ok: true, kind: 'text', name: 'a.py', path: '/Users/test/demo-repo/a.py', uri: payload.fileUri, size: 14, mtimeMs: 5, editable: true, content: 'x = 1\r\ny = 2\r\n' };
+        return { ok: true, kind: 'text', name: 'a.py', path: '/Users/test/demo-repo/a.py', uri: payload.fileUri, size: 14, mtimeMs: 5, contentHash: 'hash-before', editable: true, content: 'x = 1\r\ny = 2\r\n' };
       }
       if (method === 'workspace.writeFile') {
         writes.push(payload);
-        return writes.length === 1 ? { ok: false, conflict: true, mtimeMs: 9 } : { ok: true, mtimeMs: 10, size: 15 };
+        return writes.length === 1 ? { ok: false, conflict: true, contentHash: 'hash-current' } : { ok: true, mtimeMs: 10, contentHash: 'hash-after', size: 15 };
       }
       return { ok: true };
     }
@@ -458,7 +458,7 @@ test('aux-file-tree edits text files inline, keeps CRLF, and asks before overwri
   assert.equal(prevented, true);
   assert.deepEqual(writes.map(w => w.overwrite), [false, true]);
   assert.equal(writes[0].content, 'x = 42\r\ny = 2\r\n');
-  assert.equal(writes[0].expectedMtimeMs, 5);
+  assert.equal(writes[0].expectedHash, 'hash-before');
 
   tree = await h.render();
   assert.ok(findByTestId(tree, 'agy-ftree-editor'));

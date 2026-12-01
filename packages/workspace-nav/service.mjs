@@ -184,7 +184,7 @@ export async function registerModule(bus, ctx) {
     if (await rpcCtx.resolveHost()) throw new Error('SSH 远端窗口暂不支持本地文件编辑');
     const sshCtx = resolveSsh({ uri: request.fileUri, workspaceUri: request.rootUri });
     if (sshCtx?.project?.hostId) {
-      return sshCtx.runner.writeFile(sshCtx.project.hostId, request.fileUri, request.content, { expectedMtimeMs: request.expectedMtimeMs, overwrite: request.overwrite === true });
+      return sshCtx.runner.writeFile(sshCtx.project.hostId, request.fileUri, request.content, { expectedMtimeMs: request.expectedMtimeMs, expectedHash: request.expectedHash, overwrite: request.overwrite === true });
     }
     return explorer.writeTextFile({ rootUri: request.rootUri, fileUri: request.fileUri, content: request.content, expectedMtimeMs: request.expectedMtimeMs, overwrite: request.overwrite === true });
   });

@@ -1,10 +1,31 @@
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SCREENSHOT_ASSETS } from '../site/content.mjs';
 import { renderPage } from '../site/render.mjs';
 
+function realPathForOutput(path) {
+  let existing = resolve(path);
+  while (!existsSync(existing)) {
+    const parent = dirname(existing);
+    if (parent === existing) break;
+    existing = parent;
+  }
+  return resolve(realpathSync(existing), relative(existing, resolve(path)));
+}
+
+function containsPath(root, path) {
+  const rel = relative(root, path);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
 export function buildSite({ root, outDir }) {
+  const sourceRoot = realpathSync(root);
+  const outputRoot = realPathForOutput(outDir);
+  const buildRoot = join(sourceRoot, 'dist');
+  if (containsPath(outputRoot, sourceRoot) || (containsPath(sourceRoot, outputRoot) && !containsPath(buildRoot, outputRoot))) {
+    throw new Error('网站输出目录不能覆盖源码；仓库内输出请放在 dist 目录');
+  }
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   const siteSrc = join(root, 'site');
   const assetsOut = join(outDir, 'assets');

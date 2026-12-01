@@ -224,6 +224,46 @@ test('ai-providers-store stores API keys in OS keychain when available, falls ba
   }
 });
 
+test('provider edits preserve keychain-backed API keys when the credential vault is unavailable', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-ai-vault-unavailable-'));
+  let available = true;
+  let secret = '';
+  const vault = {
+    writeSecret(_scope, value) { secret = value; return { ok: true }; },
+    readSecret() {
+      return available
+        ? { ok: true, exists: true, value: secret, available: true }
+        : { ok: false, exists: false, value: '', available: false, reason: 'vault-unavailable' };
+    },
+    deleteSecret() {
+      if (!available) return { ok: false, error: 'keychain locked' };
+      secret = '';
+      return { ok: true };
+    }
+  };
+  try {
+    const store = createAiProvidersStore(root, { vault });
+    const created = store.upsert({ name: 'Saved key', protocol: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-preserve-me' });
+    assert.equal(created.ok, true);
+    const id = created.provider.id;
+    const diskPath = join(root, 'ai-providers.json');
+    const before = readFileSync(diskPath, 'utf8');
+
+    available = false;
+    assert.equal(store.get(id).apiKey, '');
+    const renamed = store.upsert({ id, name: 'Renamed', protocol: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: '' });
+    assert.equal(renamed.ok, false);
+    assert.match(renamed.error, /钥匙串|凭据库|keychain/i);
+    assert.equal(readFileSync(diskPath, 'utf8'), before);
+    assert.equal(secret, 'sk-preserve-me');
+
+    available = true;
+    assert.equal(store.get(id).apiKey, 'sk-preserve-me');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('translator masks code/paths/URLs, falls back across Google HTML -> GTX -> Edge, and supports yue/CJK skip rules', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-translator-'));
   try {
