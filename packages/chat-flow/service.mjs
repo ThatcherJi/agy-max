@@ -272,6 +272,12 @@ export async function registerModule(bus, ctx) {
     return chatTree.deleteAside(request.conversationId, request.parentConversationId);
   });
 
+  bus.registerRpc('chat-flow', 'chatTree.readMergeContext', request => {
+    return chatTree.readMergeContext(request.conversationId, {
+      maxChars: Number(request.maxChars) || 12000
+    });
+  });
+
   bus.registerRpc('chat-flow', new Set([
     'chatFlow.beginHdImage', 'chatFlow.appendHdImageChunk', 'chatFlow.saveHdImage', 'chatFlow.releaseHdImage'
   ]), async (request, rpcCtx) => {

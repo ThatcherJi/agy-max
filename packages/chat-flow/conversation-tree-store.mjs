@@ -374,6 +374,146 @@ export function persistLocalSqliteProjectMove(appDir, conversationId, projectId)
   return touched;
 }
 
+function cleanMergedUserText(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  const reqMatch = s.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/);
+  if (reqMatch) s = reqMatch[1].trim();
+  s = s.replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/g, '').trim();
+  s = s.replace(/^\/btw\b\s*/i, '').trim();
+  return s;
+}
+
+export function readSideChatMergeTurns(appDir, conversationId, proto, { maxChars = 12000, maxFallbackTurns = 8 } = {}) {
+  const cid = String(conversationId || '').trim();
+  if (!DatabaseSync || !appDir || !VALID_ID_RE.test(cid)) {
+    return { turns: [], turnCount: 0, isSideQuestion: false, truncated: false };
+  }
+  const dbPath = join(appDir, 'conversations', `${cid}.db`);
+  if (!existsSync(dbPath)) {
+    return { turns: [], turnCount: 0, isSideQuestion: false, truncated: false };
+  }
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=800;');
+    const cols = db.prepare('PRAGMA table_info(steps)').all().map(c => c.name);
+    if (!cols.includes('idx') || !cols.includes('step_payload')) {
+      return { turns: [], turnCount: 0, isSideQuestion: false, truncated: false };
+    }
+    const hasType = cols.includes('step_type');
+    const rows = db.prepare(
+      `SELECT idx${hasType ? ', step_type' : ''}, step_payload FROM steps ORDER BY idx`
+    ).all();
+
+    let boundaryIdx = -1;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row.step_payload) continue;
+      if (hasType && row.step_type !== 101 && row.step_type !== 0) continue;
+      let isBoundary = false;
+      if (proto) {
+        try {
+          const f = proto.fields(row.step_payload);
+          const sys = proto.nested(f, 114);
+          const tag = proto.string(sys, 3);
+          const body = proto.string(sys, 1);
+          if (tag === 'side_question_boundary' || /what follows is a side question\s*\(\/btw\)/i.test(body)) {
+            isBoundary = true;
+          }
+        } catch {}
+      }
+      if (!isBoundary) {
+        const rawStr = Buffer.from(row.step_payload).toString('utf8');
+        if (rawStr.includes('side_question_boundary') || rawStr.includes('what follows is a side question (/btw)')) {
+          isBoundary = true;
+        }
+      }
+      if (isBoundary) boundaryIdx = i;
+    }
+
+    const isSideQuestion = boundaryIdx >= 0;
+    const startIdx = isSideQuestion ? boundaryIdx + 1 : 0;
+    const rawTurns = [];
+
+    for (let i = startIdx; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row.step_payload || !proto) continue;
+      const stype = hasType ? row.step_type : 0;
+      if (stype === 14) {
+        try {
+          const f = proto.fields(row.step_payload);
+          const u = f.has(19) ? proto.nested(f, 19) : (f.has(14) ? proto.nested(f, 14) : f);
+          let text = proto.string(u, 2);
+          if (!text) {
+            const parts = [];
+            for (const itemBytes of u.get(3) || u.get(1) || []) {
+              try {
+                const chunk = proto.string(proto.fields(itemBytes), 1);
+                if (chunk) parts.push(chunk);
+              } catch {}
+            }
+            text = parts.join('');
+          }
+          const cleaned = cleanMergedUserText(text);
+          if (cleaned) rawTurns.push({ role: 'user', text: cleaned });
+        } catch {}
+      } else if (stype === 15) {
+        try {
+          const f = proto.fields(row.step_payload);
+          const pr = f.has(20) ? proto.nested(f, 20) : f;
+          const text = (proto.string(pr, 8) || proto.string(pr, 1) || '').trim();
+          if (text) {
+            const prev = rawTurns[rawTurns.length - 1];
+            if (prev && prev.role === 'assistant') {
+              prev.text = `${prev.text}\n\n${text}`;
+            } else {
+              rawTurns.push({ role: 'assistant', text });
+            }
+          }
+        } catch {}
+      }
+    }
+
+    let selected = isSideQuestion ? rawTurns : rawTurns.slice(-Math.max(2, maxFallbackTurns * 2));
+    let truncated = !isSideQuestion && rawTurns.length > selected.length;
+    const budget = Math.max(1000, Number(maxChars) || 12000);
+    let total = selected.reduce((sum, t) => sum + t.text.length, 0);
+    if (total > budget) {
+      truncated = true;
+      const kept = [];
+      let used = 0;
+      for (let i = selected.length - 1; i >= 0; i--) {
+        const t = selected[i];
+        if (used + t.text.length <= budget) {
+          kept.push(t);
+          used += t.text.length;
+        } else {
+          const remain = budget - used;
+          if (remain >= 240) {
+            kept.push({ role: t.role, text: `...${t.text.slice(-remain)}` });
+            used = budget;
+          }
+          break;
+        }
+      }
+      selected = kept.reverse();
+    }
+
+    const userCount = selected.filter(t => t.role === 'user').length;
+    return {
+      turns: selected,
+      turnCount: userCount || (selected.length ? 1 : 0),
+      isSideQuestion,
+      truncated
+    };
+  } catch {
+    return { turns: [], turnCount: 0, isSideQuestion: false, truncated: false };
+  } finally {
+    try { db?.close(); } catch {}
+  }
+}
+
 function sanitizeState(raw) {
   const projectOverrides = {};
   if (raw?.projectOverrides && typeof raw.projectOverrides === 'object' && !Array.isArray(raw.projectOverrides)) {
@@ -524,6 +664,11 @@ export function createChatTreeStore(dataDir, { appDir = '', proto = null } = {})
       });
       removeAsideFromAppDir(appDir, cid, pid);
       return { ok: true, conversationId: cid, deletedAsides: [...next.deletedAsides], archivedAsides: [...next.archivedAsides] };
+    },
+    readMergeContext(conversationId, options = {}) {
+      const cid = String(conversationId || '').trim();
+      if (!VALID_ID_RE.test(cid)) throw new Error('会话 ID 无效');
+      return readSideChatMergeTurns(appDir, cid, proto, options);
     }
   };
 }
