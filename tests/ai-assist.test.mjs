@@ -251,6 +251,10 @@ test('provider edits preserve keychain-backed API keys when the credential vault
 
     available = false;
     assert.equal(store.get(id).apiKey, '');
+    assert.equal(created.provider.hasApiKey, true);
+    for (const view of [created.provider, ...created.providers, ...store.list()]) assert.equal(Object.hasOwn(view, 'apiKey'), false);
+    assert.equal(store.remove(id).ok, false);
+    assert.equal(store.purgeAll().ok, false);
     const renamed = store.upsert({ id, name: 'Renamed', protocol: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: '' });
     assert.equal(renamed.ok, false);
     assert.match(renamed.error, /钥匙串|凭据库|keychain/i);
@@ -259,6 +263,15 @@ test('provider edits preserve keychain-backed API keys when the credential vault
 
     available = true;
     assert.equal(store.get(id).apiKey, 'sk-preserve-me');
+    const info = { id, name: 'Renamed', protocol: 'openai' };
+    assert.equal(store.upsert(info).ok, true);
+    assert.equal(store.get(id).apiKey, secret);
+    assert.equal(store.upsert({ ...info, baseUrl: 'https://other.example/v1' }).ok, false);
+    assert.equal(store.upsert({ ...info, apiKey: 'replacement' }).ok, true);
+    assert.equal(secret, 'replacement');
+    assert.equal(store.upsert({ ...info, apiKey: '' }).provider.hasApiKey, false);
+    assert.equal(secret, '');
+    assert.equal(store.remove(id).removed, true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

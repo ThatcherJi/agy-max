@@ -1,6 +1,6 @@
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
-import { uninstallPlugin,parseLifecycleArgs,planLifecycle,installationPaths } from '../lib/lifecycle.mjs';
+import { join,resolve } from 'node:path';
+import { uninstallPlugin,parseLifecycleArgs,planLifecycle,assertOwnedPath } from '../lib/lifecycle.mjs';
 import { collectSavedCredentialIds,purgeSavedCredentials } from '../lib/ssh-uninstall-credentials.mjs';
 try{
   const originalCwd=process.cwd(),args=parseLifecycleArgs(process.argv.slice(2),{uninstall:true});
@@ -10,10 +10,13 @@ try{
     let result;
     if(args['dry-run'])result=planLifecycle({...options,uninstall:true});
     else{
-      // Read the ids before the purge deletes the files that list them.
-      const credentialIds=options.purge?collectSavedCredentialIds(installationPaths(options.home).data):null;
-      process.chdir(tmpdir());result=await uninstallPlugin(options);
-      if(credentialIds&&result.purged)result.credentials=await purgeSavedCredentials(credentialIds,{home:options.home});
+      process.chdir(tmpdir());
+      result=await uninstallPlugin({...options,cleanupCredentials:async paths=>{
+        for(const file of ['accounts.json','ssh-projects/hosts.json','ai-providers.json']){
+          assertOwnedPath(paths.home,join(paths.data,file));
+        }
+        return purgeSavedCredentials(collectSavedCredentialIds(paths.data),{home:paths.home});
+      }});
     }
     if(args.json)console.log(JSON.stringify(result));
     else if(result.dryRun)console.log(JSON.stringify(result,null,2));
@@ -25,4 +28,9 @@ try{
       for(const f of result.credentials?.failures||[])console.error(`未能从系统钥匙串删除${credLabel(f.kind)} ${f.id}：${f.error}`);
     }
   }
-}catch(error){console.error('卸载失败：'+error.message);process.exitCode=1;}
+}catch(error){
+  if(process.argv.includes('--json'))console.log(JSON.stringify({removed:false,purged:false,error:error.message,credentials:error.credentials}));
+  console.error('卸载失败：'+error.message);
+  for(const item of error.credentials?.failures||[])console.error(`${item.kind} ${item.id}：${item.error}`);
+  process.exitCode=1;
+}

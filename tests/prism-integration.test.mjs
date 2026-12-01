@@ -139,7 +139,17 @@ test('Prism RPC scopes the diff and keeps unfinished or consent-sensitive capabi
     settings.set({ chatModeBeta: true, multiAccount: true });
     await req('chatFolders.save', { folders: [{ id: 'daily', name: 'Daily' }], assignments: { c1: 'daily' } });
     assert.equal((await req('chatFolders.get')).assignments.c1, 'daily');
+    const preferences = {
+      hdImagePaste: true, longPasteMode: 'off', longPasteThreshold: 500, docCompact: false,
+      docCompactInlineChars: 8000, imageCompact: false, imageCompactMaxEdge: 2048,
+      imageCompactDedupRead: false, payloadWarnMb: 12
+    };
+    settings.set(preferences);
     const { bundle } = await req('settings.export');
+    const restored = createSettingsStore(join(temp, 'restored'));
+    const other = createPrismService({ settings: restored, dataDir: join(temp, 'restored') });
+    restored.set((await other.request({ method: 'settings.import', bundle })).patch);
+    for (const [key, value] of Object.entries(preferences)) assert.equal(restored.get()[key], value);
     for (const blocked of [
       'enabled', 'agyFast', 'multiAccount', 'autoSwitchAccount',
       'accountSwitcher', 'accountViewMode', 'accountQuotaWindow',

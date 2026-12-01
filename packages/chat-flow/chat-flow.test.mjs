@@ -10,9 +10,14 @@ import vm from 'node:vm';
 import { CHAT_FLOW_DEFAULTS, CHAT_FLOW_KEYS } from './settings.mjs';
 import {
   createChatTreeStore,
+  encodeWorkspaceMetadata,
   OUTSIDE_OF_PROJECT,
+  patchProtoBytesField,
   patchProtoStringField,
-  readBtwMetadata
+  patchRawSummaryForProject,
+  patchTrajectoryMetadataForProject,
+  readBtwMetadata,
+  readSideChatMergeTurns
 } from './conversation-tree-store.mjs';
 import { registerModule } from './service.mjs';
 import { fields, string } from '../../lib/protobuf.mjs';
@@ -568,14 +573,23 @@ test('sidebar /btw child conversation tree nests under parent, preserves active 
   const movableIds = Array.from(adapter.movableProjects().map(p => p.id));
   assert.deepEqual(movableIds, ['proj-vps', 'proj-web']);
 
-  // 3. Main conversation right-click menu stays clean without any "移动到项目" submenu (pure drag-and-drop!)
+  // 3. Main conversation right-click menu offers direct "移出项目" and "移动到其他项目" submenu (and standalone offers "移入项目")
   const mainMenu = chatTree.extendConversationMenu('main-1', {}, [
     { id: 'rename', label: 'Rename' },
     { id: 'pin', label: 'Pin' },
     { id: 'agy-pin-project', label: 'Pin Entire Project' },
     { id: 'mark-read', label: 'Mark Unread' }
   ]);
-  assert.deepEqual(Array.from(mainMenu.map(x => x.id)), ['rename', 'pin', 'agy-pin-project', 'mark-read']);
+  assert.deepEqual(
+    Array.from(mainMenu.map(x => x.id)),
+    ['rename', 'pin', 'agy-pin-project', 'agy-remove-from-project', 'agy-move-to-project', 'mark-read']
+  );
+  const moveSub = mainMenu.find(x => x.id === 'agy-move-to-project');
+  assert.equal(moveSub.type, 'submenu');
+  assert.deepEqual(Array.from(moveSub.items.map(x => x.id)), ['agy-move-to-project-proj-web']);
+  const looseMenu = chatTree.extendConversationMenu('loose-1', {}, [{ id: 'rename', label: 'Rename' }]);
+  assert.equal(looseMenu.some(x => x.id === 'agy-remove-from-project'), false);
+  assert.equal(looseMenu.find(x => x.id === 'agy-move-to-project')?.type, 'submenu');
 
   // 4. Geometry-based sidebar drag-and-drop works even when pointer-drag-shield blocks elementFromPoint:
   //    - Dragging loose-1 over proj-vps header highlights header, shows cursor pill, dispatches Escape to cancel native reorder, and moves to proj-vps!
@@ -1066,4 +1080,400 @@ test('detachSideConversation persists parent project via chatTree.detachAside wh
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('moveProject unbinds SQLite workspace_uris and protobuf fields on remove-from-project, rebinds local folders, and guards running chats', async () => {
+  if (!DatabaseSync) return;
+  const root = mkdtempSync(join(tmpdir(), 'agy-ct-unbind-'));
+  try {
+    const dataDir = join(root, 'data');
+    const appDir = join(root, 'app');
+    mkdirSync(join(appDir, 'conversations'), { recursive: true });
+    const cid = 'conv-unbind-1';
+    const oldFolder = 'file:///d%3A/Work/OldProj';
+    const newFolder = 'file:///d%3A/Work/NewProj';
+
+    let metaBlob = Buffer.alloc(0);
+    metaBlob = patchProtoBytesField(metaBlob, 1, encodeWorkspaceMetadata(oldFolder));
+    metaBlob = patchProtoStringField(metaBlob, 3, 'traj-uuid-1');
+    metaBlob = patchProtoStringField(metaBlob, 6, cid);
+    metaBlob = patchProtoStringField(metaBlob, 7, oldFolder);
+    metaBlob = patchProtoStringField(metaBlob, 18, 'proj-old');
+
+    let rawSummary = Buffer.alloc(0);
+    rawSummary = patchProtoStringField(rawSummary, 1, 'Demo Chat');
+    rawSummary = patchProtoBytesField(rawSummary, 9, encodeWorkspaceMetadata(oldFolder));
+    rawSummary = patchProtoBytesField(rawSummary, 17, metaBlob);
+
+    const cdb = new DatabaseSync(join(appDir, 'conversations', `${cid}.db`));
+    cdb.exec('CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);');
+    cdb.prepare('INSERT INTO trajectory_metadata_blob (id, data) VALUES (?, ?)').run('main', metaBlob);
+    cdb.close();
+
+    const sdb = new DatabaseSync(join(appDir, 'conversation_summaries.db'));
+    sdb.exec(`CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL DEFAULT '',
+      workspace_uris TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'CASCADE_RUN_STATUS_IDLE',
+      not_fully_idle NUMERIC NOT NULL DEFAULT 0,
+      killed NUMERIC NOT NULL DEFAULT 0,
+      raw_summary BLOB
+    );`);
+    sdb.prepare(
+      'INSERT INTO conversation_summaries (conversation_id, project_id, workspace_uris, status, not_fully_idle, killed, raw_summary) VALUES (?, ?, ?, ?, 1, 0, ?)'
+    ).run(cid, 'proj-old', JSON.stringify([oldFolder]), 'CASCADE_RUN_STATUS_RUNNING', rawSummary);
+    sdb.close();
+
+    const store = createChatTreeStore(dataDir, { appDir });
+    // Guard rejects moving while SQLite shows running / not_fully_idle
+    assert.throws(() => store.moveProject(cid, OUTSIDE_OF_PROJECT), /正在运行/);
+    assert.equal(store.projectOverride(cid), '');
+
+    // Mark idle -> move out of project unbinds all workspace fields cleanly
+    const sIdle = new DatabaseSync(join(appDir, 'conversation_summaries.db'));
+    sIdle.prepare("UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE', not_fully_idle = 0 WHERE conversation_id = ?").run(cid);
+    sIdle.close();
+
+    // Either database can be locked independently by the desktop client.
+    for (const path of [join(appDir, 'conversations', cid + '.db'), join(appDir, 'conversation_summaries.db')]) {
+      const lock = new DatabaseSync(path);
+      try {
+        lock.exec('BEGIN IMMEDIATE');
+        assert.throws(() => store.moveProject(cid, OUTSIDE_OF_PROJECT), /locked|busy/i);
+        assert.equal(store.projectOverride(cid), '');
+      } finally { lock.close(); }
+      const conv = new DatabaseSync(join(appDir, 'conversations', cid + '.db'));
+      const summary = new DatabaseSync(join(appDir, 'conversation_summaries.db'));
+      try {
+        assert.equal(string(fields(conv.prepare('SELECT data FROM trajectory_metadata_blob').get().data), 7), oldFolder);
+        assert.equal(summary.prepare('SELECT project_id FROM conversation_summaries').get().project_id, 'proj-old');
+      } finally { conv.close(); summary.close(); }
+    }
+
+    // A failing plugin index write must also roll back both already-prepared native updates.
+    mkdirSync(join(dataDir, 'chat-flow-tree.json'), { recursive: true });
+    writeFileSync(join(dataDir, 'chat-flow-tree.json', 'occupied'), 'keep');
+    assert.throws(() => store.moveProject(cid, OUTSIDE_OF_PROJECT));
+    assert.equal(store.projectOverride(cid), '');
+    const check = new DatabaseSync(join(appDir, 'conversation_summaries.db'));
+    try { assert.equal(check.prepare('SELECT project_id FROM conversation_summaries').get().project_id, 'proj-old'); }
+    finally { check.close(); }
+    rmSync(join(dataDir, 'chat-flow-tree.json'), { recursive: true });
+    const outRes = store.moveProject(cid, OUTSIDE_OF_PROJECT);
+    assert.equal(outRes.workspaceDetached, true);
+    {
+      const c = new DatabaseSync(join(appDir, 'conversations', `${cid}.db`), { readOnly: true });
+      const mf = fields(c.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get().data);
+      c.close();
+      assert.equal(mf.has(1), false);
+      assert.equal(mf.has(7), false);
+      assert.equal(string(mf, 3), 'traj-uuid-1');
+      assert.equal(string(mf, 6), cid);
+      assert.equal(string(mf, 18), OUTSIDE_OF_PROJECT);
+
+      const s = new DatabaseSync(join(appDir, 'conversation_summaries.db'), { readOnly: true });
+      const row = s.prepare('SELECT project_id, workspace_uris, raw_summary FROM conversation_summaries WHERE conversation_id = ?').get(cid);
+      s.close();
+      assert.equal(row.project_id, OUTSIDE_OF_PROJECT);
+      assert.equal(row.workspace_uris, '');
+      const rf = fields(row.raw_summary);
+      assert.equal(string(rf, 1), 'Demo Chat');
+      assert.equal(rf.has(9), false);
+      const em = fields(rf.get(17)[0]);
+      assert.equal(em.has(1), false);
+      assert.equal(em.has(7), false);
+      assert.equal(string(em, 18), OUTSIDE_OF_PROJECT);
+    }
+
+    // Re-bind into a local folder project restores workspace fields cleanly
+    store.moveProject(cid, 'proj-new', { folderUri: newFolder });
+    {
+      const c = new DatabaseSync(join(appDir, 'conversations', `${cid}.db`), { readOnly: true });
+      const mf = fields(c.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get().data);
+      c.close();
+      assert.equal(string(mf, 18), 'proj-new');
+      assert.equal(string(mf, 7), newFolder);
+      assert.equal(string(fields(mf.get(1)[0]), 1), 'file:///d:/Work/NewProj');
+
+      const s = new DatabaseSync(join(appDir, 'conversation_summaries.db'), { readOnly: true });
+      const row = s.prepare('SELECT project_id, workspace_uris, raw_summary FROM conversation_summaries WHERE conversation_id = ?').get(cid);
+      s.close();
+      assert.equal(row.project_id, 'proj-new');
+      assert.equal(row.workspace_uris, JSON.stringify([newFolder]));
+      const rf = fields(row.raw_summary);
+      assert.equal(string(fields(rf.get(9)[0]), 1), 'file:///d:/Work/NewProj');
+    }
+
+    // Malformed protobuf buffers are rejected without silent corruption
+    assert.throws(() => patchTrajectoryMetadataForProject(Buffer.from([0x0a, 0x7f, 0x01]), OUTSIDE_OF_PROJECT), /protobuf/);
+    assert.throws(() => patchRawSummaryForProject(Buffer.from([0x0a, 0x7f, 0x01]), OUTSIDE_OF_PROJECT), /protobuf/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('readSideChatMergeTurns skips parent history before side_question_boundary and enforces maxChars budget', async () => {
+  if (!DatabaseSync) return;
+  const root = mkdtempSync(join(tmpdir(), 'agy-ct-merge-turns-'));
+  try {
+    const dataDir = join(root, 'data');
+    const appDir = join(root, 'app');
+    mkdirSync(join(appDir, 'conversations'), { recursive: true });
+    const proto = await import('../../lib/protobuf.mjs');
+
+    const encodeMsg = (fn, payload) => {
+      const chunks = [];
+      let v = ((fn << 3) | 2) >>> 0;
+      while (v >= 0x80) { chunks.push((v & 0x7f) | 0x80); v >>>= 7; }
+      chunks.push(v);
+      let len = payload.length >>> 0;
+      while (len >= 0x80) { chunks.push((len & 0x7f) | 0x80); len >>>= 7; }
+      chunks.push(len);
+      return Buffer.concat([Buffer.from(chunks), payload]);
+    };
+
+    const db = new DatabaseSync(join(appDir, 'conversations', 'sq-1.db'));
+    db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB);');
+    const ins = db.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)');
+    // Pre-boundary parent history (must be ignored)
+    ins.run(0, 14, encodeMsg(19, patchProtoStringField(Buffer.alloc(0), 2, 'Old parent question')));
+    ins.run(1, 15, encodeMsg(20, patchProtoStringField(Buffer.alloc(0), 8, 'Old parent answer')));
+    // System boundary marker (step_type 101, field 114 -> field 3 = side_question_boundary)
+    ins.run(2, 101, encodeMsg(114, patchProtoStringField(Buffer.alloc(0), 3, 'side_question_boundary')));
+    // Post-boundary side-question turns
+    ins.run(3, 14, encodeMsg(19, patchProtoStringField(Buffer.alloc(0), 2, '<USER_REQUEST>\n/btw Check cache invalidation\n</USER_REQUEST><ADDITIONAL_METADATA>meta</ADDITIONAL_METADATA>')));
+    ins.run(4, 15, encodeMsg(20, patchProtoStringField(Buffer.alloc(0), 8, 'Cache invalidates on settings.changed.')));
+    db.close();
+
+    const parsed = readSideChatMergeTurns(appDir, 'sq-1', proto, { maxChars: 12000 });
+    assert.equal(parsed.isSideQuestion, true);
+    assert.equal(parsed.truncated, false);
+    assert.equal(parsed.turnCount, 1);
+    assert.deepEqual(parsed.turns, [
+      { role: 'user', text: 'Check cache invalidation' },
+      { role: 'assistant', text: 'Cache invalidates on settings.changed.' }
+    ]);
+
+    const bus = createHookBus();
+    await registerModule(bus, {
+      pluginRoot: REPO_ROOT,
+      dataDir,
+      appDir,
+      settings: { get: () => ({ conversationMove: true, btwSubtree: true }) }
+    });
+    const rpcRes = (await bus.dispatchRpc('chatTree.readMergeContext', { conversationId: 'sq-1', maxChars: 12000 }, {})).reply;
+    assert.equal(rpcRes.isSideQuestion, true);
+    assert.equal(rpcRes.turns.length, 2);
+    const shorter = readSideChatMergeTurns(appDir, 'sq-1', proto, { maxChars: 10 });
+    assert.equal(shorter.truncated, true);
+    assert.equal(shorter.turns.map(t => t.text).join('').length, 10);
+    const edit = new DatabaseSync(join(appDir, 'conversations', 'sq-1.db'));
+    edit.exec('DELETE FROM steps WHERE step_type = 101');
+    edit.close();
+    assert.deepEqual(readSideChatMergeTurns(appDir, 'sq-1', proto).turns, []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('side-chat merge injects controls in Side Question pane (even with btwSubtree off), /btw menu, and full view, and sends payload to main chat', async () => {
+  const sentMessages = [];
+  const dispatched = [];
+  const navigated = [];
+  const notifications = [];
+  let runningSq = false;
+  let onMergeRead;
+
+  const makeEl = (tag, attrs = {}) => {
+    const map = new Map(Object.entries(attrs));
+    const el = {
+      tagName: tag.toUpperCase(),
+      style: {},
+      children: [],
+      parentElement: null,
+      textContent: '',
+      disabled: false,
+      _handlers: {},
+      setAttribute(k, v) { map.set(k, String(v)); },
+      getAttribute(k) { return map.has(k) ? map.get(k) : null; },
+      addEventListener(ev, fn) { this._handlers[ev] = fn; },
+      append(...nodes) { for (const n of nodes) { n.parentElement = this; this.children.push(n); } },
+      appendChild(n) { n.parentElement = this; this.children.push(n); return n; },
+      insertBefore(n, ref) {
+        n.parentElement = this;
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, n);
+        else this.children.push(n);
+        return n;
+      },
+      remove() {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        this.parentElement = null;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const directOnly = sel.startsWith(':scope > ');
+        const clean = directOnly ? sel.slice(9) : sel;
+        const match = node => {
+          if (clean === 'button') return node.tagName === 'BUTTON';
+          if (clean === '[data-agy-sq-merge-btn="1"]') return node.getAttribute('data-agy-sq-merge-btn') === '1';
+          return false;
+        };
+        const out = [];
+        const walk = list => {
+          for (const c of list) {
+            if (match(c)) out.push(c);
+            if (!directOnly && c.children?.length) walk(c.children);
+          }
+        };
+        walk(this.children);
+        return out;
+      }
+    };
+    return el;
+  };
+
+  const sqPanel = makeEl('div', { 'data-testid': 'side-question-panel' });
+  const promoteBtn = makeEl('button', { 'aria-label': 'Promote to Conversation' });
+  sqPanel.appendChild(promoteBtn);
+  const convView = makeEl('div', { 'data-testid': 'conversation-view' });
+  const head = makeEl('head');
+  const body = makeEl('body');
+  body.append(sqPanel, convView);
+
+  const fakeDoc = {
+    head,
+    body,
+    createElement: tag => makeEl(tag),
+    createElementNS: (_ns, tag) => makeEl(tag),
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector(sel) {
+      if (sel === '[data-testid*="side-question"]') return sqPanel;
+      if (sel === '[data-testid="conversation-view"]') return convView;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel === '[data-agy-sq-merge-btn="1"]') return body.querySelectorAll('[data-agy-sq-merge-btn="1"]');
+      if (sel === 'button') return body.querySelectorAll('button');
+      return [];
+    }
+  };
+
+  let curId = 'main-1';
+  const reduxState = {
+    trajectorySummaries: {
+      summaries: {
+        'main-1': { summary: 'Main', annotations: { title: 'Main', sideQuestionCascadeIds: ['sq-1'] }, trajectoryMetadata: { projectId: 'proj-1' } },
+        'sq-1': { summary: 'Side Q', status: 1, annotations: { title: 'Side Q' }, trajectoryMetadata: { projectId: 'proj-1' } }
+      }
+    },
+    sidePanelV2: {
+      viewsByTreeKey: {
+        'cascadeId:main-1': {
+          activeTabId: 'side_question__sq-1',
+          tabs: [{ id: 'side_question__sq-1', content: { type: 'sideQuestionView', sideQuestionView: { cascadeId: 'sq-1', parentCascadeId: 'main-1' } } }]
+        }
+      }
+    }
+  };
+
+  const sandbox = vm.createContext({
+    document: fakeDoc,
+    window: { addEventListener() {}, removeEventListener() {}, innerWidth: 1280, innerHeight: 800 },
+    React: { createElement: (t, p, ...c) => ({ t, p, c }) },
+    requestAnimationFrame: fn => { fn(); return 0; },
+    cancelAnimationFrame() {},
+    setTimeout,
+    clearTimeout
+  });
+  vm.runInContext(chatTreeSource, sandbox);
+
+  const adapter = {
+    store: () => ({
+      getState: () => reduxState,
+      subscribe: () => () => {},
+      dispatch: a => dispatched.push(a)
+    }),
+    btwTreeSnapshot: () => ({ parentByChild: { 'sq-1': 'main-1' }, childrenByParent: { 'main-1': ['sq-1'] }, titlesByChild: { 'sq-1': 'Side Q' } }),
+    executionState: id => (id === 'sq-1' && runningSq ? { status: 2 } : { status: 1 }),
+    conversationProjectId: () => 'proj-1',
+    sendChatMessage: async (targetId, text) => { sentMessages.push({ targetId, text }); return true; },
+    setBtwSubtree() {},
+    setBtwPersistenceHooks() {},
+    setBtwTreeState() {},
+    hydrateBtwSummaries() {},
+    applyProjectOverrides() {}
+  };
+
+  const ctrl = sandbox.__agyCreateChatTree({
+    adapter,
+    currentId: () => curId,
+    uiText: zh => zh,
+    notify: n => notifications.push(n),
+    navigateToConversation: async (id, pid) => navigated.push([id, pid]),
+    request: async method => {
+      if (method === 'chatTree.get') return { projectOverrides: {}, foldedAsides: [], detachedAsides: [], archivedAsides: [], deletedAsides: [], btwMeta: {} };
+      if (method === 'chatTree.readMergeContext') {
+        await onMergeRead?.();
+        return { turns: [{ role: 'user', text: 'Check bug' }, { role: 'assistant', text: 'Found root cause' }], turnCount: 1, isSideQuestion: true, truncated: false };
+      }
+      return { ok: true };
+    }
+  });
+
+  // Works in native right-side Side Question panel even with btwSubtree OFF
+  ctrl.sync({ enabled: true, moveEnabled: false, btwEnabled: false });
+  const panelBtn = sqPanel.querySelector('[data-agy-sq-merge-btn="1"]');
+  assert.ok(panelBtn, 'Merge button injected next to Promote button even when btwSubtree is disabled');
+  assert.equal(sqPanel.children[0], panelBtn, 'Merge button inserted before Promote button');
+
+  // Running guard blocks merge while side chat is generating
+  runningSq = true;
+  assert.equal(await ctrl.mergeSideConversationToParent('sq-1', 'main-1'), false);
+  assert.equal(notifications.at(-1)?.tag, 'agy-btw-merge-busy');
+  assert.equal(sentMessages.length, 0);
+  runningSq = false;
+
+  curId = 'main-2';
+  reduxState.sidePanelV2.viewsByTreeKey['cascadeId:main-2'] = { activeTabId: 'files', tabs: [] };
+  panelBtn._handlers.click({ preventDefault() {}, stopPropagation() {} });
+  await new Promise(r => setImmediate(r));
+  assert.equal(sentMessages.length, 0, 'a stale button cannot send into its former parent');
+  ctrl.sync({ enabled: true, moveEnabled: false, btwEnabled: false });
+  assert.equal(sqPanel.querySelector('[data-agy-sq-merge-btn="1"]'), null);
+  curId = 'main-1';
+  ctrl.sync({ enabled: true, moveEnabled: false, btwEnabled: false });
+  const currentButton = sqPanel.querySelector('[data-agy-sq-merge-btn="1"]');
+  onMergeRead = () => { reduxState.sidePanelV2.viewsByTreeKey['cascadeId:main-1'].activeTabId = 'files'; };
+  currentButton._handlers.click({ preventDefault() {}, stopPropagation() {} });
+  await new Promise(r => setImmediate(r));
+  assert.equal(sentMessages.length, 0, 'tab changes during the read cancel the send');
+  assert.equal(dispatched.length, 0);
+  onMergeRead = null;
+  reduxState.sidePanelV2.viewsByTreeKey['cascadeId:main-1'].activeTabId = 'side_question__sq-1';
+
+  // Idle click merges cleanly into main-1, closes Side Question tab, and navigates back to main-1
+  currentButton._handlers.click({ preventDefault() {}, stopPropagation() {} });
+  await new Promise(r => setImmediate(r));
+  assert.equal(sentMessages.length, 1);
+  assert.equal(sentMessages[0].targetId, 'main-1');
+  assert.match(sentMessages[0].text, /Check bug/);
+  assert.match(sentMessages[0].text, /Found root cause/);
+  assert.ok(dispatched.some(a => a.type === 'sidePanelV2/closeTabs' && a.payload.tabIds.includes('side_question__sq-1')));
+  assert.deepEqual(navigated.at(-1), ['main-1', 'proj-1']);
+  assert.equal(notifications.at(-1)?.tag, 'agy-btw-merge-ok');
+
+  // /btw menu injects agy-btw-merge-parent when btwSubtree is enabled, and full-screen /btw view gets floating button
+  curId = 'sq-1';
+  ctrl.sync({ enabled: true, moveEnabled: true, btwEnabled: true });
+  const menu = ctrl.extendConversationMenu('sq-1', {}, [{ id: 'rename', label: 'Rename' }]);
+  assert.equal(menu.some(x => x.id === 'agy-btw-merge-parent'), true);
+  assert.ok(convView.querySelector('[data-agy-sq-merge-btn="1"]'), 'Floating merge button injected in full-screen /btw view');
+
+  ctrl.dispose();
+  assert.equal(fakeDoc.querySelectorAll('[data-agy-sq-merge-btn="1"]').length, 0, 'dispose removes all injected merge buttons');
 });

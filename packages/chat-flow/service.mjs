@@ -125,6 +125,7 @@ export async function registerModule(bus, ctx) {
     let protocol;
     let baseUrl;
     let apiKey;
+    let savedOrigin;
     let savedThinking = 'default';
     if (providerId) {
       const saved = aiProviders.get(providerId);
@@ -134,6 +135,7 @@ export async function registerModule(bus, ctx) {
         : ((typeof request.provider === 'string' && request.provider.trim()) ? request.provider : saved.protocol);
       baseUrl = request.baseUrl !== undefined ? request.baseUrl : saved.baseUrl;
       apiKey = request.apiKey !== undefined ? request.apiKey : saved.apiKey;
+      if (saved.apiKey && request.apiKey === undefined) savedOrigin = new URL(saved.baseUrl).origin;
       savedThinking = saved.thinking === 'off' ? 'off' : 'default';
     } else {
       protocol = request?.protocol || request?.provider || '';
@@ -149,6 +151,9 @@ export async function registerModule(bus, ctx) {
       requireKeyForRemote: true
     });
     if (!endpoint.ok) return { ok: false, code: endpoint.code, error: endpoint.error };
+    if (savedOrigin && new URL(endpoint.baseUrl || baseUrl).origin !== savedOrigin) {
+      return { ok: false, code: 'key-origin-changed', error: '供应商地址已更换，请重新输入密钥' };
+    }
     const resolvedProtocol = endpoint.protocol || endpoint.provider || (AI_PROTOCOLS.includes(String(protocol).trim().toLowerCase()) ? String(protocol).trim().toLowerCase() : '');
     return {
       ok: true,
@@ -246,7 +251,10 @@ export async function registerModule(bus, ctx) {
 
   bus.registerRpc('chat-flow', 'chatTree.moveProject', request => {
     if (!ctx.settings.get().conversationMove) throw new Error('灵活移动会话项目功能已关闭');
-    return chatTree.moveProject(request.conversationId, request.projectId);
+    return chatTree.moveProject(request.conversationId, request.projectId, {
+      folderUri: typeof request.folderUri === 'string' ? request.folderUri : '',
+      isRunning: Boolean(request.isRunning)
+    });
   });
 
   bus.registerRpc('chat-flow', 'chatTree.setFolded', request => {
@@ -265,6 +273,12 @@ export async function registerModule(bus, ctx) {
 
   bus.registerRpc('chat-flow', 'chatTree.deleteAside', request => {
     return chatTree.deleteAside(request.conversationId, request.parentConversationId);
+  });
+
+  bus.registerRpc('chat-flow', 'chatTree.readMergeContext', request => {
+    return chatTree.readMergeContext(request.conversationId, {
+      maxChars: Number(request.maxChars) || 12000
+    });
   });
 
   bus.registerRpc('chat-flow', new Set([
@@ -352,6 +366,7 @@ export async function registerModule(bus, ctx) {
         ? request.providerId.trim()
         : (typeof request.id === 'string' ? request.id.trim() : '');
       const removedRes = aiProviders.remove(targetId);
+      if (!removedRes.ok) return removedRes;
       let currentSettings = ctx.settings.get();
       if (removedRes.removed && targetId) {
         try { thinkingTranslator.purgeCache(); } catch {}
