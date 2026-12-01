@@ -36,6 +36,7 @@ export const CHAT_FLOW_DEFAULTS = Object.freeze({
   longPasteThreshold: 1000,
   docCompact: true,
   docCompactInlineChars: 16000,
+  hdImagePaste: false,
   chatModeBeta: false,
   homeStudio: false
 });

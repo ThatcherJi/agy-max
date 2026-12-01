@@ -304,8 +304,15 @@
   function editorItems(editor) {
     let root;
     try { root = editor.getEditorState().toJSON().root; } catch { return null; }
-    const ids = new Set(); walk(root.children, node => { const id = nodeId(node); if (id) ids.add(id); });
-    if (!ids.size) return null;
+    const fileScope = node => globalThis.__agyNativeAdapter?.fileMentionScope?.(node);
+    let hasFile = false;
+    const ids = new Set();
+    walk(root.children, node => {
+      const id = nodeId(node);
+      if (id) ids.add(id);
+      if (!hasFile && fileScope(node)) hasFile = true;
+    });
+    if (!ids.size && !hasFile) return null;
     const items = [];
     const append = node => {
       const id = nodeId(node);
@@ -320,7 +327,7 @@
       } else if (node.type === 'contextScopeItemMention' || node.type === 'beautifulMention') {
         let raw;
         try { raw = JSON.parse(node.data?.data || ''); } catch { return; }
-        const scope = raw.scopeItem?.case ? raw : raw.dynamicContext ? { scopeItem: { case: 'dynamicContext', value: raw.dynamicContext } } : null;
+        const scope = raw.scopeItem?.case ? raw : raw.dynamicContext ? { scopeItem: { case: 'dynamicContext', value: raw.dynamicContext } } : fileScope(node);
         if (scope) {
           const { Wb, commonSchemas } = native();
           const schema = commonSchemas?.ContextScopeItemSchema;

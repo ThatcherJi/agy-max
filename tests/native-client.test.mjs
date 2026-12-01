@@ -708,8 +708,13 @@ test('fileTreeEntry extracts file and folder URIs and attachFileToComposer route
   const attached = [];
   const fileMentions = [];
   const scopeMentions = [];
+  const nodes = [];
+  const mention = data => ({ type: 'contextScopeItemMention', data: { data: JSON.stringify(data) } });
   let focused = 0;
-  const editor = { focus() { focused++; } };
+  const editor = {
+    focus() { focused++; },
+    getEditorState: () => ({ toJSON: () => ({ root: { children: nodes } }) })
+  };
   const box = {
     lexicalRef: { current: editor },
     async attachFiles(files) { attached.push(...files); },
@@ -745,9 +750,15 @@ test('fileTreeEntry extracts file and folder URIs and attachFileToComposer route
       activeElement: null,
       querySelector: sel => sel.includes('agent-input-box') ? inputBoxEl : null
     },
-    MUa: (ed, uri) => fileMentions.push({ ed, uri }),
+    MUa: (ed, uri) => {
+      fileMentions.push({ ed, uri });
+      nodes.push(mention({ file: { absoluteUri: uri } }));
+    },
     Shd: (kind, uri) => ({ kind, uri }),
-    Gy: (ed, item) => scopeMentions.push({ ed, item })
+    Gy: (ed, item) => {
+      scopeMentions.push({ ed, item });
+      nodes.push(mention({ [item.kind]: { absoluteUri: item.uri } }));
+    }
   });
   vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
   const adapter = context.__agyNativeAdapter;
