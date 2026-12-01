@@ -105,7 +105,9 @@ export function validateModuleBundle(bundle, { expectedId = '', expectedVersion 
     if (
       !safeModuleRelPath(file.path)
       || seen.has(file.path.toLowerCase())
-      || !/^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(file.data || '')
+      || typeof (file.data ?? '') !== 'string'
+      || (file.data || '').length % 4 !== 0
+      || !/^[A-Za-z0-9+/]*={0,2}$/.test(file.data || '')
     ) {
       throw new Error(`模块文件包含无效路径: ${file?.path || ''}`);
     }

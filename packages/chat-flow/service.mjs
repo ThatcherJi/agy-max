@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createChatTreeStore, OUTSIDE_OF_PROJECT } from './conversation-tree-store.mjs';
+import { compactDocumentBytes, createDocUploadStore, readValidatedLocalDocFile } from './doc-compactor.mjs';
 
 export async function registerModule(bus, ctx) {
   const importCoreLib = name => import(pathToFileURL(join(ctx.pluginRoot, 'lib', name)).href);
@@ -31,6 +32,7 @@ export async function registerModule(bus, ctx) {
 
   const goals = createGoalsStore(ctx.dataDir);
   const chatTree = createChatTreeStore(ctx.dataDir, { appDir: ctx.appDir, proto });
+  const docUploads = createDocUploadStore(ctx.dataDir);
   const prism = createPrismService({
     settings: ctx.settings,
     dataDir: ctx.dataDir,
@@ -175,6 +177,7 @@ export async function registerModule(bus, ctx) {
   bus.onUnload('chat-flow', () => {
     abortAllInOuter(translateAbortsByClient);
     abortAllInOuter(predictAbortsByClient);
+    docUploads.dispose();
   });
 
   bus.on('state.enrich', 'chat-flow', (acc, { parsed, conversationId, execution, curSettings }) => {
@@ -593,6 +596,65 @@ export async function registerModule(bus, ctx) {
       return { ok: true, aborted };
     }
 
+    throw new Error('不支持的操作');
+  });
+
+  bus.registerRpc('chat-flow', new Set([
+    'docCompact.beginUpload',
+    'docCompact.appendChunk',
+    'docCompact.abortUpload',
+    'docCompact.ingest'
+  ]), async (request, rpcCtx) => {
+    const cur = ctx.settings.get();
+    if (request.method === 'docCompact.abortUpload') {
+      return docUploads.abort(request.uploadId);
+    }
+    if (cur.enabled === false || cur.docCompact === false) {
+      return { ok: true, delivery: 'fallback_native', reason: 'disabled' };
+    }
+    if (request.method === 'docCompact.beginUpload') {
+      return docUploads.begin({
+        fileName: request.fileName,
+        mimeType: request.mimeType,
+        totalSize: request.totalSize
+      });
+    }
+    if (request.method === 'docCompact.appendChunk') {
+      return docUploads.append({
+        uploadId: request.uploadId,
+        offset: request.offset,
+        base64: request.base64
+      });
+    }
+    if (request.method === 'docCompact.ingest') {
+      let bytes;
+      let fileName = typeof request.fileName === 'string' ? request.fileName : 'document';
+      let mimeType = typeof request.mimeType === 'string' ? request.mimeType : '';
+      if (typeof request.filePath === 'string' && request.filePath.trim()) {
+        const local = readValidatedLocalDocFile(request.filePath.trim());
+        bytes = local.bytes;
+        fileName = fileName || local.fileName;
+      } else if (typeof request.uploadId === 'string' && request.uploadId.trim()) {
+        const staged = docUploads.consume(request.uploadId.trim());
+        bytes = staged.bytes;
+        fileName = staged.fileName || fileName;
+        mimeType = staged.mimeType || mimeType;
+      } else if (typeof request.base64 === 'string' && request.base64.length) {
+        bytes = Buffer.from(request.base64, 'base64');
+      } else {
+        throw new Error('缺少文档内容');
+      }
+      const isRemoteSsh = Boolean(request.isRemoteSsh || rpcCtx.sshKind === 'ssh' || (await rpcCtx.resolveHost?.()));
+      return compactDocumentBytes({
+        bytes,
+        fileName,
+        mimeType,
+        conversationId: typeof request.conversationId === 'string' ? request.conversationId : '',
+        home: ctx.home,
+        inlineCharLimit: cur.docCompactInlineChars,
+        isRemoteSsh
+      });
+    }
     throw new Error('不支持的操作');
   });
 }

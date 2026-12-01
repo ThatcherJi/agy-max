@@ -8,12 +8,41 @@
   // shortcut: retain deleted-chip text until the next send for clipboard repaste; add clipboard-aware eviction if long-session memory proves costly.
   const { pool, numbers } = globalThis.__agyLongPasteDrafts ||= { pool: new Map(), numbers: new WeakMap() };
   let mode = 'off', threshold = 1000, language = 'zh-CN', disposed = false, verbatim = 0;
+  let docCompact = false, hostRequest = null, hostNotify = null, lastDropTarget = null;
+  const DOC_MAX_BYTES = 128 * 1024 * 1024;
+  const DOC_PDF_MIN_BYTES = 512 * 1024;
+  const DOC_CSV_MIN_BYTES = 128 * 1024;
+  const DOC_UPLOAD_CHUNK = 960 * 1024;
+  const DOC_OFFICE_RE = /\.(?:docx?|docm|dot[xm]|xlsx?|xlsm|xlsb|xlt[xm]|pptx?|pptm|pps[xm]|potx|od[tsp]|rtf|epub)$/i;
+  const DOC_OFFICE_MIME = new Set([
+    'application/msword',
+    'application/vnd.ms-excel',
+    'application/vnd.ms-powerpoint',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'application/vnd.oasis.opendocument.text',
+    'application/vnd.oasis.opendocument.spreadsheet',
+    'application/vnd.oasis.opendocument.presentation',
+    'application/rtf',
+    'text/rtf',
+    'application/epub+zip'
+  ]);
   const t = (zh, en) => language === 'en' ? en : zh;
   const isSsh = () => globalThis.sshRemote?.kind === 'ssh' || /\(SSH:\s*[^)]+\)/i.test(document.title || '');
   const mediaName = media => String(media?.description || media?.name || media?.fileName || '').trim();
   const countLines = text => 1 + (text.match(/\r\n|[\r\n]/g)?.length || 0);
-  const anchor = entry => `[Pasted text #${entry.number}${entry.lines > 1 ? ` +${entry.lines} lines` : ''}]`;
-  const label = entry => t(`≡ 粘贴的文本 #${entry.number}${entry.lines > 1 ? ` +${entry.lines} 行` : ''}`, `≡ ${anchor(entry).slice(1, -1)}`);
+  const anchor = entry => entry.kind === 'doc'
+    ? `[Document #${entry.number}: ${entry.fileName}]`
+    : `[Pasted text #${entry.number}${entry.lines > 1 ? ` +${entry.lines} lines` : ''}]`;
+  const label = entry => {
+    if (entry.kind === 'doc') {
+      const icon = entry.delivery === 'index_card' ? '📦' : '📄';
+      const tag = entry.summary || (entry.delivery === 'index_card' ? t('索引卡', 'Indexed') : t('已转全文', 'Full MD'));
+      return `${icon} ${entry.fileName} (${tag})`;
+    }
+    return t(`≡ 粘贴的文本 #${entry.number}${entry.lines > 1 ? ` +${entry.lines} 行` : ''}`, `≡ ${anchor(entry).slice(1, -1)}`);
+  };
   const dcOf = item => item?.scopeItem?.case === 'dynamicContext' ? item.scopeItem.value : null;
   const idOf = dc => dc?.providerLabel === PROVIDER ? dc.itemValue : null;
   function nodeId(node) {
@@ -36,7 +65,7 @@
     return new File([text], `pasted-${n}.txt`, { type: 'text/plain' });
   }
 
-  function recover(text, title, expand) {
+  function recover(text, title, expand, extraAction) {
     const dialog = document.createElement('dialog');
     dialog.setAttribute('aria-label', title);
     dialog.style.cssText = 'width:min(640px,90vw);padding:16px;border-radius:12px;background:var(--vscode-editorWidget-background,Canvas);color:var(--vscode-foreground,CanvasText)';
@@ -54,6 +83,11 @@
       if (expand()) dialog.close();
       else heading.textContent = t('无法展开，请复制原文', 'Could not expand; copy the original instead');
     }));
+    if (extraAction?.label && typeof extraAction.onClick === 'function') {
+      dialog.append(button(extraAction.label, async () => {
+        if (await extraAction.onClick()) dialog.close();
+      }));
+    }
     dialog.append(button(t('关闭', 'Close'), () => dialog.close()));
     dialog.addEventListener('close', () => dialog.remove(), { once: true });
     document.body.append(dialog); dialog.showModal();
@@ -85,25 +119,62 @@
     } catch { return false; }
   }
 
+  function removeChip(entry, id) {
+    const editor = entry.editor;
+    let removed = false;
+    try {
+      editor.update(() => {
+        const state = editor._pendingEditorState;
+        const node = [...(state?._nodeMap?.values() || [])].find(n => nodeId({ data: n.getData?.() }) === id);
+        if (!node) return;
+        const index = node.getIndexWithinParent();
+        const selection = node.getParent().select(index, index + 1);
+        selection.insertRawText('');
+        removed = true;
+      }, { discrete: true });
+      if (removed) pool.delete(id);
+      return removed;
+    } catch { return false; }
+  }
+
   function renderMention(dc, React) {
     const id = idOf(dc);
     if (!id) return null;
     const entry = pool.get(id);
     if (!entry) return React.createElement('span', null, t('粘贴文本已失效，请重新粘贴', 'Pasted text expired; paste it again'));
+    const fallbackNative = entry.kind === 'doc' && entry.originalFile && typeof entry.nativeAttach === 'function'
+      ? {
+          label: t('改用原文件上传', 'Attach original file'),
+          onClick: async () => {
+            const raw = entry.originalFile;
+            const attach = entry.nativeAttach;
+            removeChip(entry, id);
+            try { await attach(raw); return true; } catch { return false; }
+          }
+        }
+      : null;
     return React.createElement('button', {
       type: 'button', contentEditable: false, className: 'inline-flex items-center rounded-full bg-muted px-2 text-xs align-baseline',
       title: entry.preview, onMouseDown: event => event.preventDefault(),
-      onClick: event => { event.preventDefault(); event.stopPropagation(); recover(entry.text, label(entry), () => expandChip(entry, id)); }
+      onClick: event => { event.preventDefault(); event.stopPropagation(); recover(entry.text, label(entry), () => expandChip(entry, id), fallbackNative); }
     }, label(entry));
   }
 
-  function makeEntry(text, editor, box) {
+  function makeEntry(text, editor, box, extra = null) {
     const number = (numbers.get(editor) || 0) + 1;
     numbers.set(editor, number);
     const id = crypto.randomUUID();
     const lines = countLines(text);
     const previewEnd = /^(?:[^\r\n]*(?:\r\n|\r|\n)){8}/.exec(text)?.[0].length ?? text.length;
-    const entry = { text, lines, number, editor, box, preview: text.slice(0, Math.min(previewEnd, 800)) };
+    const entry = {
+      text,
+      lines,
+      number,
+      editor,
+      box,
+      preview: text.slice(0, Math.min(previewEnd, 800)),
+      ...(extra && typeof extra === 'object' ? extra : {})
+    };
     pool.set(id, entry);
     return { id, entry };
   }
@@ -143,7 +214,10 @@
     if (!own.length || own.some(({ entry }) => !entry)) return false;
     const ids = new Set();
     for (const { node, entry } of own) {
-      const { id, entry: copy } = makeEntry(entry.text, editor, box);
+      const extra = entry.kind === 'doc'
+        ? { kind: 'doc', delivery: entry.delivery, fileName: entry.fileName, summary: entry.summary, docDir: entry.docDir, originalFile: entry.originalFile, nativeAttach: entry.nativeAttach }
+        : null;
+      const { id, entry: copy } = makeEntry(entry.text, editor, box, extra);
       ids.add(id);
       node.data = { ...node.data, data: JSON.stringify({ dynamicContext: { providerLabel: PROVIDER, itemValue: id, itemLabel: label(copy) } }) };
       delete node.data.resolving;
@@ -290,9 +364,14 @@
         for (const [id, entry] of entries) {
           if (!isCurrent()) return null;
           const ref = anchor(entry);
-          const file = (entry.text.length > 40000 || entry.lines > 1000) ? await stageAttachment(entry, media, composer || entry.box) : null;
+          const file = entry.kind !== 'doc' && (entry.text.length > 40000 || entry.lines > 1000)
+            ? await stageAttachment(entry, media, composer || entry.box)
+            : null;
           if (file) { media.push(file); refs.set(id, `${ref} (${mediaName(file)})`); }
-          else { refs.set(id, ref); appendix.push(`\n\n---\n${ref}\n${entry.text}`); }
+          else {
+            refs.set(id, ref);
+            appendix.push(entry.kind === 'doc' ? `\n\n---\n${entry.text}` : `\n\n---\n${ref}\n${entry.text}`);
+          }
         }
         const items = payload.items.map((item, i) => ids[i] ? textChunk(refs.get(ids[i])) : item);
         if (appendix.length) items.push(textChunk(appendix.join('')));
@@ -305,21 +384,142 @@
     };
   }
 
+  function bytesToBase64(bytes) {
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const parts = [];
+    for (let i = 0; i < u8.length; i += 0x8000) {
+      parts.push(String.fromCharCode(...u8.subarray(i, i + 0x8000)));
+    }
+    return btoa(parts.join(''));
+  }
+
+  function isCompactableDocument(file) {
+    if (!docCompact || disposed || !file || typeof file !== 'object') return false;
+    const size = Number(file.size) || 0;
+    if (size <= 0 || size > DOC_MAX_BYTES) return false;
+    const name = String(file.name || '').trim();
+    const mime = String(file.type || '').toLowerCase();
+    if (DOC_OFFICE_RE.test(name) || DOC_OFFICE_MIME.has(mime)) return true;
+    if (/\.pdf$/i.test(name) || mime === 'application/pdf') return size >= DOC_PDF_MIN_BYTES;
+    if (/\.(?:csv|tsv)$/i.test(name) || mime === 'text/csv' || mime === 'text/tab-separated-values') return size >= DOC_CSV_MIN_BYTES;
+    return false;
+  }
+
+  function resolveLocalFilePath(file) {
+    if (typeof file?.path === 'string' && file.path) return file.path;
+    if (typeof globalThis.electronNative?.getPathForFile === 'function') {
+      try {
+        const p = globalThis.electronNative.getPathForFile(file);
+        if (typeof p === 'string' && p) return p;
+      } catch {}
+    }
+    return '';
+  }
+
+  async function ingestDocumentViaHost(file, conversationId) {
+    const fileName = String(file.name || 'document');
+    const mimeType = String(file.type || '');
+    const remote = isSsh();
+    const localPath = resolveLocalFilePath(file);
+    if (localPath && /^(?:\/|[a-zA-Z]:[\\/])/.test(localPath)) {
+      return hostRequest('docCompact.ingest', { conversationId, filePath: localPath, fileName, mimeType, isRemoteSsh: remote }, 45000);
+    }
+    if (file.size <= DOC_UPLOAD_CHUNK) {
+      const base64 = bytesToBase64(await file.arrayBuffer());
+      return hostRequest('docCompact.ingest', { conversationId, base64, fileName, mimeType, isRemoteSsh: remote }, 45000);
+    }
+    const began = await hostRequest('docCompact.beginUpload', { fileName, mimeType, totalSize: file.size }, 15000);
+    const uploadId = began?.uploadId;
+    if (!uploadId) throw new Error('无法初始化文档上传');
+    try {
+      for (let offset = 0; offset < file.size; offset += DOC_UPLOAD_CHUNK) {
+        const slice = file.slice(offset, Math.min(file.size, offset + DOC_UPLOAD_CHUNK));
+        const base64 = bytesToBase64(await slice.arrayBuffer());
+        await hostRequest('docCompact.appendChunk', { uploadId, offset, base64 }, 20000);
+      }
+      return await hostRequest('docCompact.ingest', { conversationId, uploadId, fileName, mimeType, isRemoteSsh: remote }, 60000);
+    } catch (error) {
+      void hostRequest('docCompact.abortUpload', { uploadId }, 5000).catch(() => {});
+      throw error;
+    }
+  }
+
+  async function compactDocumentFile(file, { nativeAttach = null, supportedMimeTypes = null } = {}) {
+    if (!isCompactableDocument(file) || typeof hostRequest !== 'function') return { handled: false };
+    const adapter = globalThis.__agyNativeAdapter;
+    const targetEl = lastDropTarget?.isConnected ? lastDropTarget : null;
+    const { editor, box } = adapter?.findComposer?.(targetEl) || adapter?.findComposer?.() || {};
+    const { Gy, names, commonSchemas, Wb } = native();
+    const pill = names?.contextScopePill;
+    const editorEl = editor?.getRootElement?.() || editor?._rootElement || targetEl;
+    if (!editor?.update || !editor.setEditorState || typeof Gy !== 'function' || !pill || typeof globalThis[pill] !== 'function' || !adapter?.ensureRequestHook?.(editorEl)) {
+      return { handled: false };
+    }
+    const conversationId = adapter?.composerCascadeId?.(editorEl) || '';
+    let res;
+    try {
+      res = await ingestDocumentViaHost(file, conversationId);
+    } catch {
+      return { handled: false };
+    }
+    if (!res?.ok) {
+      if (res?.error && typeof hostNotify === 'function') {
+        hostNotify({ title: t('文档解析提示', 'Document compaction notice'), message: res.error, tag: 'agy-doc-compact' });
+      }
+      return { handled: false };
+    }
+    if (res.delivery === 'fallback_native' || !res.text) return { handled: false };
+    if (disposed || !docCompact) return { handled: false };
+    const canAttachNative = typeof nativeAttach === 'function'
+      && (supportedMimeTypes == null || !file.type || supportedMimeTypes.get?.(file.type) === true);
+    const { id, entry } = makeEntry(res.text, editor, box, {
+      kind: 'doc',
+      delivery: res.delivery,
+      fileName: res.fileName || file.name || 'document',
+      summary: res.summary || '',
+      docDir: res.docDir || '',
+      originalFile: canAttachNative ? file : null,
+      nativeAttach: canAttachNative ? nativeAttach : null
+    });
+    const value = { providerLabel: PROVIDER, itemValue: id, itemLabel: label(entry) };
+    const scope = { scopeItem: { case: 'dynamicContext', value: { ...value, uri: '', description: '' } } };
+    const item = typeof Wb === 'function' && commonSchemas?.ContextScopeItemSchema ? Wb(commonSchemas.ContextScopeItemSchema, scope) : scope;
+    if (insertVerified(editor, new Set([id]), () => Gy(editor, item))) return { handled: true, delivery: res.delivery };
+    return { handled: false };
+  }
+
+  function onDropCapture(event) {
+    const el = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
+    if (typeof el?.closest === 'function' && el.closest(ROOT)) lastDropTarget = el;
+  }
+
   document.addEventListener('keydown', onKeyDown, true);
   document.addEventListener('paste', onPaste, true);
+  document.addEventListener('drop', onDropCapture, true);
   globalThis.__agyLongPaste = {
     setOptions(opts = {}) {
       mode = ['chip', 'attachment', 'off'].includes(opts.mode) ? opts.mode : opts.enabled === true ? 'attachment' : 'off';
       threshold = [500, 1000, 2000, 4000].includes(opts.threshold) ? opts.threshold : 1000;
       language = opts.language || 'zh-CN';
+      if (Object.hasOwn(opts, 'docCompact')) docCompact = opts.docCompact === true;
+      if (typeof opts.request === 'function') hostRequest = opts.request;
+      if (typeof opts.notify === 'function') hostNotify = opts.notify;
     },
     get hasDrafts() { return pool.size !== 0; },
     provider: PROVIDER,
     renderMention,
     prepareOutgoingPayload,
     editorItems,
+    isCompactableDocument,
+    compactDocumentFile,
     originalForNode(node) { return pool.get(nodeId(node))?.text; },
     recoverSendFailure(text) { recover(text, t('发送失败，原文仍可复制', 'Send failed; copy the original here')); },
-    dispose() { disposed = true; document.removeEventListener('keydown', onKeyDown, true); document.removeEventListener('paste', onPaste, true); }
+    dispose() {
+      disposed = true;
+      lastDropTarget = null;
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('paste', onPaste, true);
+      document.removeEventListener('drop', onDropCapture, true);
+    }
   };
 })();

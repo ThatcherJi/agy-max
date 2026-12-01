@@ -43,7 +43,7 @@ export const MODULE_CATALOG = Object.freeze([
       'omniViewer', 'linkTarget', 'quickContextMenu', 'contextLimit',
       'betaThinkingTranslate', 'betaActivityTranslate', 'betaThinkingEngine', 'betaThinkingDisplay', 'betaThinkingTrigger',
       'betaComposerPredict', 'betaAiModel', 'betaAiTranslateModel', 'betaAiPredictModel',
-      'longPasteMode', 'longPasteThreshold',
+      'longPasteMode', 'longPasteThreshold', 'docCompact', 'docCompactInlineChars',
       'chatModeBeta', 'homeStudio'
     ]),
     clientHelpers: Object.freeze([]),

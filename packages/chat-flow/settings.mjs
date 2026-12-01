@@ -34,6 +34,8 @@ export const CHAT_FLOW_DEFAULTS = Object.freeze({
   betaAiPredictModel: '',
   longPasteMode: 'chip',
   longPasteThreshold: 1000,
+  docCompact: true,
+  docCompactInlineChars: 16000,
   chatModeBeta: false,
   homeStudio: false
 });
