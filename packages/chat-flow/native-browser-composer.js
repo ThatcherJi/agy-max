@@ -7,7 +7,7 @@
     const MAX_ATTACHMENTS = 8;
     const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
     const WINDOW_PREFS_KEY = 'agy.browserFloatingWindow.v1';
-    const DEFAULT_WIN_PREFS = { mode: 'minimized', width: 420, height: 540, rightOffset: 18, bottomOffset: 18 };
+    const DEFAULT_WIN_PREFS = { mode: 'minimized', width: 420, height: 540, rightOffset: 18, bottomOffset: 18, dockLeft: null, dockBottom: null };
     const MIN_WIN_WIDTH = 320;
     const MIN_WIN_HEIGHT = 300;
 
@@ -24,12 +24,16 @@
           const parsed = JSON.parse(raw);
           if (parsed && typeof parsed === 'object') {
             const mode = ['minimized', 'normal', 'maximized'].includes(parsed.mode) ? parsed.mode : 'minimized';
+            const hasDockLeft = parsed.dockLeft !== null && parsed.dockLeft !== undefined && Number.isFinite(Number(parsed.dockLeft));
+            const hasDockBottom = parsed.dockBottom !== null && parsed.dockBottom !== undefined && Number.isFinite(Number(parsed.dockBottom));
             return {
               mode,
               width: clampNum(parsed.width ?? DEFAULT_WIN_PREFS.width, MIN_WIN_WIDTH, 1600),
               height: clampNum(parsed.height ?? DEFAULT_WIN_PREFS.height, MIN_WIN_HEIGHT, 1400),
               rightOffset: clampNum(parsed.rightOffset ?? DEFAULT_WIN_PREFS.rightOffset, 8, 2400),
-              bottomOffset: clampNum(parsed.bottomOffset ?? DEFAULT_WIN_PREFS.bottomOffset, 8, 1600)
+              bottomOffset: clampNum(parsed.bottomOffset ?? DEFAULT_WIN_PREFS.bottomOffset, 8, 1600),
+              dockLeft: hasDockLeft ? Math.round(clampNum(parsed.dockLeft, 8, 3600)) : null,
+              dockBottom: hasDockBottom ? Math.round(clampNum(parsed.dockBottom, 8, 2400)) : null
             };
           }
         }
@@ -41,7 +45,10 @@
     let windowMode = windowPrefs.mode;
     let lastExpandedMode = windowMode === 'maximized' ? 'maximized' : 'normal';
     let windowDragCleanup = null;
+    let lastDragDownAt = 0;
     let suppressNextBackdropClickUntil = 0;
+    let suppressNextPillClickUntil = 0;
+    let dockDragging = false;
     let pinnedToBottom = true;
     let copiedCodeKey = '';
     let copiedCodeTimer = 0;
@@ -470,7 +477,7 @@
       return key ? `${targetCid}:${key}` : '';
     }
 
-    function resolvePaneDockStyle() {
+    function detectSplitBrowserPaneRect() {
       if (!doc || !win?.innerWidth || !win?.innerHeight) return null;
       const isSplitPaneRect = r => Boolean(
         r && r.width >= 260 && r.width <= win.innerWidth * 0.96 && r.height >= Math.max(200, win.innerHeight * 0.4)
@@ -481,43 +488,110 @@
         '[data-side-panel-open="true"]',
         '[data-aux-pane-open="true"]'
       ];
-      let pane = null;
       for (const sel of selectors) {
         const el = doc.querySelector?.(sel);
         const rect = el?.getBoundingClientRect?.();
-        if (isSplitPaneRect(rect)) {
-          pane = rect;
-          break;
+        if (isSplitPaneRect(rect)) return rect;
+      }
+      const anchors = [
+        '[data-tab-id^="browser__"][aria-selected="true"]',
+        '[data-testid="pane-titlebar-toolbar"]',
+        '[data-testid="toggle-aux-sidebar"]'
+      ];
+      for (const sel of anchors) {
+        let cur = doc.querySelector?.(sel)?.parentElement;
+        while (cur && cur !== doc.body) {
+          const r = cur.getBoundingClientRect?.();
+          if (isSplitPaneRect(r)) return r;
+          cur = cur.parentElement;
         }
       }
-      if (!pane) {
-        const anchors = [
-          '[data-tab-id^="browser__"][aria-selected="true"]',
-          '[data-testid="pane-titlebar-toolbar"]',
-          '[data-testid="toggle-aux-sidebar"]'
-        ];
-        for (const sel of anchors) {
-          let cur = doc.querySelector?.(sel)?.parentElement;
-          while (cur && cur !== doc.body) {
-            const r = cur.getBoundingClientRect?.();
-            if (isSplitPaneRect(r)) {
-              pane = r;
-              break;
-            }
-            cur = cur.parentElement;
-          }
-          if (pane) break;
-        }
+      return null;
+    }
+
+    function resolvePaneDockStyle() {
+      const vw = Number(win?.innerWidth || 0);
+      const vh = Number(win?.innerHeight || 0);
+      const pane = detectSplitBrowserPaneRect();
+      const threeLayer = getWcvBrowser()?.isThreeLayerStack === true;
+      const hasCustomDock = windowPrefs.dockLeft !== null && windowPrefs.dockBottom !== null;
+      if (hasCustomDock) {
+        const availW = vw > 0 ? vw : (pane?.width || 1280);
+        const availH = vh > 0 ? vh : 800;
+        const maxW = pane
+          ? Math.max(280, Math.min(580, Math.round(pane.width - 28)))
+          : Math.max(280, Math.min(580, Math.round(availW - 32)));
+        const left = Math.round(clampNum(windowPrefs.dockLeft, 8, Math.max(8, availW - maxW - 8)));
+        const bottom = Math.round(clampNum(windowPrefs.dockBottom, 8, Math.max(8, availH - 72)));
+        return {
+          left: `${left}px`,
+          bottom: `${bottom}px`,
+          width: `${maxW}px`,
+          transform: 'none'
+        };
       }
-      if (!pane) return null;
-      const maxW = Math.max(280, Math.min(580, Math.round(pane.width - 28)));
-      const centerX = Math.round(pane.left + pane.width / 2);
-      const bottomPx = Math.max(16, Math.round(win.innerHeight - pane.bottom + 18));
+      if (!threeLayer) {
+        if (!pane) return null;
+        const maxW = Math.max(280, Math.min(580, Math.round(pane.width - 28)));
+        const centerX = Math.round(pane.left + pane.width / 2);
+        const bottomPx = Math.max(16, Math.round(vh - pane.bottom + 18));
+        return {
+          left: `${centerX}px`,
+          bottom: `${bottomPx}px`,
+          width: `${maxW}px`,
+          transform: 'translateX(-50%)'
+        };
+      }
+      const effVw = vw || 1280;
+      const effVh = vh || 800;
+      const reg = pane || { left: 0, right: effVw, top: 44, bottom: effVh, width: effVw };
+      const regRight = Number.isFinite(reg.right) ? reg.right : (reg.left + reg.width);
+      const maxW = Math.max(280, Math.min(580, Math.round(reg.width - 28)));
+      const baseBottom = Math.max(16, Math.round(effVh - reg.bottom + 18));
+      const nativeBarReserve = 400;
+      const clearWidth = reg.width - nativeBarReserve - 20;
+      if (clearWidth >= 460) {
+        const width = Math.min(maxW, Math.round(clearWidth));
+        const left = Math.round(clampNum(
+          reg.left + 20 + Math.max(0, (clearWidth - width) / 2),
+          8,
+          Math.max(8, regRight - nativeBarReserve - width)
+        ));
+        return {
+          left: `${left}px`,
+          bottom: `${baseBottom}px`,
+          width: `${width}px`,
+          transform: 'none'
+        };
+      }
+      const centerX = Math.round(reg.left + reg.width / 2);
       return {
         left: `${centerX}px`,
-        bottom: `${bottomPx}px`,
+        bottom: `${baseBottom + 62}px`,
         width: `${maxW}px`,
         transform: 'translateX(-50%)'
+      };
+    }
+
+    function resolveBottomPillStyle() {
+      const vw = Number(win?.innerWidth || 1280);
+      const vh = Number(win?.innerHeight || 800);
+      const pane = detectSplitBrowserPaneRect();
+      if (windowPrefs.dockLeft !== null && windowPrefs.dockBottom !== null) {
+        const left = Math.round(clampNum(windowPrefs.dockLeft, 8, Math.max(8, vw - 180)));
+        const bottom = Math.round(clampNum(windowPrefs.dockBottom, 8, Math.max(8, vh - 54)));
+        return {
+          left: `${left}px`,
+          bottom: `${bottom}px`,
+          transform: 'none'
+        };
+      }
+      const baseLeft = Math.round(clampNum((pane?.left || 0) + 20, 12, Math.max(12, vw - 220)));
+      const baseBottom = pane ? Math.max(16, Math.round(vh - pane.bottom + 20)) : 20;
+      return {
+        left: `${baseLeft}px`,
+        bottom: `${baseBottom}px`,
+        transform: 'none'
       };
     }
 
@@ -608,15 +682,124 @@
     }
 
     function clearWindowDrag() {
+      dockDragging = false;
       if (windowDragCleanup) {
         try { windowDragCleanup(); } catch {}
         windowDragCleanup = null;
       }
     }
 
+    function resetDockPosition(e) {
+      e?.preventDefault?.();
+      e?.stopPropagation?.();
+      windowPrefs.dockLeft = null;
+      windowPrefs.dockBottom = null;
+      saveWindowPrefs();
+      emitUi();
+    }
+
+    function startDockDrag(e, { kind = 'dock', allowButtonOrigin = false } = {}) {
+      if (!e || e.button > 0) return;
+      const now = Date.now();
+      if (e.type === 'mousedown' && now - lastDragDownAt < 80) return;
+      const isHandle = Boolean(e.target?.closest?.('[data-drag-handle="true"]'));
+      if (!isHandle && !allowButtonOrigin && e.target?.closest?.('button,a,input,textarea,[data-no-drag="true"],[data-testid="agy-browser-composer-input-slot"]')) {
+        return;
+      }
+      if (allowButtonOrigin && e.target?.closest?.('[data-no-drag="true"]')) return;
+      lastDragDownAt = now;
+      if (isHandle || !allowButtonOrigin) {
+        e.preventDefault?.();
+        e.stopPropagation?.();
+      }
+      clearWindowDrag();
+      const vw = Number(win?.innerWidth || 1280);
+      const vh = Number(win?.innerHeight || 800);
+      const startX = Number(e.clientX || 0);
+      const startY = Number(e.clientY || 0);
+      const hostEl = e.currentTarget?.closest?.('.agy-bc-dock, .agy-bc-bottom-pill-row') || e.currentTarget || null;
+      const rect = typeof hostEl?.getBoundingClientRect === 'function' ? hostEl.getBoundingClientRect() : null;
+      let startLeft = 0;
+      let startBottom = 18;
+      let elWidth = kind === 'pill' ? 180 : Math.min(580, Math.max(280, vw - 32));
+      let elHeight = kind === 'pill' ? 38 : 52;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        startLeft = rect.left;
+        startBottom = vh - rect.bottom;
+        elWidth = rect.width;
+        elHeight = rect.height;
+      } else {
+        const style = kind === 'pill' ? resolveBottomPillStyle() : resolvePaneDockStyle();
+        if (style) {
+          const parsedW = parseFloat(style.width);
+          if (Number.isFinite(parsedW) && parsedW > 0) elWidth = parsedW;
+          const parsedL = parseFloat(style.left);
+          if (Number.isFinite(parsedL)) {
+            startLeft = String(style.transform || '').includes('-50%') ? (parsedL - elWidth / 2) : parsedL;
+          } else {
+            startLeft = Math.round((vw - elWidth) / 2);
+          }
+          const parsedB = parseFloat(style.bottom);
+          if (Number.isFinite(parsedB)) startBottom = parsedB;
+        } else {
+          startLeft = Math.round((vw - elWidth) / 2);
+          startBottom = 18;
+        }
+      }
+      const threshold = allowButtonOrigin && !isHandle ? 4 : 2;
+      const minLeft = 8;
+      const maxLeft = Math.max(minLeft, vw - elWidth - 8);
+      const minBottom = 8;
+      const maxBottom = Math.max(minBottom, vh - elHeight - 44);
+      let moved = false;
+      try {
+        if (e.pointerId != null && typeof e.currentTarget?.setPointerCapture === 'function') {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }
+      } catch {}
+      const onMove = ev => {
+        const dx = Number(ev?.clientX || 0) - startX;
+        const dy = Number(ev?.clientY || 0) - startY;
+        if (!moved && Math.abs(dx) < threshold && Math.abs(dy) < threshold) return;
+        if (!moved) {
+          moved = true;
+          dockDragging = true;
+        }
+        windowPrefs.dockLeft = Math.round(clampNum(startLeft + dx, minLeft, maxLeft));
+        windowPrefs.dockBottom = Math.round(clampNum(startBottom - dy, minBottom, maxBottom));
+        emitUi();
+      };
+      const onEnd = () => {
+        if (moved) {
+          suppressNextBackdropClickUntil = Date.now() + 260;
+          suppressNextPillClickUntil = Date.now() + 260;
+          saveWindowPrefs();
+        }
+        clearWindowDrag();
+        emitUi();
+      };
+      win?.addEventListener?.('pointermove', onMove, true);
+      win?.addEventListener?.('mousemove', onMove, true);
+      win?.addEventListener?.('pointerup', onEnd, true);
+      win?.addEventListener?.('pointercancel', onEnd, true);
+      win?.addEventListener?.('mouseup', onEnd, true);
+      win?.addEventListener?.('blur', onEnd);
+      windowDragCleanup = () => {
+        win?.removeEventListener?.('pointermove', onMove, true);
+        win?.removeEventListener?.('mousemove', onMove, true);
+        win?.removeEventListener?.('pointerup', onEnd, true);
+        win?.removeEventListener?.('pointercancel', onEnd, true);
+        win?.removeEventListener?.('mouseup', onEnd, true);
+        win?.removeEventListener?.('blur', onEnd);
+      };
+    }
+
     function startWindowDrag(e) {
       if (windowMode !== 'normal' || !e || e.button > 0) return;
+      const now = Date.now();
+      if (e.type === 'mousedown' && now - lastDragDownAt < 80) return;
       if (e.target?.closest?.('button,a,input,textarea,[data-no-drag="true"]')) return;
+      lastDragDownAt = now;
       e.preventDefault?.();
       e.stopPropagation?.();
       clearWindowDrag();
@@ -797,8 +980,13 @@
         .agy-bc-dot[data-tone="unread"]{background:var(--success,#10b981)}
         @keyframes agy-bc-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.55;transform:scale(.88)}}
         @keyframes agy-bc-rise{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:none}}
-        .agy-bc-bottom-pill-row{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:2147482850;display:inline-flex;align-items:center;gap:4px;max-width:calc(100vw - 32px);height:38px;padding:0 6px 0 12px;border-radius:9999px;border:0;background:rgba(255,255,255,.96);color:var(--foreground);backdrop-filter:blur(16px) saturate(145%);-webkit-backdrop-filter:blur(16px) saturate(145%);box-shadow:0 4px 18px rgba(60,64,67,.16),0 1px 4px rgba(60,64,67,.08);animation:agy-bc-rise 130ms cubic-bezier(.16,1,.3,1) both}
+        .agy-bc-bottom-pill-row{position:fixed;left:20px;bottom:20px;z-index:2147482850;-webkit-app-region:no-drag;app-region:no-drag;display:inline-flex;align-items:center;gap:4px;max-width:calc(100vw - 32px);height:38px;padding:0 6px 0 8px;border-radius:9999px;border:0;background:rgba(255,255,255,.96);color:var(--foreground);backdrop-filter:blur(16px) saturate(145%);-webkit-backdrop-filter:blur(16px) saturate(145%);box-shadow:0 4px 18px rgba(60,64,67,.16),0 1px 4px rgba(60,64,67,.08);animation:agy-bc-rise 130ms cubic-bezier(.16,1,.3,1) both;touch-action:none;user-select:none}
+        .agy-bc-bottom-pill-row[data-dragging="true"]{cursor:grabbing;box-shadow:0 10px 28px rgba(60,64,67,.24),0 2px 8px rgba(60,64,67,.12)}
         html.dark .agy-bc-bottom-pill-row,[data-theme="dark"] .agy-bc-bottom-pill-row{border:1px solid rgba(255,255,255,.11);background:rgba(28,29,34,.92);box-shadow:0 10px 28px -4px rgba(0,0,0,.48)}
+        .agy-bc-drag-handle{display:inline-flex;align-items:center;justify-content:center;width:18px;height:26px;padding:0;border:0;border-radius:9999px;background:transparent;color:var(--muted-foreground);opacity:.5;cursor:grab;user-select:none;touch-action:none;-webkit-app-region:no-drag;app-region:no-drag;flex-shrink:0;transition:opacity 120ms ease,background-color 120ms ease,color 120ms ease}
+        .agy-bc-drag-handle:hover{opacity:.95;background:color-mix(in srgb,var(--foreground) 7%,transparent);color:var(--foreground)}
+        .agy-bc-drag-handle:active{cursor:grabbing;opacity:1}
+        .agy-bc-drag-handle svg{width:12px;height:14px;display:block;flex-shrink:0}
         .agy-bc-bottom-pill{display:inline-flex;align-items:center;gap:8px;height:100%;padding:0 6px 0 0;border:0;background:transparent;color:var(--foreground);font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;white-space:nowrap;outline:none}
         .agy-bc-bottom-expand{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:0;border-radius:9999px;background:transparent;color:var(--muted-foreground);cursor:pointer;outline:none;transition:background-color 120ms ease,color 120ms ease}
         .agy-bc-bottom-expand:hover,.agy-bc-bottom-expand:focus-visible{background:color-mix(in srgb,var(--foreground) 8%,transparent);color:var(--foreground)}
@@ -868,7 +1056,7 @@
         .agy-bc-win[data-mode="normal"] .agy-bc-resize[data-dir="nw"]::after{content:"";position:absolute;top:5px;left:5px;width:6px;height:6px;border-top:1.5px solid color-mix(in srgb,var(--muted-foreground) 45%,transparent);border-left:1.5px solid color-mix(in srgb,var(--muted-foreground) 45%,transparent);border-top-left-radius:2px}
         .agy-bc-kbd{font-size:10.5px;font-weight:500;color:var(--muted-foreground);opacity:.72;padding-left:2px}
         .agy-bc-backdrop{position:fixed;inset:0;z-index:2147482900;background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;-webkit-app-region:no-drag;app-region:no-drag}
-        .agy-bc-dock{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);width:min(580px,calc(100vw - 32px));max-width:calc(100vw - 24px);display:flex;flex-direction:column;gap:7px;box-sizing:border-box;pointer-events:none}
+        .agy-bc-dock{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);width:min(580px,calc(100vw - 32px));max-width:calc(100vw - 24px);display:flex;flex-direction:column;gap:7px;box-sizing:border-box;pointer-events:none;-webkit-app-region:no-drag;app-region:no-drag}
         .agy-bc-dock > *{pointer-events:auto}
         .agy-bc-stack-pill{border-radius:14px;border:1px solid var(--border,rgba(0,0,0,.1));background:var(--card,var(--background,#fff));color:var(--foreground);box-shadow:0 4px 16px rgba(0,0,0,.09);animation:agy-bc-rise 130ms cubic-bezier(.16,1,.3,1) both}
         .agy-bc-reply{padding:8px 12px;font-size:12px;line-height:1.45;color:var(--secondary-foreground);cursor:pointer}
@@ -891,7 +1079,9 @@
         .agy-bc-thumb-del{position:absolute;top:2px;right:2px;width:16px;height:16px;padding:0;border:0;border-radius:9999px;background:rgba(15,23,42,.72);color:#fff;font-size:11px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
         .agy-bc-thumb-del:hover{background:var(--error,#ef4444)}
         .agy-bc-error{padding:6px 12px;border-radius:12px;background:color-mix(in srgb,var(--error,#ef4444) 10%,var(--card,#fff));border:1px solid color-mix(in srgb,var(--error,#ef4444) 24%,transparent);font-size:12px;line-height:1.4;color:var(--error,#ef4444)}
-        .agy-bc-pill{width:100%;min-height:48px;padding:6px 8px 6px 12px;border-radius:9999px;border:0;background:var(--card,var(--background,#fff));color:var(--foreground);backdrop-filter:blur(20px) saturate(145%);-webkit-backdrop-filter:blur(20px) saturate(145%);box-shadow:0 4px 20px rgba(0,0,0,.12),0 1px 4px rgba(0,0,0,.06);display:flex;align-items:center;gap:4px;box-sizing:border-box;animation:agy-bc-rise 140ms cubic-bezier(.16,1,.3,1) both;transition:border-radius 140ms ease,box-shadow 160ms ease}
+        .agy-bc-pill{width:100%;min-height:48px;padding:6px 8px 6px 10px;border-radius:9999px;border:0;background:var(--card,var(--background,#fff));color:var(--foreground);backdrop-filter:blur(20px) saturate(145%);-webkit-backdrop-filter:blur(20px) saturate(145%);box-shadow:0 4px 20px rgba(0,0,0,.12),0 1px 4px rgba(0,0,0,.06);display:flex;align-items:center;gap:4px;box-sizing:border-box;-webkit-app-region:no-drag;app-region:no-drag;animation:agy-bc-rise 140ms cubic-bezier(.16,1,.3,1) both;transition:border-radius 140ms ease,box-shadow 160ms ease}
+        .agy-bc-pill[data-draggable="true"]{cursor:grab}
+        .agy-bc-pill[data-dragging="true"]{cursor:grabbing;box-shadow:0 12px 32px rgba(0,0,0,.2),0 2px 8px rgba(0,0,0,.1)}
         .agy-bc-pill[data-multiline="true"]{border-radius:24px;align-items:flex-end;padding-top:8px;padding-bottom:8px}
         html.dark .agy-bc-pill{border:1px solid var(--border,rgba(255,255,255,.1));box-shadow:0 10px 32px rgba(0,0,0,.48)}
         .agy-bc-pill:focus-within{box-shadow:0 8px 26px rgba(0,0,0,.16),0 2px 6px rgba(0,0,0,.08)}
@@ -1113,12 +1303,21 @@
         emitUi();
         return true;
       }
-      const ok = await dispatchPayload(cid, text, media, { fromQueue: false });
-      if (ok && textOverride === null) {
+      const prevDraft = textOverride === null ? raw : '';
+      if (textOverride === null) {
         draftsByCid.set(cid, '');
-        revokeMediaList(media);
         attachmentsByCid.set(cid, []);
         emitUi();
+      }
+      const ok = await dispatchPayload(cid, text, media, { fromQueue: false });
+      if (textOverride === null) {
+        if (ok) {
+          revokeMediaList(media);
+        } else {
+          if (!draftsByCid.get(cid) && prevDraft) draftsByCid.set(cid, prevDraft);
+          if (!getAttachments(cid).length && media.length) attachmentsByCid.set(cid, media);
+          emitUi();
+        }
       }
       return ok;
     }
@@ -1253,18 +1452,41 @@
           : st.hasUnread
             ? uiText('查看主对话新回复', 'New reply')
             : uiText('问问主对话…', 'Ask main chat...');
-      const dockStyle = resolvePaneDockStyle();
-      const pillStyle = dockStyle ? { left: dockStyle.left, bottom: dockStyle.bottom, transform: dockStyle.transform } : undefined;
+      const pillStyle = resolveBottomPillStyle();
       return h('div', {
         className: 'agy-bc-bottom-pill-row',
-        style: pillStyle
+        'data-testid': 'agy-browser-bottom-pill-row',
+        'data-dragging': dockDragging ? 'true' : 'false',
+        style: pillStyle,
+        onPointerDown: e => startDockDrag(e, { kind: 'pill', allowButtonOrigin: true }),
+        onMouseDown: e => startDockDrag(e, { kind: 'pill', allowButtonOrigin: true })
       },
+        h('span', {
+          className: 'agy-bc-drag-handle',
+          'data-drag-handle': 'true',
+          'data-testid': 'agy-browser-bottom-pill-drag',
+          title: uiText('拖动位置（双击重置）', 'Drag to move (double-click to reset)'),
+          'aria-hidden': 'true',
+          onDoubleClick: resetDockPosition
+        }, renderSvg([
+          ['circle', { cx: 9, cy: 7, r: 1.2, fill: 'currentColor', stroke: 'none' }],
+          ['circle', { cx: 15, cy: 7, r: 1.2, fill: 'currentColor', stroke: 'none' }],
+          ['circle', { cx: 9, cy: 12, r: 1.2, fill: 'currentColor', stroke: 'none' }],
+          ['circle', { cx: 15, cy: 12, r: 1.2, fill: 'currentColor', stroke: 'none' }],
+          ['circle', { cx: 9, cy: 17, r: 1.2, fill: 'currentColor', stroke: 'none' }],
+          ['circle', { cx: 15, cy: 17, r: 1.2, fill: 'currentColor', stroke: 'none' }]
+        ], 12, 0)),
         h('button', {
           type: 'button',
           className: 'agy-bc-bottom-pill',
           'data-testid': 'agy-browser-floating-pill',
-          title: uiText('点击输入主对话 (Alt+/)', 'Open quick chat pill (Alt+/)'),
+          title: uiText('点击输入主对话 (Alt+/)，按住可拖动位置', 'Click to ask main chat (Alt+/), drag to move'),
           onClick: e => {
+            if (Date.now() < suppressNextPillClickUntil) {
+              e?.preventDefault?.();
+              e?.stopPropagation?.();
+              return;
+            }
             e?.preventDefault?.();
             e?.stopPropagation?.();
             openPanel({ mode: 'minimized' });
@@ -1275,10 +1497,16 @@
         h('button', {
           type: 'button',
           className: 'agy-bc-bottom-expand',
+          'data-no-drag': 'true',
           'data-testid': 'agy-browser-pill-expand',
           title: uiText('展开主对话小窗', 'Open main chat window'),
           'aria-label': uiText('展开主对话小窗', 'Open main chat window'),
           onClick: e => {
+            if (Date.now() < suppressNextPillClickUntil) {
+              e?.preventDefault?.();
+              e?.stopPropagation?.();
+              return;
+            }
             e?.preventDefault?.();
             e?.stopPropagation?.();
             openPanel({ mode: lastExpandedMode });
@@ -1957,6 +2185,10 @@
             'data-testid': 'agy-browser-floating-composer',
             'data-multiline': isMultiline ? 'true' : 'false',
             'data-drag': dragActive ? 'true' : 'false',
+            'data-draggable': compactChrome ? 'false' : 'true',
+            'data-dragging': !compactChrome && dockDragging ? 'true' : 'false',
+            onPointerDown: compactChrome ? undefined : e => startDockDrag(e, { kind: 'dock' }),
+            onMouseDown: compactChrome ? undefined : e => startDockDrag(e, { kind: 'dock' }),
             onDragOver: e => {
               if (e?.dataTransfer?.types && [...e.dataTransfer.types].includes('Files')) {
                 e.preventDefault?.();
@@ -1998,6 +2230,21 @@
               }
             }),
             h('div', { className: 'agy-bc-pill-left' },
+              !compactChrome && h('span', {
+                className: 'agy-bc-drag-handle',
+                'data-drag-handle': 'true',
+                'data-testid': 'agy-browser-pill-drag-handle',
+                title: uiText('拖动胶囊位置（双击重置）', 'Drag pill position (double-click to reset)'),
+                'aria-label': uiText('拖动胶囊位置', 'Drag pill position'),
+                onDoubleClick: resetDockPosition
+              }, renderSvg([
+                ['circle', { cx: 9, cy: 7, r: 1.2, fill: 'currentColor', stroke: 'none' }],
+                ['circle', { cx: 15, cy: 7, r: 1.2, fill: 'currentColor', stroke: 'none' }],
+                ['circle', { cx: 9, cy: 12, r: 1.2, fill: 'currentColor', stroke: 'none' }],
+                ['circle', { cx: 15, cy: 12, r: 1.2, fill: 'currentColor', stroke: 'none' }],
+                ['circle', { cx: 9, cy: 17, r: 1.2, fill: 'currentColor', stroke: 'none' }],
+                ['circle', { cx: 15, cy: 17, r: 1.2, fill: 'currentColor', stroke: 'none' }]
+              ], 12, 0)),
               !compactChrome && h('button', {
                 type: 'button',
                 className: 'agy-bc-status-pill',

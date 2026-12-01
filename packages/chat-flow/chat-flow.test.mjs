@@ -2247,3 +2247,176 @@ test('maximized browser ignores narrow left toolbars so floating window sits bot
   assert.equal(winNode.props.style.left, '162px', 'Floating window must drag freely across entire viewport width');
   composer.dispose();
 });
+
+test('browser floating capsule avoids native bottom-right bar on three-layer stack and supports free drag, persistence, and reset', () => {
+  const storageMap = new Map();
+  const winListeners = new Map();
+  const bodyChildren = [];
+  const head = { children: [], appendChild(el) { this.children.push(el); } };
+  let splitPaneRect = null;
+  const makeEl = tag => ({
+    tagName: String(tag).toUpperCase(), attrs: new Map(), dataset: {}, children: [], style: {}, isConnected: true,
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }, getAttribute(k) { return this.attrs.get(k) ?? null; },
+    appendChild(c) { c.parentElement = this; c.isConnected = true; this.children.push(c); return c; },
+    remove() {
+      this.isConnected = false;
+      if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(x => x !== this);
+    }
+  });
+  const renderedRoots = new Map();
+  let curSlots = [], slotIdx = 0;
+  const hookMap = new Map();
+  const createInstance = (innerWidth = 1400, innerHeight = 800) => {
+    renderedRoots.clear();
+    hookMap.clear();
+    bodyChildren.length = 0;
+    head.children.length = 0;
+    winListeners.clear();
+    const ctx = vm.createContext({
+      document: {
+        head,
+        body: { children: bodyChildren, appendChild(el) { el.parentElement = this; el.isConnected = true; bodyChildren.push(el); return el; } },
+        createElement: makeEl,
+        querySelector: sel => (sel === '[data-testid="aux-pane"]' && splitPaneRect ? { getBoundingClientRect: () => splitPaneRect } : null),
+        querySelectorAll: () => [],
+        addEventListener() {},
+        removeEventListener() {}
+      },
+      localStorage: {
+        getItem: k => storageMap.get(k) ?? null,
+        setItem: (k, v) => storageMap.set(k, String(v))
+      },
+      window: {
+        innerWidth,
+        innerHeight,
+        addEventListener(type, fn) { winListeners.set(type, fn); },
+        removeEventListener(type) { winListeners.delete(type); },
+        electronNative: {
+          wcvBrowser: {
+            isThreeLayerStack: true,
+            setPortalOverlayOpen: () => Promise.resolve(),
+            setOverlayActive: () => Promise.resolve(),
+            focusHub: () => Promise.resolve(),
+            onZOrderChanged: () => () => {},
+            onGuestEvent: () => () => {}
+          }
+        }
+      },
+      React: {
+        createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter(x => x !== false && x !== null && x !== undefined) }),
+        useReducer: (fn, init) => { if (!curSlots[slotIdx]) curSlots[slotIdx] = init; const i = slotIdx++; return [curSlots[i], () => { curSlots[i] = fn(curSlots[i]); }]; },
+        useState: init => { if (!curSlots[slotIdx]) curSlots[slotIdx] = init; const i = slotIdx++; return [curSlots[i], v => { curSlots[i] = typeof v === 'function' ? v(curSlots[i]) : v; }]; },
+        useRef: init => { if (!curSlots[slotIdx]) curSlots[slotIdx] = { current: init }; return curSlots[slotIdx++]; },
+        useEffect: () => {}
+      },
+      ReactDOM: { createRoot: el => ({ render: vnode => renderedRoots.set(el, { vnode }), unmount: () => renderedRoots.delete(el) }) },
+      setTimeout, clearTimeout, setInterval: () => 99, clearInterval: () => {}
+    });
+    vm.runInContext(browserComposerSource, ctx);
+    return ctx.__agyCreateBrowserComposer({
+      options: () => ({ enabled: true, language: 'zh-CN', browserFloatingComposer: true, browserFloatingAutoOpen: false }),
+      uiText: (zh, en) => zh || en,
+      currentId: () => 'main-drag',
+      adapter: {
+        browserPanelState: () => ({ isOpen: true, isBrowser: true, isMaximized: !splitPaneRect, cascadeId: 'main-drag', tabId: 'browser__1', tabKey: 'cascadeId:main-drag::browser__1', url: 'https://github.com/', title: 'GitHub' }),
+        executionState: () => ({ conversationId: 'main-drag', status: 1 }),
+        store: () => null
+      }
+    });
+  };
+  const expand = v => (!v || typeof v !== 'object')
+    ? v
+    : (typeof v.type === 'function' ? (() => { if (!hookMap.has(v.type)) hookMap.set(v.type, []); curSlots = hookMap.get(v.type); slotIdx = 0; return expand(v.type(v.props || {})); })() : { ...v, children: (v.children || []).map(expand) });
+  const findById = (n, id) => (!n || typeof n !== 'object') ? null : (n.props?.['data-testid'] === id ? n : (n.children || []).map(c => findById(c, id)).find(Boolean) || null);
+
+  // 1. Wide maximized three-layer browser: capsule stays left of the rightmost 400px native bar, collapsed pill anchors bottom-left
+  const composer = createInstance(1400, 800);
+  composer.sync({ enabled: true, autoOpen: false });
+  const bottomHost = bodyChildren.find(c => c.dataset?.agyPowertoolsRoot === 'browser-composer-bottom');
+  let bottomTree = expand(renderedRoots.get(bottomHost)?.vnode);
+  const bottomRow = findById(bottomTree, 'agy-browser-bottom-pill-row');
+  assert.equal(bottomRow.props.style.left, '20px', 'Collapsed bottom pill anchors bottom-left away from native bar');
+  assert.equal(bottomRow.props.style.bottom, '20px');
+
+  composer.open({ mode: 'minimized' });
+  const host = bodyChildren.find(c => c.dataset?.agyPowertoolsRoot === 'browser-composer');
+  let tree = expand(renderedRoots.get(host)?.vnode);
+  let dock = tree.children.find(c => c?.props?.className === 'agy-bc-dock');
+  const defaultLeft = parseFloat(dock.props.style.left);
+  const defaultWidth = parseFloat(dock.props.style.width);
+  assert.ok(defaultLeft + defaultWidth <= 1000, `Default capsule right edge (${defaultLeft + defaultWidth}) must stay clear of 400px native right bar`);
+  assert.equal(dock.props.style.bottom, '18px');
+
+  // 2. Drag capsule left/up via its drag handle -> updates left & bottom and persists across reload!
+  const pill = findById(tree, 'agy-browser-floating-composer');
+  const dragHandle = findById(tree, 'agy-browser-pill-drag-handle');
+  assert.ok(dragHandle, 'Floating capsule must render a dedicated drag grip handle');
+  pill.props.onPointerDown({
+    type: 'pointerdown',
+    button: 0,
+    clientX: defaultLeft + 16,
+    clientY: 750,
+    target: { closest: sel => (sel.includes('data-drag-handle') ? {} : null) },
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  winListeners.get('pointermove')({ clientX: defaultLeft - 84, clientY: 550 });
+  winListeners.get('pointerup')({});
+  tree = expand(renderedRoots.get(host)?.vnode);
+  dock = tree.children.find(c => c?.props?.className === 'agy-bc-dock');
+  assert.equal(dock.props.style.left, `${defaultLeft - 100}px`, 'Capsule must move horizontally by -100px');
+  assert.equal(dock.props.style.bottom, '218px', 'Capsule must move vertically up by 200px');
+  assert.equal(dock.props.style.transform, 'none');
+  composer.dispose();
+
+  // 3. Reload restores dragged capsule coordinates, and double-click on drag handle resets to smart default
+  const reloaded = createInstance(1400, 800);
+  reloaded.sync({ enabled: true, autoOpen: false });
+  reloaded.open({ mode: 'minimized' });
+  const reloadedHost = bodyChildren.find(c => c.dataset?.agyPowertoolsRoot === 'browser-composer');
+  let reloadedTree = expand(renderedRoots.get(reloadedHost)?.vnode);
+  let reloadedDock = reloadedTree.children.find(c => c?.props?.className === 'agy-bc-dock');
+  assert.equal(reloadedDock.props.style.left, `${defaultLeft - 100}px`);
+  assert.equal(reloadedDock.props.style.bottom, '218px');
+
+  findById(reloadedTree, 'agy-browser-pill-drag-handle').props.onDoubleClick({ preventDefault() {}, stopPropagation() {} });
+  reloadedTree = expand(renderedRoots.get(reloadedHost)?.vnode);
+  reloadedDock = reloadedTree.children.find(c => c?.props?.className === 'agy-bc-dock');
+  assert.equal(reloadedDock.props.style.left, `${defaultLeft}px`, 'Double-click drag handle resets horizontal position');
+  assert.equal(reloadedDock.props.style.bottom, '18px', 'Double-click drag handle resets vertical position');
+
+  // 4. Dragging collapsed bottom pill moves it cleanly without accidentally triggering click-open
+  reloaded.close();
+  const collapsedHost = bodyChildren.find(c => c.dataset?.agyPowertoolsRoot === 'browser-composer-bottom');
+  let collapsedTree = expand(renderedRoots.get(collapsedHost)?.vnode);
+  const collapsedRow = findById(collapsedTree, 'agy-browser-bottom-pill-row');
+  collapsedRow.props.onPointerDown({
+    type: 'pointerdown',
+    button: 0,
+    clientX: 40,
+    clientY: 760,
+    target: { closest: () => null },
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  winListeners.get('pointermove')({ clientX: 240, clientY: 660 });
+  winListeners.get('pointerup')({});
+  collapsedTree = expand(renderedRoots.get(collapsedHost)?.vnode);
+  assert.equal(findById(collapsedTree, 'agy-browser-bottom-pill-row').props.style.left, '220px');
+  assert.equal(findById(collapsedTree, 'agy-browser-bottom-pill-row').props.style.bottom, '120px');
+  findById(collapsedTree, 'agy-browser-floating-pill').props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(reloaded.openState, false, 'Trailing click immediately after dragging bottom pill must not open overlay');
+  reloaded.dispose();
+
+  // 5. Narrow split pane on three-layer stack lifts default capsule cleanly above the native bottom bar
+  storageMap.clear();
+  splitPaneRect = { left: 560, right: 1200, top: 40, bottom: 800, width: 640, height: 760 };
+  const splitComp = createInstance(1200, 800);
+  splitComp.sync({ enabled: true, autoOpen: false });
+  splitComp.open({ mode: 'minimized' });
+  const splitHost = bodyChildren.find(c => c.dataset?.agyPowertoolsRoot === 'browser-composer');
+  const splitTree = expand(renderedRoots.get(splitHost)?.vnode);
+  const splitDock = splitTree.children.find(c => c?.props?.className === 'agy-bc-dock');
+  assert.equal(splitDock.props.style.bottom, '80px', 'Narrow split pane lifts capsule cleanly above native bottom bar');
+  splitComp.dispose();
+});
