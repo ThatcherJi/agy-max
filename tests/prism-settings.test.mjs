@@ -455,21 +455,28 @@ test('prism-panels.js renders CategoryFilter, ScenePresetBar, Optics, and Workbe
     JSON.parse(JSON.stringify(SCENE_PRESETS))
   );
 
-  // Category filter
+  // Category filter (left-nav grouped categories + version footer)
   let pickedCategory = '';
   const catTree = h.render(h.panels.SettingsCategoryFilter, {
-    value: 'updates',
+    value: 'optics',
+    version: '1.4.4',
     onChange: next => { pickedCategory = next; }
   });
   assert.equal(h.findByTestId(catTree, 'agy-settings-cat-all'), null);
-  for (const cat of ['updates', 'optics', 'workbench', 'context', 'thought', 'telemetry', 'accounts', 'beta']) {
+  for (const cat of ['optics', 'sidebar', 'workbench', 'context', 'thought', 'telemetry', 'accounts', 'beta']) {
     const btn = h.findByTestId(catTree, `agy-settings-cat-${cat}`);
     assert.ok(btn, `Missing category button ${cat}`);
   }
-  assert.equal(h.findByTestId(catTree, 'agy-settings-cat-context').children[0], '上下文与缓存');
-  assert.equal(h.findByTestId(catTree, 'agy-settings-cat-beta').children[0], '数据');
+  assert.equal(h.collectText(h.findByTestId(catTree, 'agy-settings-cat-optics')), '外观与视觉');
+  assert.equal(h.collectText(h.findByTestId(catTree, 'agy-settings-cat-sidebar')), '侧栏与导航');
+  assert.equal(h.collectText(h.findByTestId(catTree, 'agy-settings-cat-workbench')), '对话与输入');
+  assert.equal(h.collectText(h.findByTestId(catTree, 'agy-settings-cat-context')), '上下文与瘦身');
+  assert.equal(h.collectText(h.findByTestId(catTree, 'agy-settings-cat-beta')), '备份与关于');
+  assert.ok(h.findByTestId(catTree, 'agy-settings-aside-version'));
   h.findByTestId(catTree, 'agy-settings-cat-thought').props.onClick();
   assert.equal(pickedCategory, 'thought');
+  h.findByTestId(catTree, 'agy-settings-aside-version').props.onClick();
+  assert.equal(pickedCategory, 'beta');
 
   // Scene preset bar applies in <10ms
   const presetTree = h.render(h.panels.ScenePresetBar);
@@ -479,14 +486,14 @@ test('prism-panels.js renders CategoryFilter, ScenePresetBar, Optics, and Workbe
   assert.ok(elapsed < 10, `Preset click took ${elapsed}ms`);
   assert.deepEqual(JSON.parse(JSON.stringify(h.changes.at(-1))), JSON.parse(JSON.stringify(SCENE_PRESETS.ultra)));
 
-  // Keyboard navigation on SettingsCategoryFilter
+  // Keyboard navigation on SettingsCategoryFilter (supports both ArrowDown and ArrowRight)
   const focusCalls = [];
-  catTree.props && h.findByTestId(catTree, 'agy-settings-cat-updates').props.onKeyDown({
-    key: 'ArrowRight',
+  h.findByTestId(catTree, 'agy-settings-cat-optics').props.onKeyDown({
+    key: 'ArrowDown',
     preventDefault() {},
     currentTarget: { parentElement: { children: [{ focus() { focusCalls.push(0); } }, { focus() { focusCalls.push(1); } }] } }
   });
-  assert.equal(pickedCategory, 'optics');
+  assert.equal(pickedCategory, 'sidebar');
   assert.deepEqual(focusCalls, [1]);
 
   // Keyboard navigation with hiddenCategories: ['thought'] skips hidden tab & never goes out of bounds
@@ -521,12 +528,20 @@ test('prism-panels.js renders CategoryFilter, ScenePresetBar, Optics, and Workbe
     onChange: next => { hiddenPicked = next; }
   });
   h.findByTestId(filteredTelemetryTree, 'agy-settings-cat-telemetry').props.onKeyDown({
-    key: 'ArrowLeft',
+    key: 'ArrowUp',
     preventDefault() {},
     currentTarget: { parentElement: { children: makeChildren(7) } }
   });
   assert.equal(hiddenPicked, 'context');
   assert.deepEqual(hiddenFocusCalls, [3, 6, 3]);
+
+  // Motion disclosure starts collapsed and expands on click
+  h.resetHooks();
+  const collapsedMotion = h.render(h.panels.OpticsMotionDisclosure);
+  assert.equal(h.findByTestId(collapsedMotion, 'agy-setting-row-motionLevel'), null);
+  h.findByTestId(collapsedMotion, 'agy-settings-disclosure-motion-btn').props.onClick();
+  const expandedMotion = h.render(h.panels.OpticsMotionDisclosure);
+  assert.ok(h.findByTestId(expandedMotion, 'agy-setting-row-motionLevel'));
 
   // Re-render preset bar confirms active state follows options
   const activePresetTree = h.render(h.panels.ScenePresetBar);
@@ -843,7 +858,8 @@ test('5-locale resolution (zh-CN, zh-TW, yue, en, ja), zero middle-dots, no ESM 
   for (const lang of ['zh-CN', 'zh-TW', 'yue', 'en', 'ja']) {
     h.setLanguage(lang);
     for (const comp of [
-      () => h.render(h.panels.SettingsCategoryFilter, { value: 'updates' }),
+      () => h.render(h.panels.SettingsCategoryFilter, { value: 'optics', version: '1.4.4' }),
+      () => h.render(h.panels.OpticsMotionDisclosure),
       () => h.render(h.panels.ScenePresetBar),
       () => h.render(h.panels.OpticsSettingsSection),
       () => h.render(h.panels.WorkbenchSettingsSection),
