@@ -246,7 +246,10 @@ export async function registerModule(bus, ctx) {
 
   bus.registerRpc('chat-flow', 'chatTree.moveProject', request => {
     if (!ctx.settings.get().conversationMove) throw new Error('灵活移动会话项目功能已关闭');
-    return chatTree.moveProject(request.conversationId, request.projectId);
+    return chatTree.moveProject(request.conversationId, request.projectId, {
+      folderUri: typeof request.folderUri === 'string' ? request.folderUri : '',
+      isRunning: Boolean(request.isRunning)
+    });
   });
 
   bus.registerRpc('chat-flow', 'chatTree.setFolded', request => {

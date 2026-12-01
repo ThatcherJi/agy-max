@@ -69,8 +69,9 @@ function readVarintAt(src, pos) {
   throw new Error('protobuf: varint too long');
 }
 
-export function patchProtoStringField(buffer, fieldNumber, nextValue) {
+export function stripProtoFields(buffer, fieldNumbers) {
   const src = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+  const drop = fieldNumbers instanceof Set ? fieldNumbers : new Set(Array.isArray(fieldNumbers) ? fieldNumbers : [fieldNumbers]);
   const chunks = [];
   let i = 0;
   while (i < src.length) {
@@ -88,13 +89,100 @@ export function patchProtoStringField(buffer, fieldNumber, nextValue) {
       i = len.pos + len.value;
     } else throw new Error(`protobuf: unsupported wire type ${wt}`);
     if (i > src.length) throw new Error('protobuf: field overruns buffer');
-    if (fn !== fieldNumber) chunks.push(src.subarray(start, i));
-  }
-  if (typeof nextValue === 'string' && nextValue.length > 0) {
-    const encoded = Buffer.from(nextValue, 'utf8');
-    chunks.push(encodeVarint((fieldNumber << 3) | 2), encodeVarint(encoded.length), encoded);
+    if (!drop.has(fn)) chunks.push(src.subarray(start, i));
   }
   return Buffer.concat(chunks);
+}
+
+export function patchProtoBytesField(buffer, fieldNumber, nextBytes) {
+  const kept = stripProtoFields(buffer, fieldNumber);
+  const payload = nextBytes && nextBytes.length > 0
+    ? (Buffer.isBuffer(nextBytes) ? nextBytes : Buffer.from(nextBytes))
+    : null;
+  if (!payload) return kept;
+  return Buffer.concat([kept, encodeVarint((fieldNumber << 3) | 2), encodeVarint(payload.length), payload]);
+}
+
+export function transformProtoMessageField(buffer, fieldNumber, transformFn) {
+  const src = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+  const chunks = [];
+  let i = 0;
+  while (i < src.length) {
+    const start = i;
+    const tag = readVarintAt(src, i);
+    i = tag.pos;
+    const fn = Math.floor(tag.value / 8);
+    const wt = tag.value % 8;
+    if (fn === 0) throw new Error('protobuf: invalid field number 0');
+    if (wt === 0) i = readVarintAt(src, i).pos;
+    else if (wt === 1) i += 8;
+    else if (wt === 5) i += 4;
+    else if (wt === 2) {
+      const len = readVarintAt(src, i);
+      const valStart = len.pos;
+      i = valStart + len.value;
+      if (i > src.length) throw new Error('protobuf: field overruns buffer');
+      if (fn === fieldNumber) {
+        const nextSub = transformFn(src.subarray(valStart, i));
+        const subBuf = Buffer.isBuffer(nextSub) ? nextSub : Buffer.from(nextSub || []);
+        chunks.push(encodeVarint((fieldNumber << 3) | 2), encodeVarint(subBuf.length), subBuf);
+        continue;
+      }
+    } else throw new Error(`protobuf: unsupported wire type ${wt}`);
+    if (i > src.length) throw new Error('protobuf: field overruns buffer');
+    chunks.push(src.subarray(start, i));
+  }
+  return Buffer.concat(chunks);
+}
+
+export function patchProtoStringField(buffer, fieldNumber, nextValue) {
+  const encoded = typeof nextValue === 'string' && nextValue.length > 0 ? Buffer.from(nextValue, 'utf8') : null;
+  return patchProtoBytesField(buffer, fieldNumber, encoded);
+}
+
+function normalizeLocalFolderUri(raw) {
+  const val = typeof raw === 'string' ? raw.trim() : '';
+  if (!val || !val.startsWith('file://')) return '';
+  const low = val.toLowerCase();
+  if (low.includes('/ssh-projects/') || low.includes('\\ssh-projects\\') || low.includes('/sidecar_data/') || low.includes('\\sidecar_data\\')) {
+    return '';
+  }
+  return val;
+}
+
+export function encodeWorkspaceMetadata(folderUri) {
+  const clean = normalizeLocalFolderUri(folderUri);
+  if (!clean) return Buffer.alloc(0);
+  const wsUri = clean.replace(/^(file:\/\/\/[a-zA-Z])%3[aA]/, '$1:');
+  const uriBytes = Buffer.from(wsUri, 'utf8');
+  return Buffer.concat([
+    encodeVarint((1 << 3) | 2), encodeVarint(uriBytes.length), uriBytes,
+    encodeVarint((3 << 3) | 2), encodeVarint(0)
+  ]);
+}
+
+export function patchTrajectoryMetadataForProject(buffer, projectId, folderUri = '') {
+  const isOutside = projectId === OUTSIDE_OF_PROJECT;
+  const cleanFolder = isOutside ? '' : normalizeLocalFolderUri(folderUri);
+  if (isOutside) {
+    return patchProtoStringField(stripProtoFields(buffer, [1, 7]), 18, OUTSIDE_OF_PROJECT);
+  }
+  let next = patchProtoStringField(buffer, 18, projectId);
+  if (cleanFolder) {
+    next = patchProtoBytesField(next, 1, encodeWorkspaceMetadata(cleanFolder));
+    next = patchProtoStringField(next, 7, cleanFolder);
+  }
+  return next;
+}
+
+export function patchRawSummaryForProject(buffer, projectId, folderUri = '') {
+  const isOutside = projectId === OUTSIDE_OF_PROJECT;
+  const cleanFolder = isOutside ? '' : normalizeLocalFolderUri(folderUri);
+  let next = isOutside
+    ? stripProtoFields(buffer, 9)
+    : (cleanFolder ? patchProtoBytesField(buffer, 9, encodeWorkspaceMetadata(cleanFolder)) : (Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || [])));
+  next = transformProtoMessageField(next, 17, metaBuf => patchTrajectoryMetadataForProject(metaBuf, projectId, cleanFolder));
+  return next;
 }
 
 // Unescapes Go/C++ protobuf text-format strings (both raw UTF-8 and \ooo octal byte runs).
@@ -335,8 +423,37 @@ export function readBtwMetadata(appDir, excludedIds = [], proto = null) {
   return btwMeta;
 }
 
-export function persistLocalSqliteProjectMove(appDir, conversationId, projectId) {
+export function isSqliteConversationRunning(appDir, conversationId) {
   if (!DatabaseSync || !appDir || !VALID_ID_RE.test(conversationId)) return false;
+  const sumDbPath = join(appDir, 'conversation_summaries.db');
+  if (!existsSync(sumDbPath)) return false;
+  let sdb;
+  try {
+    sdb = new DatabaseSync(sumDbPath, { readOnly: true });
+    sdb.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=500;');
+    const cols = sdb.prepare('PRAGMA table_info(conversation_summaries)').all().map(c => c.name);
+    if (!cols.includes('conversation_id')) return false;
+    const sel = [
+      cols.includes('status') ? 'status' : "'' AS status",
+      cols.includes('not_fully_idle') ? 'not_fully_idle' : '0 AS not_fully_idle',
+      cols.includes('killed') ? 'killed' : '0 AS killed'
+    ].join(', ');
+    const row = sdb.prepare(`SELECT ${sel} FROM conversation_summaries WHERE conversation_id = ?`).get(conversationId);
+    if (!row || Number(row.killed)) return false;
+    if (Number(row.not_fully_idle)) return true;
+    return /RUNNING|CANCELLING/i.test(String(row.status || ''));
+  } catch {
+    return false;
+  } finally {
+    try { sdb?.close(); } catch {}
+  }
+}
+
+export function persistLocalSqliteProjectMove(appDir, conversationId, projectId, { folderUri = '', isRunning = false } = {}) {
+  if (!DatabaseSync || !appDir || !VALID_ID_RE.test(conversationId)) return false;
+  if (isRunning || isSqliteConversationRunning(appDir, conversationId)) return false;
+  const isOutside = projectId === OUTSIDE_OF_PROJECT;
+  const cleanFolder = isOutside ? '' : normalizeLocalFolderUri(folderUri);
   let touched = false;
   const convDbPath = join(appDir, 'conversations', `${conversationId}.db`);
   if (existsSync(convDbPath)) {
@@ -348,7 +465,7 @@ export function persistLocalSqliteProjectMove(appDir, conversationId, projectId)
       if (hasMeta) {
         const row = db.prepare('SELECT id, data FROM trajectory_metadata_blob LIMIT 1').get();
         if (row?.data) {
-          const nextData = patchProtoStringField(row.data, 18, projectId);
+          const nextData = patchTrajectoryMetadataForProject(row.data, projectId, cleanFolder);
           db.prepare('UPDATE trajectory_metadata_blob SET data = ? WHERE id = ?').run(nextData, row.id);
           touched = true;
         }
@@ -365,7 +482,27 @@ export function persistLocalSqliteProjectMove(appDir, conversationId, projectId)
       sdb.exec('PRAGMA busy_timeout=1000;');
       const hasTable = sdb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_summaries'").get();
       if (hasTable) {
-        sdb.prepare('UPDATE conversation_summaries SET project_id = ? WHERE conversation_id = ?').run(projectId, conversationId);
+        const cols = sdb.prepare('PRAGMA table_info(conversation_summaries)').all().map(c => c.name);
+        const hasWsUris = cols.includes('workspace_uris');
+        const hasRawSummary = cols.includes('raw_summary');
+        const sets = ['project_id = ?'];
+        const params = [projectId];
+        if (hasWsUris && (isOutside || cleanFolder)) {
+          sets.push('workspace_uris = ?');
+          params.push(isOutside ? '' : JSON.stringify([cleanFolder]));
+        }
+        if (hasRawSummary) {
+          const curRow = sdb.prepare('SELECT raw_summary FROM conversation_summaries WHERE conversation_id = ?').get(conversationId);
+          if (curRow?.raw_summary && curRow.raw_summary.length > 0) {
+            try {
+              const nextRaw = patchRawSummaryForProject(curRow.raw_summary, projectId, cleanFolder);
+              sets.push('raw_summary = ?');
+              params.push(nextRaw);
+            } catch { /* Keep original raw_summary if malformed. */ }
+          }
+        }
+        params.push(conversationId);
+        sdb.prepare(`UPDATE conversation_summaries SET ${sets.join(', ')} WHERE conversation_id = ?`).run(...params);
         touched = true;
       }
     } catch { /* Ignore lock contention. */ }
@@ -450,20 +587,26 @@ export function createChatTreeStore(dataDir, { appDir = '', proto = null } = {})
       const state = readStateSafe();
       return { btwMeta: readBtwMetadata(appDir, [...state.detachedAsides, ...state.deletedAsides], proto) };
     },
-    moveProject(conversationId, rawProjectId) {
+    moveProject(conversationId, rawProjectId, options = {}) {
       const cid = String(conversationId || '').trim();
       if (!VALID_ID_RE.test(cid)) throw new Error('会话 ID 无效');
       const projectId = normalizeProjectId(rawProjectId);
+      const isRunning = Boolean(options?.isRunning) || isSqliteConversationRunning(appDir, cid);
+      if (isRunning) {
+        throw new Error('会话正在运行中，请等待当前回复完成后再移出或切换项目');
+      }
+      const folderUri = typeof options?.folderUri === 'string' ? options.folderUri : '';
       const cur = readState();
       const next = writeState({
         ...cur,
         projectOverrides: { ...cur.projectOverrides, [cid]: projectId }
       });
-      persistLocalSqliteProjectMove(appDir, cid, projectId);
+      const sqliteUpdated = persistLocalSqliteProjectMove(appDir, cid, projectId, { folderUri, isRunning: false });
       return {
         ok: true,
         conversationId: cid,
         projectId,
+        workspaceDetached: projectId === OUTSIDE_OF_PROJECT && Boolean(sqliteUpdated),
         projectOverrides: { ...next.projectOverrides }
       };
     },

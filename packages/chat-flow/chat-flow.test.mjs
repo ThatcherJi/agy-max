@@ -10,8 +10,12 @@ import vm from 'node:vm';
 import { CHAT_FLOW_DEFAULTS, CHAT_FLOW_KEYS } from './settings.mjs';
 import {
   createChatTreeStore,
+  encodeWorkspaceMetadata,
   OUTSIDE_OF_PROJECT,
+  patchProtoBytesField,
   patchProtoStringField,
+  patchRawSummaryForProject,
+  patchTrajectoryMetadataForProject,
   readBtwMetadata
 } from './conversation-tree-store.mjs';
 import { registerModule } from './service.mjs';
@@ -568,14 +572,23 @@ test('sidebar /btw child conversation tree nests under parent, preserves active 
   const movableIds = Array.from(adapter.movableProjects().map(p => p.id));
   assert.deepEqual(movableIds, ['proj-vps', 'proj-web']);
 
-  // 3. Main conversation right-click menu stays clean without any "移动到项目" submenu (pure drag-and-drop!)
+  // 3. Main conversation right-click menu offers direct "移出项目" and "移动到其他项目" submenu (and standalone offers "移入项目")
   const mainMenu = chatTree.extendConversationMenu('main-1', {}, [
     { id: 'rename', label: 'Rename' },
     { id: 'pin', label: 'Pin' },
     { id: 'agy-pin-project', label: 'Pin Entire Project' },
     { id: 'mark-read', label: 'Mark Unread' }
   ]);
-  assert.deepEqual(Array.from(mainMenu.map(x => x.id)), ['rename', 'pin', 'agy-pin-project', 'mark-read']);
+  assert.deepEqual(
+    Array.from(mainMenu.map(x => x.id)),
+    ['rename', 'pin', 'agy-pin-project', 'agy-remove-from-project', 'agy-move-to-project', 'mark-read']
+  );
+  const moveSub = mainMenu.find(x => x.id === 'agy-move-to-project');
+  assert.equal(moveSub.type, 'submenu');
+  assert.deepEqual(Array.from(moveSub.items.map(x => x.id)), ['agy-move-to-project-proj-web']);
+  const looseMenu = chatTree.extendConversationMenu('loose-1', {}, [{ id: 'rename', label: 'Rename' }]);
+  assert.equal(looseMenu.some(x => x.id === 'agy-remove-from-project'), false);
+  assert.equal(looseMenu.find(x => x.id === 'agy-move-to-project')?.type, 'submenu');
 
   // 4. Geometry-based sidebar drag-and-drop works even when pointer-drag-shield blocks elementFromPoint:
   //    - Dragging loose-1 over proj-vps header highlights header, shows cursor pill, dispatches Escape to cancel native reorder, and moves to proj-vps!
@@ -1063,6 +1076,112 @@ test('detachSideConversation persists parent project via chatTree.detachAside wh
     assert.deepEqual(createChatTreeStore(dataDir).get().detachedAsides, ['btw-9']);
 
     ctrl.dispose();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('moveProject unbinds SQLite workspace_uris and protobuf fields on remove-from-project, rebinds local folders, and guards running chats', async () => {
+  if (!DatabaseSync) return;
+  const root = mkdtempSync(join(tmpdir(), 'agy-ct-unbind-'));
+  try {
+    const dataDir = join(root, 'data');
+    const appDir = join(root, 'app');
+    mkdirSync(join(appDir, 'conversations'), { recursive: true });
+    const cid = 'conv-unbind-1';
+    const oldFolder = 'file:///d%3A/Work/OldProj';
+    const newFolder = 'file:///d%3A/Work/NewProj';
+
+    let metaBlob = Buffer.alloc(0);
+    metaBlob = patchProtoBytesField(metaBlob, 1, encodeWorkspaceMetadata(oldFolder));
+    metaBlob = patchProtoStringField(metaBlob, 3, 'traj-uuid-1');
+    metaBlob = patchProtoStringField(metaBlob, 6, cid);
+    metaBlob = patchProtoStringField(metaBlob, 7, oldFolder);
+    metaBlob = patchProtoStringField(metaBlob, 18, 'proj-old');
+
+    let rawSummary = Buffer.alloc(0);
+    rawSummary = patchProtoStringField(rawSummary, 1, 'Demo Chat');
+    rawSummary = patchProtoBytesField(rawSummary, 9, encodeWorkspaceMetadata(oldFolder));
+    rawSummary = patchProtoBytesField(rawSummary, 17, metaBlob);
+
+    const cdb = new DatabaseSync(join(appDir, 'conversations', `${cid}.db`));
+    cdb.exec('CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);');
+    cdb.prepare('INSERT INTO trajectory_metadata_blob (id, data) VALUES (?, ?)').run('main', metaBlob);
+    cdb.close();
+
+    const sdb = new DatabaseSync(join(appDir, 'conversation_summaries.db'));
+    sdb.exec(`CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL DEFAULT '',
+      workspace_uris TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'CASCADE_RUN_STATUS_IDLE',
+      not_fully_idle NUMERIC NOT NULL DEFAULT 0,
+      killed NUMERIC NOT NULL DEFAULT 0,
+      raw_summary BLOB
+    );`);
+    sdb.prepare(
+      'INSERT INTO conversation_summaries (conversation_id, project_id, workspace_uris, status, not_fully_idle, killed, raw_summary) VALUES (?, ?, ?, ?, 1, 0, ?)'
+    ).run(cid, 'proj-old', JSON.stringify([oldFolder]), 'CASCADE_RUN_STATUS_RUNNING', rawSummary);
+    sdb.close();
+
+    const store = createChatTreeStore(dataDir, { appDir });
+    // Guard rejects moving while SQLite shows running / not_fully_idle
+    assert.throws(() => store.moveProject(cid, OUTSIDE_OF_PROJECT), /正在运行/);
+    assert.equal(store.projectOverride(cid), '');
+
+    // Mark idle -> move out of project unbinds all workspace fields cleanly
+    const sIdle = new DatabaseSync(join(appDir, 'conversation_summaries.db'));
+    sIdle.prepare("UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE', not_fully_idle = 0 WHERE conversation_id = ?").run(cid);
+    sIdle.close();
+
+    const outRes = store.moveProject(cid, OUTSIDE_OF_PROJECT);
+    assert.equal(outRes.workspaceDetached, true);
+    {
+      const c = new DatabaseSync(join(appDir, 'conversations', `${cid}.db`), { readOnly: true });
+      const mf = fields(c.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get().data);
+      c.close();
+      assert.equal(mf.has(1), false);
+      assert.equal(mf.has(7), false);
+      assert.equal(string(mf, 3), 'traj-uuid-1');
+      assert.equal(string(mf, 6), cid);
+      assert.equal(string(mf, 18), OUTSIDE_OF_PROJECT);
+
+      const s = new DatabaseSync(join(appDir, 'conversation_summaries.db'), { readOnly: true });
+      const row = s.prepare('SELECT project_id, workspace_uris, raw_summary FROM conversation_summaries WHERE conversation_id = ?').get(cid);
+      s.close();
+      assert.equal(row.project_id, OUTSIDE_OF_PROJECT);
+      assert.equal(row.workspace_uris, '');
+      const rf = fields(row.raw_summary);
+      assert.equal(string(rf, 1), 'Demo Chat');
+      assert.equal(rf.has(9), false);
+      const em = fields(rf.get(17)[0]);
+      assert.equal(em.has(1), false);
+      assert.equal(em.has(7), false);
+      assert.equal(string(em, 18), OUTSIDE_OF_PROJECT);
+    }
+
+    // Re-bind into a local folder project restores workspace fields cleanly
+    store.moveProject(cid, 'proj-new', { folderUri: newFolder });
+    {
+      const c = new DatabaseSync(join(appDir, 'conversations', `${cid}.db`), { readOnly: true });
+      const mf = fields(c.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get().data);
+      c.close();
+      assert.equal(string(mf, 18), 'proj-new');
+      assert.equal(string(mf, 7), newFolder);
+      assert.equal(string(fields(mf.get(1)[0]), 1), 'file:///d:/Work/NewProj');
+
+      const s = new DatabaseSync(join(appDir, 'conversation_summaries.db'), { readOnly: true });
+      const row = s.prepare('SELECT project_id, workspace_uris, raw_summary FROM conversation_summaries WHERE conversation_id = ?').get(cid);
+      s.close();
+      assert.equal(row.project_id, 'proj-new');
+      assert.equal(row.workspace_uris, JSON.stringify([newFolder]));
+      const rf = fields(row.raw_summary);
+      assert.equal(string(fields(rf.get(9)[0]), 1), 'file:///d:/Work/NewProj');
+    }
+
+    // Malformed protobuf buffers are rejected without silent corruption
+    assert.throws(() => patchTrajectoryMetadataForProject(Buffer.from([0x0a, 0x7f, 0x01]), OUTSIDE_OF_PROJECT), /protobuf/);
+    assert.throws(() => patchRawSummaryForProject(Buffer.from([0x0a, 0x7f, 0x01]), OUTSIDE_OF_PROJECT), /protobuf/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
