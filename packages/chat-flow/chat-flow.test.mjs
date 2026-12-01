@@ -2420,3 +2420,214 @@ test('browser floating capsule avoids native bottom-right bar on three-layer sta
   assert.equal(splitDock.props.style.bottom, '80px', 'Narrow split pane lifts capsule cleanly above native bottom bar');
   splitComp.dispose();
 });
+
+test('browser floating composer hides native Ask anything / Unread message bar reversibly and drags via rAF GPU translate3d without React re-renders', () => {
+  const winListeners = new Map();
+  const rafQueue = [];
+  const bodyChildren = [];
+  const head = { children: [], appendChild(el) { this.children.push(el); } };
+  const htmlEl = {
+    attrs: new Map(),
+    setAttribute(k, v) { this.attrs.set(k, String(v)); },
+    getAttribute(k) { return this.attrs.get(k) ?? null; },
+    removeAttribute(k) { this.attrs.delete(k); }
+  };
+  const makeNode = (tag, opts = {}) => {
+    const attrs = new Map(Object.entries(opts.attrs || {}));
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      attrs,
+      dataset: {},
+      children: [],
+      style: {},
+      textContent: opts.text || '',
+      parentElement: null,
+      isConnected: true,
+      getBoundingClientRect: opts.rect ? () => opts.rect : undefined,
+      setAttribute(k, v) { this.attrs.set(k, String(v)); },
+      getAttribute(k) { return this.attrs.get(k) ?? null; },
+      hasAttribute(k) { return this.attrs.has(k); },
+      removeAttribute(k) { this.attrs.delete(k); },
+      appendChild(c) { c.parentElement = this; c.isConnected = true; this.children.push(c); return c; },
+      insertBefore(c, r) {
+        c.parentElement = this; c.isConnected = true;
+        const i = r ? this.children.indexOf(r) : -1;
+        if (i >= 0) this.children.splice(i, 0, c); else this.children.push(c);
+        return c;
+      },
+      remove() {
+        this.isConnected = false;
+        if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(x => x !== this);
+      },
+      contains(desc) {
+        let cur = desc;
+        while (cur) { if (cur === this) return true; cur = cur.parentElement; }
+        return false;
+      },
+      matches(sel) {
+        return sel.split(',').map(s => s.trim()).some(part => {
+          if (part === '[data-browser-hole]:not([data-browser-hole="false"])') {
+            return this.hasAttribute('data-browser-hole') && this.getAttribute('data-browser-hole') !== 'false';
+          }
+          const m = part.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+          if (m) return m[2] !== undefined ? this.getAttribute(m[1]) === m[2] : this.hasAttribute(m[1]);
+          return this.tagName.toLowerCase() === part.toLowerCase();
+        });
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) { if (cur.matches(sel)) return cur; cur = cur.parentElement; }
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = n => {
+          for (const c of n.children || []) {
+            if (c.matches(sel)) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    };
+    return el;
+  };
+
+  const body = makeNode('body');
+  body.appendChild = function (el) {
+    el.parentElement = this;
+    el.isConnected = true;
+    this.children.push(el);
+    bodyChildren.push(el);
+    return el;
+  };
+
+  // Native main conversation composer (must NEVER be hidden)
+  const mainConvView = makeNode('div', { attrs: { 'data-testid': 'conversation-view' }, rect: { left: 0, top: 44, right: 500, bottom: 800, width: 500, height: 756 } });
+  const mainTextarea = makeNode('textarea', { attrs: { placeholder: 'Ask anything' }, rect: { left: 20, top: 720, right: 460, bottom: 780, width: 440, height: 60 } });
+  mainConvView.appendChild(mainTextarea);
+  body.appendChild(mainConvView);
+
+  // Native browser pane containing [data-browser-hole] and native floating Ask anything / Unread message bubble
+  const browserHost = makeNode('div', { attrs: { 'data-testid': 'aux-pane' }, rect: { left: 500, top: 44, right: 1400, bottom: 800, width: 900, height: 756 } });
+  const browserHole = makeNode('div', { attrs: { 'data-browser-hole': 'true' }, rect: { left: 500, top: 44, right: 1400, bottom: 800, width: 900, height: 756 } });
+  const nativeFloatingWrap = makeNode('div', { rect: { left: 770, top: 690, right: 1130, bottom: 784, width: 360, height: 94 } });
+  const nativeUnread = makeNode('div', { text: 'Unread message', rect: { left: 780, top: 696, right: 1120, bottom: 726, width: 340, height: 30 } });
+  const nativeAskInput = makeNode('textarea', { attrs: { placeholder: 'Ask anything' }, rect: { left: 780, top: 734, right: 1080, bottom: 774, width: 300, height: 40 } });
+  nativeFloatingWrap.appendChild(nativeUnread);
+  nativeFloatingWrap.appendChild(nativeAskInput);
+  browserHost.appendChild(browserHole);
+  browserHost.appendChild(nativeFloatingWrap);
+  body.appendChild(browserHost);
+
+  const renderedRoots = new Map();
+  let renderCount = 0;
+  let curSlots = [], slotIdx = 0;
+  const hookMap = new Map();
+  const fakeWinEl = makeNode('section', { attrs: { 'data-testid': 'agy-browser-chat-window' } });
+
+  const ctx = vm.createContext({
+    document: {
+      documentElement: htmlEl,
+      head,
+      body,
+      createElement: makeNode,
+      querySelector: sel => (sel === '[data-testid="agy-browser-chat-window"]' ? fakeWinEl : body.querySelector(sel)),
+      querySelectorAll: sel => body.querySelectorAll(sel),
+      addEventListener() {},
+      removeEventListener() {}
+    },
+    window: {
+      innerWidth: 1400,
+      innerHeight: 800,
+      requestAnimationFrame: fn => { rafQueue.push(fn); return rafQueue.length; },
+      cancelAnimationFrame() {},
+      addEventListener(type, fn) { winListeners.set(type, fn); },
+      removeEventListener(type) { winListeners.delete(type); },
+      electronNative: {
+        wcvBrowser: {
+          isThreeLayerStack: true,
+          setPortalOverlayOpen: () => Promise.resolve(),
+          setOverlayActive: () => Promise.resolve(),
+          focusHub: () => Promise.resolve(),
+          onZOrderChanged: () => () => {},
+          onGuestEvent: () => () => {}
+        }
+      }
+    },
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter(x => x !== false && x !== null && x !== undefined) }),
+      useReducer: (fn, init) => {
+        if (!curSlots[slotIdx]) curSlots[slotIdx] = init;
+        const i = slotIdx++;
+        return [curSlots[i], () => { curSlots[i] = fn(curSlots[i]); renderCount++; }];
+      },
+      useState: init => { if (!curSlots[slotIdx]) curSlots[slotIdx] = init; const i = slotIdx++; return [curSlots[i], v => { curSlots[i] = typeof v === 'function' ? v(curSlots[i]) : v; }]; },
+      useRef: init => { if (!curSlots[slotIdx]) curSlots[slotIdx] = { current: init }; return curSlots[slotIdx++]; },
+      useEffect: () => {}
+    },
+    ReactDOM: { createRoot: el => ({ render: vnode => renderedRoots.set(el, { vnode }), unmount: () => renderedRoots.delete(el) }) },
+    setTimeout, clearTimeout, setInterval: () => 99, clearInterval: () => {}
+  });
+  vm.runInContext(browserComposerSource, ctx);
+
+  const composer = ctx.__agyCreateBrowserComposer({
+    options: () => ({ enabled: true, language: 'zh-CN', browserFloatingComposer: true, browserFloatingAutoOpen: false }),
+    uiText: (zh, en) => zh || en,
+    currentId: () => 'main-gpu',
+    adapter: {
+      browserPanelState: () => ({ isOpen: true, isBrowser: true, isMaximized: false, cascadeId: 'main-gpu', tabId: 'browser__1', tabKey: 'cascadeId:main-gpu::browser__1', url: 'https://github.com/', title: 'GitHub' }),
+      executionState: () => ({ conversationId: 'main-gpu', status: 1 }),
+      store: () => null
+    }
+  });
+  const expand = v => (!v || typeof v !== 'object')
+    ? v
+    : (typeof v.type === 'function' ? (() => { if (!hookMap.has(v.type)) hookMap.set(v.type, []); curSlots = hookMap.get(v.type); slotIdx = 0; return expand(v.type(v.props || {})); })() : { ...v, children: (v.children || []).map(expand) });
+  const findById = (n, id) => (!n || typeof n !== 'object') ? null : (n.props?.['data-testid'] === id ? n : (n.children || []).map(c => findById(c, id)).find(Boolean) || null);
+
+  composer.sync({ enabled: true, autoOpen: false });
+
+  // 1. Native floating browser bar is cleanly hidden while main conversation-view stays untouched
+  assert.equal(htmlEl.getAttribute('data-agy-browser-composer'), '1');
+  assert.equal(nativeFloatingWrap.getAttribute('data-agy-hidden-native-browser-bar'), '1', 'Native Ask anything / Unread message overlay must be hidden');
+  assert.equal(mainConvView.getAttribute('data-agy-hidden-native-browser-bar'), null, 'Main conversation view must never be hidden');
+  assert.equal(mainTextarea.getAttribute('data-agy-hidden-native-browser-bar'), null, 'Main conversation composer must never be hidden');
+  assert.equal(browserHole.getAttribute('data-agy-hidden-native-browser-bar'), null, 'Browser hole must never be hidden');
+
+  // Once native bar is hidden, our collapsed bottom pill cleanly takes center-bottom prime spot!
+  const bottomHost = bodyChildren.find(c => c.dataset?.agyPowertoolsRoot === 'browser-composer-bottom');
+  const bottomRow = findById(expand(renderedRoots.get(bottomHost)?.vnode), 'agy-browser-bottom-pill-row');
+  assert.equal(bottomRow.props.style.left, '950px', 'Collapsed pill centers over 500..1400 pane once native bar is hidden');
+  assert.equal(bottomRow.props.style.transform, 'translateX(-50%)');
+
+  // 2. Dragging floating window uses rAF + GPU translate3d with ZERO React re-renders during pointermove!
+  composer.open({ mode: 'normal' });
+  const host = bodyChildren.find(c => c.dataset?.agyPowertoolsRoot === 'browser-composer');
+  let tree = expand(renderedRoots.get(host)?.vnode);
+  const header = findById(tree, 'agy-browser-win-header');
+  const beforeRenders = renderCount;
+  header.props.onPointerDown({ type: 'pointerdown', button: 0, clientX: 1100, clientY: 300, preventDefault() {}, stopPropagation() {} });
+  winListeners.get('pointermove')({ clientX: 980, clientY: 240 });
+  winListeners.get('pointermove')({ clientX: 950, clientY: 220 });
+  assert.equal(renderCount, beforeRenders, 'Zero React re-renders allowed while dragging!');
+  assert.equal(rafQueue.length, 1, 'Multiple pointermove events coalesce into a single rAF frame');
+  rafQueue.shift()();
+  assert.equal(fakeWinEl.style.transform, 'translate3d(-150px, -80px, 0)', 'Drag applies GPU translate3d directly');
+  assert.equal(fakeWinEl.style.willChange, 'transform');
+
+  // Releasing commits final position and clears transient GPU transform
+  winListeners.get('pointerup')({});
+  assert.equal(fakeWinEl.style.transform, '');
+  assert.equal(fakeWinEl.style.willChange, '');
+  tree = expand(renderedRoots.get(host)?.vnode);
+  const winNode = findById(tree, 'agy-browser-chat-window');
+  assert.equal(winNode.props.style.left, '812px');
+
+  // 3. Disposing immediately restores native floating browser bar
+  composer.dispose();
+  assert.equal(htmlEl.getAttribute('data-agy-browser-composer'), null);
+  assert.equal(nativeFloatingWrap.getAttribute('data-agy-hidden-native-browser-bar'), null);
+});

@@ -45,6 +45,7 @@
     let windowMode = windowPrefs.mode;
     let lastExpandedMode = windowMode === 'maximized' ? 'maximized' : 'normal';
     let windowDragCleanup = null;
+    let dragRafId = 0;
     let lastDragDownAt = 0;
     let suppressNextBackdropClickUntil = 0;
     let suppressNextPillClickUntil = 0;
@@ -77,6 +78,7 @@
     let unsubStore = null;
     let unsubWcvZOrder = null;
     let unsubWcvGuest = null;
+    let nativeBarObserver = null;
     let rafSyncId = 0;
     let autoOpenTimer = 0;
     let flushTimer = 0;
@@ -101,6 +103,10 @@
     const unreadCids = new Set();
     const dismissedTabSigs = new Set();
     const elevatedTabKeys = new Set();
+    const hiddenNativeBars = new Set();
+    const NATIVE_BAR_ATTR = 'data-agy-hidden-native-browser-bar';
+    const ROOT_ACTIVE_ATTR = 'data-agy-browser-composer';
+    const NATIVE_BAR_TEXT_RE = /ask anything|unread message|new message|未读消息|询问任何问题|问点什么|何でも質問/i;
     const liveSnapshotsByCid = new Map();
     const expandedTools = new Set();
     const expandedThinks = new Set();
@@ -509,11 +515,174 @@
       return null;
     }
 
+    function clearHiddenNativeBars() {
+      try { doc?.documentElement?.removeAttribute?.(ROOT_ACTIVE_ATTR); } catch {}
+      for (const el of hiddenNativeBars) {
+        try { el?.removeAttribute?.(NATIVE_BAR_ATTR); } catch {}
+      }
+      hiddenNativeBars.clear();
+      try {
+        for (const el of doc?.querySelectorAll?.(`[${NATIVE_BAR_ATTR}]`) || []) {
+          el.removeAttribute?.(NATIVE_BAR_ATTR);
+        }
+      } catch {}
+    }
+
+    function isSafeNativeBarCandidate(el, hole) {
+      if (!el || el === doc?.body || el === doc?.documentElement) return false;
+      if (el.closest?.('[data-agy-powertools-root],[data-testid="conversation-view"],[data-testid="pane-titlebar-toolbar"],[role="menu"],[role="listbox"]')) {
+        return false;
+      }
+      if (hole && (el === hole || (typeof el.contains === 'function' && el.contains(hole)))) {
+        return false;
+      }
+      if (el.querySelector?.('[data-browser-hole],[data-testid="conversation-view"],[data-testid="pane-titlebar-toolbar"],[data-agy-powertools-root]')) {
+        return false;
+      }
+      const r = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+      if (r && (r.width > 0 || r.height > 0)) {
+        if (r.width > 760 || r.height > 260 || r.width < 90 || r.height < 28) return false;
+      }
+      return true;
+    }
+
+    function matchesNativeBarSignature(el, holeRect) {
+      if (!el) return false;
+      const ownText = String(el.textContent || '').trim();
+      if (ownText && NATIVE_BAR_TEXT_RE.test(ownText)) return true;
+      const ownAttrs = [
+        el.getAttribute?.('placeholder'),
+        el.getAttribute?.('data-placeholder'),
+        el.getAttribute?.('aria-label')
+      ].filter(Boolean).join(' ');
+      if (ownAttrs && NATIVE_BAR_TEXT_RE.test(ownAttrs)) return true;
+      const controls = typeof el.querySelectorAll === 'function'
+        ? [...(el.querySelectorAll('textarea, input, [contenteditable="true"], [role="textbox"], [placeholder], [data-placeholder], button') || [])]
+        : [];
+      let hasInputOrMic = false;
+      for (const c of controls) {
+        const meta = [
+          c.getAttribute?.('placeholder'),
+          c.getAttribute?.('data-placeholder'),
+          c.getAttribute?.('aria-label'),
+          c.getAttribute?.('title'),
+          c.textContent
+        ].filter(Boolean).join(' ');
+        if (meta && NATIVE_BAR_TEXT_RE.test(meta)) return true;
+        if (c.matches?.('textarea, input, [contenteditable="true"], [role="textbox"]') || /mic|voice|dictat|语音|麦克风/i.test(meta)) {
+          hasInputOrMic = true;
+        }
+      }
+      if (hasInputOrMic && holeRect) {
+        const r = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+        if (
+          r && r.width > 0 && r.height > 0
+          && r.bottom >= holeRect.bottom - 150
+          && r.top >= holeRect.top + holeRect.height * 0.45
+          && r.left >= holeRect.left - 24
+          && r.right <= holeRect.right + 24
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function climbToNativeBarRoot(seed, hole) {
+      let cur = seed;
+      let best = isSafeNativeBarCandidate(cur, hole) ? cur : null;
+      for (let depth = 0; depth < 8 && cur?.parentElement; depth++) {
+        const parent = cur.parentElement;
+        if (parent === doc?.body || parent === doc?.documentElement) break;
+        if (hole && typeof parent.contains === 'function' && parent.contains(hole)) break;
+        if (parent.matches?.('[data-testid="aux-pane"],[data-testid="side-panel"],[data-testid="conversation-view"]')) break;
+        if (!isSafeNativeBarCandidate(parent, hole)) break;
+        best = parent;
+        cur = parent;
+      }
+      return best;
+    }
+
+    function syncNativeBrowserBarSuppression(active) {
+      if (!doc || !active) {
+        clearHiddenNativeBars();
+        return false;
+      }
+      try { doc.documentElement?.setAttribute?.(ROOT_ACTIVE_ATTR, '1'); } catch {}
+      for (const prev of [...hiddenNativeBars]) {
+        if (!prev || prev.isConnected === false) hiddenNativeBars.delete(prev);
+      }
+      const hole = doc.querySelector?.('[data-browser-hole]:not([data-browser-hole="false"])') || null;
+      const rawHoleRect = typeof hole?.getBoundingClientRect === 'function' ? hole.getBoundingClientRect() : null;
+      const holeRect = rawHoleRect && rawHoleRect.width >= 200 && rawHoleRect.height >= 160 ? rawHoleRect : null;
+      const seeds = new Set();
+
+      // Detector 1: sibling floating overlays around [data-browser-hole]
+      if (hole) {
+        let anc = hole.parentElement;
+        for (let up = 0; up < 3 && anc && anc !== doc.body && anc !== doc.documentElement; up++) {
+          if (anc.getAttribute?.('data-testid') === 'conversation-view') break;
+          for (const child of anc.children || []) {
+            if (!child || child === hole || child.closest?.('[data-agy-powertools-root]')) continue;
+            if (typeof child.contains === 'function' && child.contains(hole)) continue;
+            seeds.add(child);
+          }
+          anc = anc.parentElement;
+        }
+      }
+
+      // Detector 2: point sampling along the bottom strip of [data-browser-hole]
+      if (holeRect && typeof doc.elementsFromPoint === 'function') {
+        const xs = [
+          holeRect.left + holeRect.width * 0.5,
+          holeRect.right - 140,
+          holeRect.right - 260,
+          holeRect.left + holeRect.width * 0.32,
+          holeRect.left + holeRect.width * 0.68
+        ];
+        const ys = [holeRect.bottom - 38, holeRect.bottom - 84];
+        for (const y of ys) {
+          if (y <= holeRect.top + holeRect.height * 0.45) continue;
+          for (const x of xs) {
+            if (x < holeRect.left + 8 || x > holeRect.right - 8) continue;
+            let hits = [];
+            try { hits = doc.elementsFromPoint(x, y) || []; } catch {}
+            for (const hit of hits) {
+              if (!hit || hit === hole || hit.hasAttribute?.('data-browser-hole')) break;
+              if (hit.closest?.('[data-agy-powertools-root]')) continue;
+              seeds.add(hit);
+            }
+          }
+        }
+      }
+
+      // Detector 3: direct textbox/placeholder scan outside main conversation-view
+      if (typeof doc.querySelectorAll === 'function') {
+        const inputs = doc.querySelectorAll('textarea, input, [contenteditable="true"], [role="textbox"], [placeholder], [data-placeholder]') || [];
+        for (const inp of inputs) {
+          if (!inp || inp.closest?.('[data-agy-powertools-root],[data-testid="conversation-view"]')) continue;
+          if (matchesNativeBarSignature(inp, holeRect)) seeds.add(inp);
+        }
+      }
+
+      for (const seed of seeds) {
+        const root = climbToNativeBarRoot(seed, hole);
+        if (!root || !isSafeNativeBarCandidate(root, hole)) continue;
+        if (!matchesNativeBarSignature(root, holeRect)) continue;
+        if (root.getAttribute?.(NATIVE_BAR_ATTR) !== '1') {
+          try { root.setAttribute?.(NATIVE_BAR_ATTR, '1'); } catch {}
+        }
+        hiddenNativeBars.add(root);
+      }
+      return hiddenNativeBars.size > 0;
+    }
+
     function resolvePaneDockStyle() {
       const vw = Number(win?.innerWidth || 0);
       const vh = Number(win?.innerHeight || 0);
       const pane = detectSplitBrowserPaneRect();
       const threeLayer = getWcvBrowser()?.isThreeLayerStack === true;
+      const nativeBarSuppressed = hiddenNativeBars.size > 0;
       const hasCustomDock = windowPrefs.dockLeft !== null && windowPrefs.dockBottom !== null;
       if (hasCustomDock) {
         const availW = vw > 0 ? vw : (pane?.width || 1280);
@@ -530,7 +699,7 @@
           transform: 'none'
         };
       }
-      if (!threeLayer) {
+      if (!threeLayer || nativeBarSuppressed) {
         if (!pane) return null;
         const maxW = Math.max(280, Math.min(580, Math.round(pane.width - 28)));
         const centerX = Math.round(pane.left + pane.width / 2);
@@ -586,8 +755,16 @@
           transform: 'none'
         };
       }
-      const baseLeft = Math.round(clampNum((pane?.left || 0) + 20, 12, Math.max(12, vw - 220)));
       const baseBottom = pane ? Math.max(16, Math.round(vh - pane.bottom + 20)) : 20;
+      if (hiddenNativeBars.size > 0) {
+        const centerX = pane ? Math.round(pane.left + pane.width / 2) : Math.round(vw / 2);
+        return {
+          left: `${centerX}px`,
+          bottom: `${baseBottom}px`,
+          transform: 'translateX(-50%)'
+        };
+      }
+      const baseLeft = Math.round(clampNum((pane?.left || 0) + 20, 12, Math.max(12, vw - 220)));
       return {
         left: `${baseLeft}px`,
         bottom: `${baseBottom}px`,
@@ -683,10 +860,54 @@
 
     function clearWindowDrag() {
       dockDragging = false;
+      if (dragRafId) {
+        try {
+          if (typeof win?.cancelAnimationFrame === 'function') win.cancelAnimationFrame(dragRafId);
+          else if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(dragRafId);
+        } catch {}
+        dragRafId = 0;
+      }
       if (windowDragCleanup) {
         try { windowDragCleanup(); } catch {}
         windowDragCleanup = null;
       }
+    }
+
+    function bindDragChannel(e, onMove, onEnd) {
+      const usePointer = e?.type !== 'mousedown';
+      if (usePointer) {
+        win?.addEventListener?.('pointermove', onMove, true);
+        win?.addEventListener?.('pointerup', onEnd, true);
+        win?.addEventListener?.('pointercancel', onEnd, true);
+      } else {
+        win?.addEventListener?.('mousemove', onMove, true);
+        win?.addEventListener?.('mouseup', onEnd, true);
+      }
+      win?.addEventListener?.('blur', onEnd);
+      return () => {
+        if (usePointer) {
+          win?.removeEventListener?.('pointermove', onMove, true);
+          win?.removeEventListener?.('pointerup', onEnd, true);
+          win?.removeEventListener?.('pointercancel', onEnd, true);
+        } else {
+          win?.removeEventListener?.('mousemove', onMove, true);
+          win?.removeEventListener?.('mouseup', onEnd, true);
+        }
+        win?.removeEventListener?.('blur', onEnd);
+      };
+    }
+
+    function scheduleDragFrame(applyFn) {
+      const raf = typeof win?.requestAnimationFrame === 'function' ? win.requestAnimationFrame.bind(win) : null;
+      if (!raf) {
+        applyFn();
+        return;
+      }
+      if (dragRafId) return;
+      dragRafId = raf(() => {
+        dragRafId = 0;
+        applyFn();
+      });
     }
 
     function resetDockPosition(e) {
@@ -752,11 +973,40 @@
       const minBottom = 8;
       const maxBottom = Math.max(minBottom, vh - elHeight - 44);
       let moved = false;
+      let latestLeft = Math.round(startLeft);
+      let latestBottom = Math.round(startBottom);
+      let gpuPrimed = false;
+      const hasDomStyle = Boolean(hostEl?.style && typeof hostEl.style === 'object');
       try {
         if (e.pointerId != null && typeof e.currentTarget?.setPointerCapture === 'function') {
           e.currentTarget.setPointerCapture(e.pointerId);
         }
       } catch {}
+      const applyFrame = () => {
+        if (!hasDomStyle) return;
+        if (!gpuPrimed) {
+          gpuPrimed = true;
+          hostEl.style.left = `${Math.round(startLeft)}px`;
+          hostEl.style.bottom = `${Math.round(startBottom)}px`;
+          hostEl.style.animation = 'none';
+          hostEl.style.transition = 'none';
+          hostEl.style.willChange = 'transform';
+          hostEl.setAttribute?.('data-dragging', 'true');
+        }
+        const tx = Math.round(latestLeft - startLeft);
+        const ty = Math.round(-(latestBottom - startBottom));
+        hostEl.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+      };
+      const restoreDom = () => {
+        if (!hasDomStyle || !gpuPrimed) return;
+        hostEl.style.willChange = '';
+        hostEl.style.animation = '';
+        hostEl.style.transition = '';
+        hostEl.style.transform = 'none';
+        hostEl.style.left = `${latestLeft}px`;
+        hostEl.style.bottom = `${latestBottom}px`;
+        hostEl.removeAttribute?.('data-dragging');
+      };
       const onMove = ev => {
         const dx = Number(ev?.clientX || 0) - startX;
         const dy = Number(ev?.clientY || 0) - startY;
@@ -765,32 +1015,26 @@
           moved = true;
           dockDragging = true;
         }
-        windowPrefs.dockLeft = Math.round(clampNum(startLeft + dx, minLeft, maxLeft));
-        windowPrefs.dockBottom = Math.round(clampNum(startBottom - dy, minBottom, maxBottom));
-        emitUi();
+        latestLeft = Math.round(clampNum(startLeft + dx, minLeft, maxLeft));
+        latestBottom = Math.round(clampNum(startBottom - dy, minBottom, maxBottom));
+        scheduleDragFrame(applyFrame);
       };
       const onEnd = () => {
         if (moved) {
+          windowPrefs.dockLeft = latestLeft;
+          windowPrefs.dockBottom = latestBottom;
           suppressNextBackdropClickUntil = Date.now() + 260;
           suppressNextPillClickUntil = Date.now() + 260;
           saveWindowPrefs();
         }
+        restoreDom();
         clearWindowDrag();
         emitUi();
       };
-      win?.addEventListener?.('pointermove', onMove, true);
-      win?.addEventListener?.('mousemove', onMove, true);
-      win?.addEventListener?.('pointerup', onEnd, true);
-      win?.addEventListener?.('pointercancel', onEnd, true);
-      win?.addEventListener?.('mouseup', onEnd, true);
-      win?.addEventListener?.('blur', onEnd);
+      const unbind = bindDragChannel(e, onMove, onEnd);
       windowDragCleanup = () => {
-        win?.removeEventListener?.('pointermove', onMove, true);
-        win?.removeEventListener?.('mousemove', onMove, true);
-        win?.removeEventListener?.('pointerup', onEnd, true);
-        win?.removeEventListener?.('pointercancel', onEnd, true);
-        win?.removeEventListener?.('mouseup', onEnd, true);
-        win?.removeEventListener?.('blur', onEnd);
+        unbind();
+        restoreDom();
       };
     }
 
@@ -811,41 +1055,69 @@
       const maxLeft = Math.max(minLeft, bounds.right - start.width - 8);
       const minTop = bounds.top;
       const maxTop = Math.max(minTop, bounds.bottom - start.height - 8);
+      const winEl = e.currentTarget?.closest?.('.agy-bc-win') || doc?.querySelector?.('[data-testid="agy-browser-chat-window"]') || null;
+      const hasDomStyle = Boolean(winEl?.style && typeof winEl.style === 'object');
       let moved = false;
+      let latestLeft = start.left;
+      let latestTop = start.top;
+      let gpuPrimed = false;
+      try {
+        if (e.pointerId != null && typeof e.currentTarget?.setPointerCapture === 'function') {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }
+      } catch {}
+      const applyFrame = () => {
+        if (!hasDomStyle) return;
+        if (!gpuPrimed) {
+          gpuPrimed = true;
+          winEl.style.animation = 'none';
+          winEl.style.transition = 'none';
+          winEl.style.willChange = 'transform';
+          winEl.setAttribute?.('data-dragging', 'true');
+        }
+        winEl.style.transform = `translate3d(${Math.round(latestLeft - start.left)}px, ${Math.round(latestTop - start.top)}px, 0)`;
+      };
+      const restoreDom = () => {
+        if (!hasDomStyle || !gpuPrimed) return;
+        winEl.style.willChange = '';
+        winEl.style.animation = '';
+        winEl.style.transition = '';
+        winEl.style.transform = '';
+        winEl.style.left = `${latestLeft}px`;
+        winEl.style.top = `${latestTop}px`;
+        winEl.removeAttribute?.('data-dragging');
+      };
       const onMove = ev => {
         const dx = Number(ev?.clientX || 0) - startX;
         const dy = Number(ev?.clientY || 0) - startY;
         if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
-        const nextLeft = clampNum(start.left + dx, minLeft, maxLeft);
-        const nextTop = clampNum(start.top + dy, minTop, maxTop);
-        windowPrefs.rightOffset = Math.round(bounds.right - start.width - nextLeft);
-        windowPrefs.bottomOffset = Math.round(bounds.bottom - start.height - nextTop);
-        emitUi();
+        latestLeft = Math.round(clampNum(start.left + dx, minLeft, maxLeft));
+        latestTop = Math.round(clampNum(start.top + dy, minTop, maxTop));
+        scheduleDragFrame(applyFrame);
       };
       const onEnd = () => {
-        if (moved) suppressNextBackdropClickUntil = Date.now() + 260;
+        if (moved) {
+          windowPrefs.rightOffset = Math.round(bounds.right - start.width - latestLeft);
+          windowPrefs.bottomOffset = Math.round(bounds.bottom - start.height - latestTop);
+          suppressNextBackdropClickUntil = Date.now() + 260;
+        }
+        restoreDom();
         clearWindowDrag();
         saveWindowPrefs();
         emitUi();
       };
-      win?.addEventListener?.('pointermove', onMove, true);
-      win?.addEventListener?.('mousemove', onMove, true);
-      win?.addEventListener?.('pointerup', onEnd, true);
-      win?.addEventListener?.('pointercancel', onEnd, true);
-      win?.addEventListener?.('mouseup', onEnd, true);
-      win?.addEventListener?.('blur', onEnd);
+      const unbind = bindDragChannel(e, onMove, onEnd);
       windowDragCleanup = () => {
-        win?.removeEventListener?.('pointermove', onMove, true);
-        win?.removeEventListener?.('mousemove', onMove, true);
-        win?.removeEventListener?.('pointerup', onEnd, true);
-        win?.removeEventListener?.('pointercancel', onEnd, true);
-        win?.removeEventListener?.('mouseup', onEnd, true);
-        win?.removeEventListener?.('blur', onEnd);
+        unbind();
+        restoreDom();
       };
     }
 
     function startWindowResize(dir, e) {
       if (windowMode !== 'normal' || !dir || !e || e.button > 0) return;
+      const now = Date.now();
+      if (e.type === 'mousedown' && now - lastDragDownAt < 80) return;
+      lastDragDownAt = now;
       e.preventDefault?.();
       e.stopPropagation?.();
       clearWindowDrag();
@@ -855,7 +1127,40 @@
       const bounds = start.dragBounds || start.region;
       const startRight = start.left + start.width;
       const startBottom = start.top + start.height;
+      const winEl = e.currentTarget?.closest?.('.agy-bc-win') || doc?.querySelector?.('[data-testid="agy-browser-chat-window"]') || null;
+      const hasDomStyle = Boolean(winEl?.style && typeof winEl.style === 'object');
       let moved = false;
+      let curLeft = start.left;
+      let curTop = start.top;
+      let curRight = startRight;
+      let curBottom = startBottom;
+      let gpuPrimed = false;
+      try {
+        if (e.pointerId != null && typeof e.currentTarget?.setPointerCapture === 'function') {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }
+      } catch {}
+      const applyFrame = () => {
+        if (!hasDomStyle) return;
+        if (!gpuPrimed) {
+          gpuPrimed = true;
+          winEl.style.animation = 'none';
+          winEl.style.transition = 'none';
+          winEl.style.willChange = 'left, top, width, height';
+          winEl.setAttribute?.('data-dragging', 'true');
+        }
+        winEl.style.left = `${Math.round(curLeft)}px`;
+        winEl.style.top = `${Math.round(curTop)}px`;
+        winEl.style.width = `${Math.round(curRight - curLeft)}px`;
+        winEl.style.height = `${Math.round(curBottom - curTop)}px`;
+      };
+      const restoreDom = () => {
+        if (!hasDomStyle || !gpuPrimed) return;
+        winEl.style.willChange = '';
+        winEl.style.animation = '';
+        winEl.style.transition = '';
+        winEl.removeAttribute?.('data-dragging');
+      };
       const onMove = ev => {
         const dx = Number(ev?.clientX || 0) - startX;
         const dy = Number(ev?.clientY || 0) - startY;
@@ -876,31 +1181,29 @@
         if (dir.includes('s')) {
           bottom = clampNum(startBottom + dy, start.top + MIN_WIN_HEIGHT, bounds.bottom - 8);
         }
-        windowPrefs.width = Math.round(right - left);
-        windowPrefs.height = Math.round(bottom - top);
-        windowPrefs.rightOffset = Math.round(bounds.right - right);
-        windowPrefs.bottomOffset = Math.round(bounds.bottom - bottom);
-        emitUi();
+        curLeft = left;
+        curTop = top;
+        curRight = right;
+        curBottom = bottom;
+        scheduleDragFrame(applyFrame);
       };
       const onEnd = () => {
-        if (moved) suppressNextBackdropClickUntil = Date.now() + 260;
+        if (moved) {
+          windowPrefs.width = Math.round(curRight - curLeft);
+          windowPrefs.height = Math.round(curBottom - curTop);
+          windowPrefs.rightOffset = Math.round(bounds.right - curRight);
+          windowPrefs.bottomOffset = Math.round(bounds.bottom - curBottom);
+          suppressNextBackdropClickUntil = Date.now() + 260;
+        }
+        restoreDom();
         clearWindowDrag();
         saveWindowPrefs();
         emitUi();
       };
-      win?.addEventListener?.('pointermove', onMove, true);
-      win?.addEventListener?.('mousemove', onMove, true);
-      win?.addEventListener?.('pointerup', onEnd, true);
-      win?.addEventListener?.('pointercancel', onEnd, true);
-      win?.addEventListener?.('mouseup', onEnd, true);
-      win?.addEventListener?.('blur', onEnd);
+      const unbind = bindDragChannel(e, onMove, onEnd);
       windowDragCleanup = () => {
-        win?.removeEventListener?.('pointermove', onMove, true);
-        win?.removeEventListener?.('mousemove', onMove, true);
-        win?.removeEventListener?.('pointerup', onEnd, true);
-        win?.removeEventListener?.('pointercancel', onEnd, true);
-        win?.removeEventListener?.('mouseup', onEnd, true);
-        win?.removeEventListener?.('blur', onEnd);
+        unbind();
+        restoreDom();
       };
     }
 
@@ -966,6 +1269,7 @@
 
     function buildStyleText() {
       return `
+        html[${ROOT_ACTIVE_ATTR}="1"] [${NATIVE_BAR_ATTR}="1"]{display:none!important;pointer-events:none!important;visibility:hidden!important}
         [data-agy-powertools-root="browser-composer-trigger"]{display:inline-flex;align-items:center;vertical-align:middle;margin-right:4px;flex-shrink:0}
         .agy-bc-trigger{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--secondary-foreground,var(--muted-foreground));cursor:pointer;-webkit-app-region:no-drag;app-region:no-drag;transition:background-color 130ms ease,color 130ms ease}
         .agy-bc-trigger:hover,.agy-bc-trigger:focus-visible{background:var(--secondary);color:var(--foreground);outline:none}
@@ -980,8 +1284,8 @@
         .agy-bc-dot[data-tone="unread"]{background:var(--success,#10b981)}
         @keyframes agy-bc-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.55;transform:scale(.88)}}
         @keyframes agy-bc-rise{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:none}}
-        .agy-bc-bottom-pill-row{position:fixed;left:20px;bottom:20px;z-index:2147482850;-webkit-app-region:no-drag;app-region:no-drag;display:inline-flex;align-items:center;gap:4px;max-width:calc(100vw - 32px);height:38px;padding:0 6px 0 8px;border-radius:9999px;border:0;background:rgba(255,255,255,.96);color:var(--foreground);backdrop-filter:blur(16px) saturate(145%);-webkit-backdrop-filter:blur(16px) saturate(145%);box-shadow:0 4px 18px rgba(60,64,67,.16),0 1px 4px rgba(60,64,67,.08);animation:agy-bc-rise 130ms cubic-bezier(.16,1,.3,1) both;touch-action:none;user-select:none}
-        .agy-bc-bottom-pill-row[data-dragging="true"]{cursor:grabbing;box-shadow:0 10px 28px rgba(60,64,67,.24),0 2px 8px rgba(60,64,67,.12)}
+        .agy-bc-bottom-pill-row{position:fixed;left:20px;bottom:20px;z-index:2147482850;-webkit-app-region:no-drag;app-region:no-drag;display:inline-flex;align-items:center;gap:4px;max-width:calc(100vw - 32px);height:38px;padding:0 6px 0 8px;border-radius:9999px;border:0;background:rgba(255,255,255,.96);color:var(--foreground);backdrop-filter:blur(16px) saturate(145%);-webkit-backdrop-filter:blur(16px) saturate(145%);box-shadow:0 4px 18px rgba(60,64,67,.16),0 1px 4px rgba(60,64,67,.08);animation:agy-bc-rise 130ms cubic-bezier(.16,1,.3,1) backwards;touch-action:none;user-select:none}
+        .agy-bc-bottom-pill-row[data-dragging="true"]{cursor:grabbing;animation:none!important;transition:none!important;box-shadow:0 10px 28px rgba(60,64,67,.24),0 2px 8px rgba(60,64,67,.12)}
         html.dark .agy-bc-bottom-pill-row,[data-theme="dark"] .agy-bc-bottom-pill-row{border:1px solid rgba(255,255,255,.11);background:rgba(28,29,34,.92);box-shadow:0 10px 28px -4px rgba(0,0,0,.48)}
         .agy-bc-drag-handle{display:inline-flex;align-items:center;justify-content:center;width:18px;height:26px;padding:0;border:0;border-radius:9999px;background:transparent;color:var(--muted-foreground);opacity:.5;cursor:grab;user-select:none;touch-action:none;-webkit-app-region:no-drag;app-region:no-drag;flex-shrink:0;transition:opacity 120ms ease,background-color 120ms ease,color 120ms ease}
         .agy-bc-drag-handle:hover{opacity:.95;background:color-mix(in srgb,var(--foreground) 7%,transparent);color:var(--foreground)}
@@ -990,7 +1294,8 @@
         .agy-bc-bottom-pill{display:inline-flex;align-items:center;gap:8px;height:100%;padding:0 6px 0 0;border:0;background:transparent;color:var(--foreground);font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;white-space:nowrap;outline:none}
         .agy-bc-bottom-expand{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:0;border-radius:9999px;background:transparent;color:var(--muted-foreground);cursor:pointer;outline:none;transition:background-color 120ms ease,color 120ms ease}
         .agy-bc-bottom-expand:hover,.agy-bc-bottom-expand:focus-visible{background:color-mix(in srgb,var(--foreground) 8%,transparent);color:var(--foreground)}
-        .agy-bc-win{position:fixed;z-index:2147482910;-webkit-app-region:no-drag;app-region:no-drag;display:flex;flex-direction:column;border-radius:16px;border:1px solid var(--border,rgba(0,0,0,.12));background:var(--card,var(--background,#fff));color:var(--foreground);box-shadow:0 18px 48px rgba(0,0,0,.18),0 2px 8px rgba(0,0,0,.08);overflow:hidden;box-sizing:border-box;animation:agy-bc-rise 140ms cubic-bezier(.16,1,.3,1) both}
+        .agy-bc-win{position:fixed;z-index:2147482910;-webkit-app-region:no-drag;app-region:no-drag;display:flex;flex-direction:column;border-radius:16px;border:1px solid var(--border,rgba(0,0,0,.12));background:var(--card,var(--background,#fff));color:var(--foreground);box-shadow:0 18px 48px rgba(0,0,0,.18),0 2px 8px rgba(0,0,0,.08);overflow:hidden;box-sizing:border-box;contain:layout style;animation:agy-bc-rise 140ms cubic-bezier(.16,1,.3,1) backwards}
+        .agy-bc-win[data-dragging="true"],.agy-bc-dock[data-dragging="true"]{animation:none!important;transition:none!important;will-change:transform}
         html.dark .agy-bc-win{box-shadow:0 22px 58px rgba(0,0,0,.62)}
         .agy-bc-win[data-mode="maximized"]{border-radius:12px}
         .agy-bc-win-head{-webkit-app-region:no-drag;app-region:no-drag;display:flex;align-items:center;justify-content:space-between;gap:8px;height:40px;padding:0 10px 0 14px;border-bottom:1px solid var(--border,rgba(0,0,0,.08));background:color-mix(in srgb,var(--secondary,rgba(0,0,0,.03)) 45%,var(--card,var(--background,#fff)));flex-shrink:0;cursor:grab;user-select:none;touch-action:none}
@@ -2657,6 +2962,7 @@
       if (disposed || !enabled) {
         clearAutoOpenTimer();
         clearFlushTimer();
+        clearHiddenNativeBars();
         if (panelOpen) {
           panelOpen = false;
           stopDictation();
@@ -2677,6 +2983,7 @@
 
       if (!next.isBrowser || !next.isOpen) {
         clearAutoOpenTimer();
+        clearHiddenNativeBars();
         dismissedTabSigs.clear();
         if (panelOpen) {
           panelOpen = false;
@@ -2690,6 +2997,7 @@
         return;
       }
 
+      syncNativeBrowserBarSuppression(true);
       maybeAutoOpen(next, cid);
 
       if (panelOpen) {
@@ -2801,6 +3109,18 @@
           });
         } catch {}
       }
+      if (typeof MutationObserver === 'function' && doc?.body && !nativeBarObserver) {
+        try {
+          nativeBarObserver = new MutationObserver(records => {
+            if (disposed || !enabled || !lastPanelState.isBrowser || !lastPanelState.isOpen) return;
+            if (records.every(r => r.target?.closest?.('[data-agy-powertools-root]'))) return;
+            const prevHidden = hiddenNativeBars.size;
+            syncNativeBrowserBarSuppression(true);
+            if (hiddenNativeBars.size !== prevHidden) emitUi();
+          });
+          nativeBarObserver.observe(doc.body, { childList: true, subtree: true });
+        } catch {}
+      }
     }
 
     function removeListeners() {
@@ -2809,6 +3129,8 @@
       doc?.removeEventListener?.('keydown', onGlobalKeyDown, true);
       win?.removeEventListener?.('pagehide', onWindowPageHide);
       win?.removeEventListener?.('resize', scheduleReconcile);
+      try { nativeBarObserver?.disconnect?.(); } catch {}
+      nativeBarObserver = null;
       try { unsubStore?.(); } catch {}
       unsubStore = null;
       try { unsubWcvZOrder?.(); } catch {}
@@ -2865,6 +3187,7 @@
         }
         stopDictation();
         panelOpen = false;
+        clearHiddenNativeBars();
         applyWcvOverlay(false);
         removeListeners();
         unmountTrigger();
