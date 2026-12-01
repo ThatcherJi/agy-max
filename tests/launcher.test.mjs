@@ -612,12 +612,12 @@ test('openLocalFile dispatches platform commands and blocks runnable Windows fil
 
     const posixDoc = doc;
     const posixDir = dir;
-    assert.deepEqual(calls[0], { cmd: 'explorer.exe', args: [winDoc], opts: { detached: true, stdio: 'ignore', windowsHide: true } });
-    assert.deepEqual(calls[1], { cmd: 'explorer.exe', args: [`/select,${winDoc}`], opts: { detached: true, stdio: 'ignore', windowsHide: true } });
-    assert.deepEqual(calls[2], { cmd: 'explorer.exe', args: [`/select,"${winCommaFile}"`], opts: { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true } });
+    assert.deepEqual(calls[0], { cmd: 'explorer.exe', args: [winDoc], opts: { detached: true, stdio: 'ignore' } });
+    assert.deepEqual(calls[1], { cmd: 'explorer.exe', args: [`/select,"${winDoc}"`], opts: { detached: true, stdio: 'ignore', windowsVerbatimArguments: true } });
+    assert.deepEqual(calls[2], { cmd: 'explorer.exe', args: [`/select,"${winCommaFile}"`], opts: { detached: true, stdio: 'ignore', windowsVerbatimArguments: true } });
     assert.deepEqual(calls[3], { cmd: 'open', args: ['-R', posixDoc], opts: { detached: true, stdio: 'ignore' } });
     assert.deepEqual(calls[4], { cmd: 'xdg-open', args: [posixDir], opts: { detached: true, stdio: 'ignore' } });
-    assert.deepEqual(calls[5], { cmd: 'explorer.exe', args: [`/select,${winScript}`], opts: { detached: true, stdio: 'ignore', windowsHide: true } });
+    assert.deepEqual(calls[5], { cmd: 'explorer.exe', args: [`/select,"${winScript}"`], opts: { detached: true, stdio: 'ignore', windowsVerbatimArguments: true } });
 
     // Windows LAN UNC paths with spaces quote cleanly for explorer /select
     await openLocalFile('file://192.168.1.10/share/a%20b.png', {
@@ -630,7 +630,7 @@ test('openLocalFile dispatches platform commands and blocks runnable Windows fil
     assert.deepEqual(calls[6], {
       cmd: 'explorer.exe',
       args: ['/select,"\\\\192.168.1.10\\share\\a b.png"'],
-      opts: { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true }
+      opts: { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }
     });
 
     // Local Windows drive paths with spaces (and Unicode/commas/anchors) must also quote cleanly for explorer /select
@@ -643,7 +643,7 @@ test('openLocalFile dispatches platform commands and blocks runnable Windows fil
     assert.deepEqual(calls[7], {
       cmd: 'explorer.exe',
       args: ['/select,"C:\\Program Files\\My App\\notes.md"'],
-      opts: { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true }
+      opts: { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }
     });
 
     await openLocalFile('file:///D:/%E6%B5%8B%E8%AF%95%20%E7%9B%AE%E5%BD%95/a,b.md#L10-L20', {
@@ -655,7 +655,7 @@ test('openLocalFile dispatches platform commands and blocks runnable Windows fil
     assert.deepEqual(calls[8], {
       cmd: 'explorer.exe',
       args: ['/select,"D:\\测试 目录\\a,b.md"'],
-      opts: { detached: true, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true }
+      opts: { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }
     });
 
     // Revealing a Windows drive root directory opens the root directly instead of passing /select,D:\
@@ -669,7 +669,7 @@ test('openLocalFile dispatches platform commands and blocks runnable Windows fil
     assert.deepEqual(calls[9], {
       cmd: 'explorer.exe',
       args: ['D:\\'],
-      opts: { detached: true, stdio: 'ignore', windowsHide: true }
+      opts: { detached: true, stdio: 'ignore' }
     });
 
     assert.equal(isWindowsRunnableFile(winScript), true);
