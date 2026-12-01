@@ -221,3 +221,45 @@ test('goals preserve entries read from UTF-8 BOM JSON when saving', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('goals.save floors activeAfterStepIndex with currentStepIndex so historical interruptions do not auto-pause a newly saved goal', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-goals-floor-'));
+  try {
+    const store = createGoalsStore(dir);
+    const saved = store.save('conv-floor', {
+      text: '完成剩余重构并跑通回归测试',
+      sourceStepIndex: 2,
+      currentStepIndex: 10,
+      now: 5000
+    });
+    assert.equal(saved.status, 'active');
+    assert.equal(saved.activeAfterStepIndex, 10);
+
+    // An earlier stopped turn at step 8 must NOT immediately pause the newly saved active goal
+    const synced = syncConversationGoal('conv-floor', null, store, {
+      turns: [{ stepIndexStart: 6, stepIndexEnd: 8, status: 'stopped', completedAtMs: 4000 }],
+      execution: { conversationId: 'conv-floor', status: 1, turnStartStepIndex: 6, lastStepIndex: 8, terminationReason: 2 },
+      now: 6000
+    });
+    assert.equal(synced.status, 'active');
+
+    const paused = syncConversationGoal('conv-floor', null, store, {
+      turns: [{ stepIndexEnd: 11, status: 'stopped', completedAtMs: 6500 }], now: 6500
+    });
+    assert.equal(paused.status, 'paused');
+    assert.equal(store.save('conv-floor', { text: '补充目标', currentStepIndex: 11, now: 6750 }).status, 'paused');
+
+    // Clearing and re-saving ignores stale cleared activeAfterStepIndex and floors at the new currentStepIndex
+    store.setStatus('conv-floor', 'cleared', { sourceStepIndex: 2, now: 7000 });
+    const resaved = store.save('conv-floor', {
+      text: '重新开始新目标',
+      sourceStepIndex: 2,
+      currentStepIndex: 12,
+      now: 8000
+    });
+    assert.equal(resaved.status, 'active');
+    assert.equal(resaved.activeAfterStepIndex, 12);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

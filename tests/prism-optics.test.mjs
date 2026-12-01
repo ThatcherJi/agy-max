@@ -356,6 +356,7 @@ function createMockEnv({ pathname = '/', dark = true, reducedMotion = false } = 
         target: ev.target || this,
         clientX: ev.clientX ?? 0,
         clientY: ev.clientY ?? 0,
+        pointerId: ev.pointerId,
         key: ev.key || '',
         defaultPrevented: false,
         preventDefault() { this.defaultPrevented = true; },
@@ -613,6 +614,8 @@ test('all 4 optical palettes, dark/light switching, accentTone, userBubbleTint d
   assert.equal(vars['--background'], '#0E0E11');
   assert.equal(vars['--sidebar'], '#09090B');
   assert.equal(vars['--card'], '#141418');
+  assert.equal(vars['--popover'], '#18181E');
+  assert.equal(vars['--popover-foreground'], '#F2F2F5');
   assert.equal(vars['--border'], 'rgba(218,228,255,0.07)');
   assert.equal(vars['--foreground'], '#F2F2F5');
   assert.equal(vars['--primary'], '#669DF6');
@@ -624,6 +627,8 @@ test('all 4 optical palettes, dark/light switching, accentTone, userBubbleTint d
   assert.equal(vars['--background'], '#141413');
   assert.equal(vars['--sidebar'], '#10100F');
   assert.equal(vars['--card'], '#1B1A18');
+  assert.equal(vars['--popover'], '#1F1D1A');
+  assert.equal(vars['--popover-foreground'], '#F2EFE9');
   assert.equal(vars['--border'], 'rgba(245,240,230,0.08)');
   assert.equal(vars['--foreground'], '#F2EFE9');
   assert.equal(vars['--primary'], '#D97757');
@@ -636,6 +641,8 @@ test('all 4 optical palettes, dark/light switching, accentTone, userBubbleTint d
   assert.equal(vars['--background'], '#F4F7FB');
   assert.equal(vars['--sidebar'], '#E8EEF6');
   assert.equal(vars['--card'], '#FFFFFF');
+  assert.equal(vars['--popover'], '#FFFFFF');
+  assert.equal(vars['--popover-foreground'], '#0F172A');
   assert.equal(vars['--foreground'], '#0F172A');
   assert.equal(vars['--primary'], '#2563EB');
 
@@ -645,6 +652,8 @@ test('all 4 optical palettes, dark/light switching, accentTone, userBubbleTint d
   assert.equal(vars['--background'], '#F6F4EE');
   assert.equal(vars['--sidebar'], '#EBE6DC');
   assert.equal(vars['--card'], '#FFFFFF');
+  assert.equal(vars['--popover'], '#FFFFFF');
+  assert.equal(vars['--popover-foreground'], '#1C1814');
   assert.equal(vars['--foreground'], '#1C1814');
   assert.equal(vars['--primary'], '#C25934');
 
@@ -696,8 +705,12 @@ test('leaving a custom palette hands the native inline theme colors back instead
   const style = m.document.documentElement.style;
   style.setProperty('--background', '#FFFFFF');
   style.setProperty('--card', '#FFFFFF');
+  style.setProperty('--popover', '#FEFEFE');
+  style.setProperty('--popover-foreground', '#1F2937');
   const optics = m.context.__agyCreateOptics({ options: () => ({ enabled: true, themePalette: 'obsidian' }) });
   assert.equal(style.getPropertyValue('--background'), '#F4F7FB');
+  assert.equal(style.getPropertyValue('--popover'), '#FFFFFF');
+  assert.equal(style.getPropertyValue('--popover-foreground'), '#0F172A');
 
   // The native theme rewrites --card while the palette is on; that newer value must win.
   style.setProperty('--card', '#EEEEEE');
@@ -705,11 +718,15 @@ test('leaving a custom palette hands the native inline theme colors back instead
   assert.equal(style.getPropertyValue('--background'), '#FFFFFF');
   assert.equal(style.getPropertyValue('--card'), '#EEEEEE');
   assert.equal(style.getPropertyValue('--foreground'), '');
+  assert.equal(style.getPropertyValue('--popover'), '#FEFEFE');
+  assert.equal(style.getPropertyValue('--popover-foreground'), '#1F2937');
 
   optics.sync({ enabled: true, themePalette: 'obsidian' });
   optics.dispose();
   assert.equal(style.getPropertyValue('--background'), '#FFFFFF');
   assert.equal(style.getPropertyValue('--card'), '#EEEEEE');
+  assert.equal(style.getPropertyValue('--popover'), '#FEFEFE');
+  assert.equal(style.getPropertyValue('--popover-foreground'), '#1F2937');
 });
 
 test('sidebarNavFold folds automations/customizations while keeping /powertools visible, plus studio placeholder & logoInk', () => {
@@ -1255,4 +1272,69 @@ test('composerRestyle styles send/cancel buttons without overriding native voice
     assert.equal(css.includes('input-send-button-record-tooltip'), false, 'Must not force transparent background on dictation button');
     optics.dispose();
   }
+});
+
+test('mascot tap pets once per click without double-counting and drags smoothly via window listeners + pointer capture', () => {
+  const m = createMockEnv();
+  const winListeners = new Map();
+  m.context.window.addEventListener = (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, new Set());
+    winListeners.get(type).add(fn);
+  };
+  m.context.window.removeEventListener = (type, fn) => {
+    winListeners.get(type)?.delete(fn);
+  };
+  const fireWin = ev => {
+    for (const fn of [...(winListeners.get(ev.type) || [])]) fn(ev);
+  };
+
+  const card = m.document.createElement('div');
+  card.className = 'surface-composer-card';
+  m.document.body.appendChild(card);
+
+  const optics = m.context.__agyCreateOptics({
+    options: () => ({ enabled: true, mascotMode: 'cat' })
+  });
+  const stage = card.querySelector('[data-testid="agy-mascot-stage"]');
+  const cat = card.querySelector('[data-mascot-id="mystic-cat"]');
+  assert.ok(cat);
+
+  const captures = [];
+  const releases = [];
+  cat.setPointerCapture = id => captures.push(id);
+  cat.releasePointerCapture = id => releases.push(id);
+
+  // Two full tap sequences (pointerdown -> pointerup -> click) must count as 2 pets, NOT 4 (no 3-pet aurora yet)
+  for (let i = 1; i <= 2; i++) {
+    cat.dispatchEvent({ type: 'pointerdown', clientX: 50, pointerId: i, target: cat });
+    fireWin({ type: 'pointerup', clientX: 50, pointerId: i });
+    cat.dispatchEvent({ type: 'click', target: cat });
+  }
+  assert.equal(stage.getAttribute('data-aurora'), 'false', '2 clicks must not trigger 3-pet aurora');
+
+  // Dragging across window moves companion, suppresses immediate post-drag click, and cleans up window listeners
+  const xBefore = cat.style.left;
+  cat.dispatchEvent({ type: 'pointerdown', clientX: 50, pointerId: 9, target: cat });
+  assert.equal(captures.at(-1), 9);
+  assert.equal(winListeners.get('pointermove')?.size, 1);
+  fireWin({ type: 'pointermove', clientX: 110, pointerId: 9 });
+  fireWin({ type: 'pointerup', clientX: 110, pointerId: 9 });
+  assert.equal(releases.at(-1), 9);
+  assert.equal(winListeners.get('pointermove')?.size, 0);
+  // Immediate synthetic click after drag must NOT pet (still 2 pets, no aurora)
+  cat.dispatchEvent({ type: 'click', target: cat });
+  assert.equal(stage.getAttribute('data-aurora'), 'false', 'drag must not trigger pet on immediate click');
+  assert.notEqual(cat.style.left, xBefore);
+
+  // Third real tap reaches 3 pets and triggers aurora
+  cat.dispatchEvent({ type: 'pointerdown', clientX: 110, pointerId: 10, target: cat });
+  fireWin({ type: 'pointerup', clientX: 110, pointerId: 10 });
+  cat.dispatchEvent({ type: 'click', target: cat });
+  assert.equal(stage.getAttribute('data-aurora'), 'true');
+
+  // Dispose mid-drag cleans up active window drag listeners
+  cat.dispatchEvent({ type: 'pointerdown', clientX: 110, pointerId: 11, target: cat });
+  assert.equal(winListeners.get('pointermove')?.size, 1);
+  optics.dispose();
+  assert.equal(winListeners.get('pointermove')?.size, 0);
 });

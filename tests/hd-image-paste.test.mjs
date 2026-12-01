@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
 import vm from 'node:vm';
 import { startNativeIntegration } from '../lib/native-host.mjs';
-import { createSettingsStore } from '../lib/settings.mjs';
+import { createSettingsStore, DEFAULT_SETTINGS } from '../lib/settings.mjs';
 
 const CID = '9d3bc4a0-6e49-4605-96b6-29aadb8bc7d0';
 const ORIGIN = 'https://127.0.0.1:5005';
@@ -152,6 +152,7 @@ async function pasteWindow(t, { title = 'Local - Antigravity', ssh = false, befo
       handleMediaFiles: async files => { media.push(...files); }, handleMediaPaste: async item => { media.push(item.getAsFile()); }
     }),
     __agyInlineImages: { compactAttachment: async file => { compacted.push(file.name); return file; } },
+    __agyNativeDefaults: DEFAULT_SETTINGS,
     __agyInstalledModules: activeIds,
     __agyPanels: env => { panel = env; },
     __agyPowertoolsHost: dispatch

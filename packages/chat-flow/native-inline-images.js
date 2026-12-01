@@ -672,6 +672,27 @@
   const composerByCard = new WeakMap();
   let lastClearedSnapshot = null;
 
+  function isComposerDisconnected(rec) {
+    return Boolean(rec && rec.card && rec.card.isConnected === false);
+  }
+
+  function disposeComposerRecord(record) {
+    if (composerByEditor.get(record.editor) === record) composerByEditor.delete(record.editor);
+    if (composerByCard.get(record.card) === record) composerByCard.delete(record.card);
+    try { record.unsubLexical?.(); } catch {}
+    try { record.unsubMedia?.(); } catch {}
+    record.unsubLexical = record.unsubMedia = record.openLightbox = null;
+    record.pool.clear();
+    record.chipConfirmed.clear();
+    composerById.delete(record.id);
+  }
+
+  function pruneDisconnectedComposers() {
+    for (const record of composerById.values()) {
+      if (isComposerDisconnected(record)) disposeComposerRecord(record);
+    }
+  }
+
   function getOrCreateComposerRecord({ editor, box, card, cascadeId, setSelectedMedia }) {
     let record = (editor && composerByEditor.get(editor)) || (card && composerByCard.get(card)) || null;
     if (!record) {
@@ -704,10 +725,12 @@
     if (editor && record.editor !== editor) {
       record.unsubLexical?.();
       record.unsubLexical = null;
+      if (composerByEditor.get(record.editor) === record) composerByEditor.delete(record.editor);
       record.editor = editor;
       composerByEditor.set(editor, record);
     }
     if (card && record.card !== card) {
+      if (composerByCard.get(record.card) === record) composerByCard.delete(record.card);
       record.card = card;
       composerByCard.set(card, record);
     }
@@ -723,19 +746,21 @@
   }
 
   function findComposerRecordForChip(scopeTag, cascadeId) {
-    if (scopeTag && composerById.has(scopeTag)) return composerById.get(scopeTag);
+    const tagged = composerById.get(scopeTag);
+    if (tagged && !isComposerDisconnected(tagged)) return tagged;
     if (cascadeId) {
       for (const rec of composerById.values()) {
-        if (rec.cascadeId === cascadeId && rec.pool.size > 0) return rec;
+        if (!isComposerDisconnected(rec) && rec.cascadeId === cascadeId && rec.pool.size > 0) return rec;
       }
     }
     for (const rec of composerById.values()) {
-      if (rec.pool.size > 0) return rec;
+      if (!isComposerDisconnected(rec) && rec.pool.size > 0) return rec;
     }
     return null;
   }
 
   function findComposerPoolForCascade(cascadeId) {
+    pruneDisconnectedComposers();
     const merged = new Map();
     for (const rec of composerById.values()) {
       if (!rec.pool.size) continue;
@@ -757,6 +782,7 @@
   }
 
   function clearComposerPool(cascadeId) {
+    pruneDisconnectedComposers();
     let cleared = false;
     if (lastClearedSnapshot && (!cascadeId || !lastClearedSnapshot.cascadeId || lastClearedSnapshot.cascadeId === cascadeId)) {
       lastClearedSnapshot = null;
@@ -933,7 +959,7 @@
   }
 
   function syncMediaListWithLexical(record, editorState, fallbackMediaList = null) {
-    if (!enabled || disposed || !record || record.insertingChips || record.selfSyncing || !record.chipConfirmed.size) return;
+    if (!enabled || disposed || !record || isComposerDisconnected(record) || record.insertingChips || record.selfSyncing || !record.chipConfirmed.size) return;
     if (typeof record.setSelectedMedia !== 'function') return;
     let json;
     try { json = editorState?.toJSON?.(); } catch { return; }
@@ -950,7 +976,7 @@
         record.upgradeScheduled = true;
         queueMicrotask(() => {
           record.upgradeScheduled = false;
-          if (disposed || !enabled) return;
+          if (disposed || !enabled || isComposerDisconnected(record) || !record.chipConfirmed.size) return;
           record.lastUpgradeSig = sig;
           record.lastUpgradeAt = Date.now();
           record.upgradeStreak = streak + 1;
@@ -1011,7 +1037,7 @@
     }
     if (record.box && !record.unsubMedia && typeof record.box.subscribeMediaChange === 'function') {
       record.unsubMedia = record.box.subscribeMediaChange(() => {
-        if (record.selfSyncing || !record.pool.size) return;
+        if (!enabled || disposed || isComposerDisconnected(record) || record.selfSyncing || !record.pool.size) return;
         const list = record.box.getMediaAttachments?.() || [];
         if (list.length === 0) {
           let chipCount = 0;
@@ -1164,12 +1190,13 @@
     }, [hoverRect]);
 
     const handleEnter = () => {
-      if (!previewSrc || !chipRef.current?.getBoundingClientRect) return;
+      if (!enabled || disposed || !previewSrc || !chipRef.current?.getBoundingClientRect) return;
       const rect = chipRef.current.getBoundingClientRect();
       if (rect.width || rect.height) setHoverRect(rect);
     };
 
     const handleClick = e => {
+      if (!enabled || disposed) return;
       e.preventDefault?.();
       e.stopPropagation?.();
       setHoverRect(null);
@@ -1178,7 +1205,7 @@
 
     const handleMouseDown = e => {
       // Right and middle clicks keep their native/context-menu path (image right-click menu, autoscroll).
-      if (e.button !== 0) return;
+      if (!enabled || disposed || e.button !== 0) return;
       // Keep editor cursor stable when clicking chip to open lightbox,
       // and prevent parent user-message bubble from starting an edit/expand click.
       e.preventDefault?.();
@@ -1272,12 +1299,14 @@
 
     R.useEffect(() => {
       if (!enabled || disposed) return;
+      pruneDisconnectedComposers();
       const images = selectedMedia.filter(isImageMedia);
       if (!images.length) return;
       const adapter = getAdapter();
       const anchor = anchorRef.current;
-      const card = anchor?.closest?.('.surface-composer-card') || null;
-      const found = adapter?.findComposer?.(anchor || card) || null;
+      const initialCard = anchor?.closest?.('.surface-composer-card') || null;
+      const found = adapter?.findComposer?.(anchor || initialCard) || null;
+      const card = initialCard || found?.card || null;
       const editor = found?.editor || card?.querySelector?.('[contenteditable="true"]')?.__lexicalEditor || null;
       const box = found?.box || null;
       if (!editor) {
@@ -1287,7 +1316,7 @@
         }
         return;
       }
-      const cascadeId = adapter?.composerCascadeId?.(anchor || card) || '';
+      const cascadeId = adapter?.composerCascadeId?.(anchor || card) || found?.cascadeId || '';
       const record = getOrCreateComposerRecord({ editor, box, card, cascadeId, setSelectedMedia });
       record.fallbackNative = false;
       recordRef.current = record;
@@ -1506,6 +1535,7 @@
     const h = R.createElement;
     R.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     const msgCtx = InlineMsgCtx ? R.useContext(InlineMsgCtx) : null;
+    if (!enabled || disposed) return h(Original, props);
     const num = parseInlineImageNumberFromScope(props?.item?.scopeItem);
     if (!num) return h(Original, props);
 
@@ -1582,7 +1612,7 @@
     installHook('contextScopePill', Original => function AgyContextScopePill(props) {
       const dc = props?.item?.scopeItem?.case === 'dynamicContext' ? props.item.scopeItem.value : null;
       if (dc?.providerLabel === '__agy_tail_ctx__') return null;
-      if (dc?.providerLabel === INLINE_IMG_PROVIDER) {
+      if (enabled && !disposed && dc?.providerLabel === INLINE_IMG_PROVIDER) {
         return getReact().createElement(InlineImageMention, { props, dc, Original });
       }
       return getReact().createElement(Original, props);
@@ -1640,6 +1670,7 @@
   }
 
   function setEnabled(next) {
+    if (disposed) return;
     const flag = next === true;
     if (enabled === flag && (!flag || hooked.size > 0)) return;
     enabled = flag;
@@ -1659,12 +1690,8 @@
     enabled = false;
     lastClearedSnapshot = null;
     restoreHooks();
-    for (const rec of composerById.values()) {
-      try { rec.unsubLexical?.(); } catch {}
-      try { rec.unsubMedia?.(); } catch {}
-      rec.pool.clear();
-    }
-    composerById.clear();
+    for (const record of composerById.values()) disposeComposerRecord(record);
+    emit();
     listeners.clear();
   }
 

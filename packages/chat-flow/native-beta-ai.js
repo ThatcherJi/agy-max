@@ -998,7 +998,6 @@
         betaThinkingTrigger: raw.betaThinkingTrigger === 'manual' ? 'manual' : 'auto',
         betaActivityTranslate: Boolean(raw.betaActivityTranslate),
         betaComposerPredict: Boolean(raw.betaComposerPredict),
-        betaAiProvider: String(raw.betaAiProvider || ''),
         betaAiModel: String(raw.betaAiModel || ''),
         betaAiTranslateModel: String(raw.betaAiTranslateModel || ''),
         betaAiPredictModel: String(raw.betaAiPredictModel || '')
@@ -1009,7 +1008,6 @@
       return JSON.stringify([
         opts.language,
         opts.betaThinkingEngine,
-        opts.betaThinkingEngine === 'ai' ? opts.betaAiProvider : '',
         opts.betaThinkingEngine === 'ai' ? (opts.betaAiTranslateModel || opts.betaAiModel) : ''
       ]);
     }
@@ -2429,6 +2427,13 @@
     }
 
     function syncComposerPredict(opts) {
+      if (!opts.enabled || !opts.betaComposerPredict) {
+        dismissGhostAndAbort();
+        turnStateByKey.clear();
+        wasRunningByConv.clear();
+        return;
+      }
+
       const convId = String(getCurrentId() || '');
       const convKey = convId || '__default__';
       const running = Boolean(getIsTurnRunning());
@@ -2440,12 +2445,11 @@
       lastConversationKey = convKey;
 
       const prevRunning = Boolean(wasRunningByConv.get(convKey));
+      wasRunningByConv.delete(convKey);
       wasRunningByConv.set(convKey, running);
-
-      if (!opts.enabled || !opts.betaComposerPredict) {
-        dismissGhostAndAbort();
-        turnStateByKey.clear();
-        return;
+      if (wasRunningByConv.size > 64) {
+        const oldest = wasRunningByConv.keys().next().value;
+        if (oldest !== undefined) wasRunningByConv.delete(oldest);
       }
 
       if (running) {
@@ -2698,24 +2702,16 @@
     // -----------------------------------------------------------------------
     // Sync, Observer & Lifecycle
     // -----------------------------------------------------------------------
-    function sync() {
-      if (disposed) return;
-      const opts = getNormalizedOptions();
-      syncThinkingTranslation(opts);
-      syncActivityTranslation(opts);
-      syncComposerPredict(opts);
-    }
-
-    function scheduleSync() {
-      if (disposed || mutationTimer !== null) return;
-      mutationTimer = scheduleTimeout(() => {
-        mutationTimer = null;
-        sync();
-      }, MUTATION_DEBOUNCE_MS);
-    }
-
     let mutationObserver = null;
+    let observerAttached = false;
     const MOCtor = win?.MutationObserver || globalThis.MutationObserver;
+    const OBSERVER_CONFIG = {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['aria-expanded', 'data-state', 'data-streaming', 'class']
+    };
     if (typeof MOCtor === 'function' && doc?.body) {
       try {
         mutationObserver = new MOCtor(records => {
@@ -2730,16 +2726,44 @@
           });
           if (relevant) scheduleSync();
         });
-        mutationObserver.observe(doc.body, {
-          childList: true,
-          subtree: true,
-          characterData: true,
-          attributes: true,
-          attributeFilter: ['aria-expanded', 'data-state', 'data-streaming', 'class']
-        });
       } catch {
         mutationObserver = null;
       }
+    }
+
+    function syncMutationObserver(opts) {
+      if (!mutationObserver || !doc?.body) return;
+      const shouldObserve = Boolean(!disposed && opts?.enabled && opts?.betaThinkingTranslate);
+      if (shouldObserve && !observerAttached) {
+        try {
+          mutationObserver.observe(doc.body, OBSERVER_CONFIG);
+          observerAttached = true;
+        } catch {}
+      } else if (!shouldObserve && observerAttached) {
+        try { mutationObserver.disconnect(); } catch {}
+        observerAttached = false;
+        if (mutationTimer !== null) {
+          cancelTimeout(mutationTimer);
+          mutationTimer = null;
+        }
+      }
+    }
+
+    function sync() {
+      if (disposed) return;
+      const opts = getNormalizedOptions();
+      syncMutationObserver(opts);
+      syncThinkingTranslation(opts);
+      syncActivityTranslation(opts);
+      syncComposerPredict(opts);
+    }
+
+    function scheduleSync() {
+      if (disposed || mutationTimer !== null) return;
+      mutationTimer = scheduleTimeout(() => {
+        mutationTimer = null;
+        sync();
+      }, MUTATION_DEBOUNCE_MS);
     }
 
     const unsubStore = subscribe(() => {
@@ -2756,6 +2780,7 @@
       }
       try { unsubStore?.(); } catch {}
       try { mutationObserver?.disconnect?.(); } catch {}
+      observerAttached = false;
       mutationObserver = null;
 
       doc?.removeEventListener?.('keydown', onDocumentKeyDown, true);

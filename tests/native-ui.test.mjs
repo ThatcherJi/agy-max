@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import vm from 'node:vm';
 import { createPriorityStore } from '../lib/priority.mjs';
 import { evaluateCacheKeepAliveState } from '../lib/cache.mjs';
+import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
 
 const source = readFileSync(new URL('../lib/native-ui.js', import.meta.url), 'utf8');
 
@@ -31,6 +32,7 @@ function page(ready = false) {
     document, location: { pathname: '/' }, AbortController,
     React: { createElement() { return {}; } }, ReactDOM: { createRoot() { throw new Error('No DOM roots expected'); } }, HC() {},
     __agyNativeAdapter: { wrap() {} },
+    __agyNativeDefaults: DEFAULT_SETTINGS,
     MutationObserver: class { observe() {} disconnect() {} },
     setInterval: () => 1, clearInterval() {}, setTimeout: () => 1, clearTimeout() {}
   });
@@ -58,6 +60,34 @@ test('SSH command paste observes setting changes without reinstalling its listen
   await change({ sshCommandPaste: true });
   assert.equal(enabled(), true);
   assert.equal(installs, 1);
+  p.context.__agyPowertools.dispose();
+});
+
+test('hot removal disposes localization and hot installation recreates it', async () => {
+  const p = page(true);
+  p.context.__agyInstalledModules = ['i18n'];
+  const events = [];
+  const localizer = () => ({ apply: lang => events.push(lang), dispose: () => events.push('dispose') });
+  p.context.__agyI18n = { localizer, t: text => text };
+  p.context.__agyLocalization = localizer();
+  let panels;
+  p.context.__agyPanels = env => { panels = env; };
+  p.context.__agyPowertoolsHost = raw => {
+    const { id, method } = JSON.parse(raw);
+    const active = method === 'modules.install';
+    const response = method.startsWith('modules.')
+      ? { ok: true, modules: [{ id: 'i18n', active }], settings: { language: 'ja' } }
+      : { language: 'ja' };
+    queueMicrotask(() => p.context.__agyPowertoolsReceive?.(id, response));
+  };
+  vm.runInContext(source, p.context);
+  await new Promise(resolve => setImmediate(resolve));
+  await panels.uninstallModule('i18n');
+  assert.equal(events.at(-1), 'dispose');
+  assert.equal(p.context.__agyLocalization, undefined);
+  await panels.installModule('i18n');
+  assert.equal(events.at(-1), 'ja');
+  assert.ok(p.context.__agyLocalization);
   p.context.__agyPowertools.dispose();
 });
 

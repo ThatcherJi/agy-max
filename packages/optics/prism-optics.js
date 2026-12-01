@@ -33,6 +33,8 @@
       '--background': '#0E0E11',
       '--sidebar': '#09090B',
       '--card': '#141418',
+      '--popover': '#18181E',
+      '--popover-foreground': '#F2F2F5',
       '--border': 'rgba(218,228,255,0.07)',
       '--foreground': '#F2F2F5',
       '--primary': '#669DF6',
@@ -46,6 +48,8 @@
       '--background': '#141413',
       '--sidebar': '#10100F',
       '--card': '#1B1A18',
+      '--popover': '#1F1D1A',
+      '--popover-foreground': '#F2EFE9',
       '--border': 'rgba(245,240,230,0.08)',
       '--foreground': '#F2EFE9',
       '--primary': '#D97757',
@@ -59,6 +63,8 @@
       '--background': '#F4F7FB',
       '--sidebar': '#E8EEF6',
       '--card': '#FFFFFF',
+      '--popover': '#FFFFFF',
+      '--popover-foreground': '#0F172A',
       '--border': 'rgba(15,23,42,0.09)',
       '--foreground': '#0F172A',
       '--primary': '#2563EB',
@@ -72,6 +78,8 @@
       '--background': '#F6F4EE',
       '--sidebar': '#EBE6DC',
       '--card': '#FFFFFF',
+      '--popover': '#FFFFFF',
+      '--popover-foreground': '#1C1814',
       '--border': 'rgba(28,24,20,0.09)',
       '--foreground': '#1C1814',
       '--primary': '#C25934',
@@ -1970,8 +1978,13 @@
 
     let mascotHostCard = null;
     let mascotHostPrevPos = null;
+    const mascotDragCleanups = new Set();
 
     const unmountMascot = () => {
+      for (const cleanup of mascotDragCleanups) {
+        try { cleanup(); } catch {}
+      }
+      mascotDragCleanups.clear();
       sleepTask('mascot');
       if (mascotCanvas) {
         reclaimCanvas(mascotCanvas);
@@ -2084,38 +2097,82 @@
           let dragStartX = 0;
           let origX = comp.x;
           let moved = false;
+          let suppressNextClick = false;
+          let activePointerId = null;
 
-          itemEl.addEventListener?.('pointerdown', e => {
-            dragActive = true;
-            moved = false;
-            dragStartX = Number(e.clientX ?? 0);
-            origX = comp.x;
-            comp.stackIndex = 0;
-            comp.stackedOnId = '';
-            wakeMascot();
-          });
-          itemEl.addEventListener?.('pointermove', e => {
+          const dragHost = (win && typeof win.addEventListener === 'function' && typeof win.removeEventListener === 'function')
+            ? win
+            : doc;
+
+          const finishDrag = (e, cancelled = false) => {
             if (!dragActive) return;
-            const dx = Number(e.clientX ?? dragStartX) - dragStartX;
-            if (Math.abs(dx) > 3) moved = true;
-            comp.x = clamp(origX + dx, 0, 260);
-            wakeMascot();
-          });
-          itemEl.addEventListener?.('pointerup', () => {
-            if (!dragActive) return;
+            if (activePointerId != null && e?.pointerId != null && e.pointerId !== activePointerId) return;
             dragActive = false;
-            if (!moved) {
-              petCompanion(comp.id);
+            const pid = activePointerId;
+            activePointerId = null;
+            dragHost?.removeEventListener?.('pointermove', onDragMove, true);
+            dragHost?.removeEventListener?.('pointerup', onDragUp, true);
+            dragHost?.removeEventListener?.('pointercancel', onDragCancel, true);
+            mascotDragCleanups.delete(cleanupDrag);
+            if (pid != null) {
+              try { itemEl.releasePointerCapture?.(pid); } catch {}
+            }
+            if (cancelled) {
+              applyMascotDomState();
               return;
             }
+            if (!moved) {
+              suppressNextClick = false;
+              return;
+            }
+            suppressNextClick = true;
+            safeTimeout(() => { suppressNextClick = false; }, 0);
             const target = mascotState.companions.find(other =>
               other.id !== comp.id && Math.abs(other.x - comp.x) <= 28
             );
             if (target) stackCompanion(comp.id, target.id);
             else applyMascotDomState();
+          };
+
+          const onDragMove = e => {
+            if (!dragActive) return;
+            if (activePointerId != null && e?.pointerId != null && e.pointerId !== activePointerId) return;
+            const dx = Number(e.clientX ?? dragStartX) - dragStartX;
+            if (!moved && Math.abs(dx) <= 3) return;
+            moved = true;
+            comp.stackIndex = 0;
+            comp.stackedOnId = '';
+            comp.x = clamp(origX + dx, 0, 260);
+            wakeMascot();
+          };
+
+          const onDragUp = e => finishDrag(e, false);
+          const onDragCancel = e => finishDrag(e, true);
+          const cleanupDrag = () => finishDrag(null, true);
+
+          itemEl.addEventListener?.('pointerdown', e => {
+            if (dragActive || (e.button != null && e.button !== 0) || e.isPrimary === false) return;
+            dragActive = true;
+            moved = false;
+            suppressNextClick = false;
+            activePointerId = e?.pointerId ?? null;
+            dragStartX = Number(e.clientX ?? 0);
+            origX = comp.x;
+            if (activePointerId != null) {
+              try { itemEl.setPointerCapture?.(activePointerId); } catch {}
+            }
+            dragHost?.addEventListener?.('pointermove', onDragMove, true);
+            dragHost?.addEventListener?.('pointerup', onDragUp, true);
+            dragHost?.addEventListener?.('pointercancel', onDragCancel, true);
+            mascotDragCleanups.add(cleanupDrag);
+            wakeMascot();
           });
           itemEl.addEventListener?.('click', () => {
-            if (!moved) petCompanion(comp.id);
+            if (suppressNextClick) {
+              suppressNextClick = false;
+              return;
+            }
+            petCompanion(comp.id);
           });
 
           mascotNodes.set(comp.id, itemEl);

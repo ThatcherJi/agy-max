@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
 
 const betaAiSource = readFileSync(new URL('../packages/chat-flow/native-beta-ai.js', import.meta.url), 'utf8');
 const panelsSource = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
@@ -638,6 +639,7 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
     Uy: ({ children, ...p }) => h('button', p, ...(Array.isArray(children) ? children : [children])),
     dq: ({ name }) => h('span', null, name),
     k0: SimpleWrap, Sy: SimpleWrap,
+    __agyNativeDefaults: DEFAULT_SETTINGS,
     __agyInitialSettings: {
       enabled: true,
       pinOverview: true,
@@ -1005,6 +1007,7 @@ test('Inline Codex-style quota ring mounts beside model-selector-trigger with pu
     Uy: ({ children, ...p }) => h('button', p, ...(Array.isArray(children) ? children : [children])),
     dq: ({ name }) => h('span', null, name),
     k0: SimpleWrap, Sy: SimpleWrap,
+    __agyNativeDefaults: DEFAULT_SETTINGS,
     __agyInitialSettings: {
       enabled: true,
       composerQuota: true,
@@ -1132,4 +1135,64 @@ test('Inline Codex-style quota ring mounts beside model-selector-trigger with pu
   assert.ok(findByTestId(dualInline, 'agy-dual-quota-ring'), 'inline dual ring');
   assert.match(String(dualInlineTrigger.props['data-tip']), /5h 78% · /);
   uiCtx.__agyPowertools.dispose();
+});
+
+test('native-beta-ai pauses doc.body MutationObserver when betaThinkingTranslate is off and gates wasRunningByConv on betaComposerPredict', () => {
+  const { doc } = createMiniDom();
+  let observeCount = 0;
+  let disconnectCount = 0;
+  class FakeMutationObserver {
+    constructor(cb) { this.cb = cb; }
+    observe() { observeCount++; }
+    disconnect() { disconnectCount++; }
+  }
+  const ctx = vm.createContext({
+    document: doc,
+    MutationObserver: FakeMutationObserver,
+    console,
+    setTimeout,
+    clearTimeout
+  });
+  vm.runInContext(betaAiSource, ctx);
+
+  let opts = {
+    enabled: true,
+    language: 'zh-CN',
+    betaThinkingTranslate: false,
+    betaComposerPredict: false
+  };
+  let isTurnRunningCalls = 0;
+  const ctrl = ctx.__agyBetaAi.mountBetaAi({
+    document: doc,
+    window: { MutationObserver: FakeMutationObserver, getComputedStyle: () => ({ display: 'block' }), setTimeout, clearTimeout },
+    options: () => opts,
+    currentId: () => 'conv-idle',
+    isTurnRunning: () => { isTurnRunningCalls++; return true; },
+    request: async () => ({ ok: true })
+  });
+
+  // With both features off: observer must NOT attach and isTurnRunning must NOT be polled
+  assert.equal(observeCount, 0);
+  assert.equal(isTurnRunningCalls, 0);
+
+  // Turning on betaComposerPredict only: still does NOT attach doc.body MutationObserver, DOES poll running state
+  opts = { ...opts, betaComposerPredict: true };
+  ctrl.sync();
+  assert.equal(observeCount, 0);
+  assert.equal(isTurnRunningCalls, 1);
+
+  // Turning on betaThinkingTranslate attaches observer; turning it back off disconnects it
+  opts = { ...opts, betaThinkingTranslate: true };
+  ctrl.sync();
+  assert.equal(observeCount, 1);
+  assert.equal(disconnectCount, 0);
+
+  opts = { ...opts, betaThinkingTranslate: false };
+  ctrl.sync();
+  assert.equal(disconnectCount, 1);
+
+  // Dead betaAiProvider option must be absent from native-beta-ai source
+  assert.equal(betaAiSource.includes('betaAiProvider'), false);
+
+  ctrl.dispose();
 });

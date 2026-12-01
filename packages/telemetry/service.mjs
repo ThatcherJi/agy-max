@@ -74,7 +74,7 @@ export async function registerModule(bus, ctx) {
     { createPricingStore, estimateCost },
     { createQuotaTracker },
     { estimateRequestsCost, summarizeSubagentSession },
-    { computeSessionInputStamp }
+    { computeSessionInputStamp, readConversationState }
   ] = await Promise.all([
     importCoreLib('analytics.mjs'),
     importCoreLib('pricing.mjs'),
@@ -107,16 +107,8 @@ export async function registerModule(bus, ctx) {
 
   bus.registerRpc('telemetry', 'state', async (request, rpcCtx) => {
     const sshHost = await ensureResolvedHost(rpcCtx);
-    const parsed = sshHost
-      ? await ctx.remote.state(sshHost, { conversationId: request.conversationId, execution: request.execution })
-      : ctx.parseSessionData(request.conversationId, { includeSessions: false, strict: true, execution: request.execution });
-    const curSettings = ctx.settings.get();
-    const enriched = await bus.runAsync('state.enrich', { goal: null }, {
-      parsed,
-      conversationId: request.conversationId,
-      execution: request.execution,
-      curSettings
-    });
+    const parsed = await readConversationState(bus, ctx, request, sshHost);
+    const { goal, settings: curSettings } = parsed;
     const rates = pricing.get().rates;
     const hasUndatedReq = Array.isArray(parsed?.requests) && parsed.requests.some(r => !Number.isFinite(r?.timestampMs));
     const hasScheduledRate = Array.isArray(rates) && rates.some(r => Boolean(r?.until));
@@ -124,9 +116,9 @@ export async function registerModule(bus, ctx) {
     const stateStamp = parsed?._degraded
       ? ''
       : !sshHost && parsed?._inputStamp
-        ? shortHash(JSON.stringify([parsed._inputStamp, parsed.conversationId || '', enriched?.goal ?? null, rates, curSettings, Boolean(request.compactWire), pricingDateKey]))
+        ? shortHash(JSON.stringify([parsed._inputStamp, parsed.conversationId || '', goal, rates, curSettings, Boolean(request.compactWire), pricingDateKey]))
         : sshHost
-          ? computeRemoteStateStamp(parsed, enriched?.goal ?? null, rates, curSettings, request.compactWire, pricingDateKey)
+          ? computeRemoteStateStamp(parsed, goal, rates, curSettings, request.compactWire, pricingDateKey)
           : '';
     if (stateStamp && request.ifStamp && request.ifStamp === stateStamp) {
       return { unchanged: true, conversationId: parsed.conversationId, _stamp: stateStamp };
@@ -135,9 +127,7 @@ export async function registerModule(bus, ctx) {
     return {
       ...cleanParsed,
       ...(request.compactWire ? { turns: compactTurnsForWire(cleanParsed.turns), _wireCompact: true } : {}),
-      goal: enriched?.goal ?? null,
       costUsd: estimateRequestsCost(parsed.requests, rates),
-      settings: curSettings,
       ...(parsed?._degraded ? { _degraded: true } : {}),
       ...(stateStamp ? { _stamp: stateStamp } : {})
     };

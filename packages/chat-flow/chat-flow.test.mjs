@@ -1,6 +1,7 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import fs from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -15,6 +16,7 @@ import {
 } from './conversation-tree-store.mjs';
 import { registerModule } from './service.mjs';
 import { fields, string } from '../../lib/protobuf.mjs';
+import { DEFAULT_SETTINGS } from '../../lib/settings.mjs';
 import { createHookBus } from '../core/hook-bus.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -820,6 +822,7 @@ test('extendedMenu nests Copy Conversation as Markdown inside the native Copy su
     ],
     __agyNativeBindings: { names: { menu: 'lHc' } },
     __agyNativeAdapter: { wrap() {} },
+    __agyNativeDefaults: DEFAULT_SETTINGS,
     MutationObserver: class { observe() {} disconnect() {} },
     setInterval: () => 1,
     clearInterval() {},
@@ -847,6 +850,35 @@ test('corrupt state file is backed up and starts empty', () => {
     assert.equal(backups.length, 1);
     assert.equal(readFileSync(join(dir, backups[0]), 'utf8'), '{not json');
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Windows sharing violations retry atomic chat-tree writes with no temporary files left', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ct-windows-'));
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const rename = fs.renameSync;
+  const paths = [];
+  const stub = mock.method(fs, 'renameSync', (from, to) => {
+    paths.push(from);
+    if (paths.length === 1) throw Object.assign(new Error('sharing violation'), { code: 'EPERM' });
+    return rename(from, to);
+  });
+  try {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    syncBuiltinESMExports();
+    const store = createChatTreeStore(dir);
+    store.setFolded('parent', true);
+    store.detachAside('side');
+    assert.equal(paths.length, 3);
+    assert.equal(paths[0], paths[1]);
+    assert.notEqual(paths[0], paths[2]);
+    assert.deepEqual(readdirSync(dir), ['chat-flow-tree.json']);
+    assert.deepEqual(createChatTreeStore(dir).get().detachedAsides, ['side']);
+  } finally {
+    stub.mock.restore();
+    syncBuiltinESMExports();
+    Object.defineProperty(process, 'platform', platform);
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -935,4 +967,103 @@ test('patchProtoStringField rejects malformed blobs and keeps other fields intac
   const decoded = fields(patched);
   assert.equal(string(decoded, 7), 'file:///workspace/demo');
   assert.equal(string(decoded, 18), 'proj-new');
+});
+
+test('detachSideConversation persists parent project via chatTree.detachAside when conversationMove is disabled', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-ct-detach-nomove-'));
+  try {
+    const dataDir = join(root, 'data');
+    const appDir = join(root, 'app');
+    const curSettings = { ...CHAT_FLOW_DEFAULTS, conversationMove: false, btwSubtree: true };
+    const bus = createHookBus();
+    await registerModule(bus, {
+      pluginRoot: REPO_ROOT,
+      dataDir,
+      appDir,
+      settings: { get: () => curSettings },
+      remote: { markdown: async () => '' }
+    });
+
+    const rpcLog = [];
+    const movedLocally = [];
+    const navigated = [];
+    const notifications = [];
+    let detachCalls = 0;
+
+    const doc = {
+      head: { appendChild() {} },
+      body: { appendChild() {} },
+      documentElement: { toggleAttribute() {} },
+      createElement: () => ({ setAttribute() {}, remove() {}, dataset: {}, style: {} }),
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      addEventListener() {},
+      removeEventListener() {}
+    };
+    const ctx = vm.createContext({
+      document: doc,
+      window: { addEventListener() {}, removeEventListener() {}, getComputedStyle: () => ({}) },
+      AbortController,
+      MutationObserver: class { observe() {} disconnect() {} },
+      setTimeout,
+      clearTimeout
+    });
+    vm.runInContext(chatTreeSource, ctx);
+
+    const ctrl = ctx.__agyCreateChatTree({
+      options: () => ({ enabled: true, conversationMove: false, btwSubtree: true }),
+      adapter: {
+        btwTreeSnapshot: () => ({ parentByChild: { 'btw-9': 'main-9' } }),
+        detachBtwConversation: async id => {
+          detachCalls++;
+          if (id === 'btw-failed') throw new Error('native fork failed');
+          return { newConversationId: 'promoted-9' };
+        },
+        conversationProjectId: id => (id === 'main-9' ? 'proj-keep' : OUTSIDE_OF_PROJECT),
+        applySingleProjectMove: (cid, pid) => { movedLocally.push([cid, pid]); },
+        setBtwSubtree() {},
+        setChatTreeState() {}
+      },
+      request: async (method, payload) => {
+        rpcLog.push({ method, payload });
+        const dispatched = await bus.dispatchRpc(method, payload || {}, {});
+        assert.equal(dispatched.handled, true);
+        return dispatched.reply;
+      },
+      navigateToConversation: async (cid, pid) => { navigated.push([cid, pid]); },
+      notify: note => { notifications.push(note); },
+      t: s => s,
+      uiText: (_zh, en) => en
+    });
+
+    ctrl.sync({ enabled: true, btwEnabled: true });
+    await Promise.all([ctrl.detachSideConversation('btw-9'), ctrl.detachSideConversation('btw-9')]);
+    assert.equal(detachCalls, 1);
+    assert.equal(rpcLog.some(r => r.method === 'chatTree.moveProject'), false, 'must not call chatTree.moveProject when conversationMove is false');
+    const detachCall = rpcLog.find(r => r.method === 'chatTree.detachAside');
+    assert.deepEqual({ ...detachCall?.payload }, {
+      conversationId: 'btw-9',
+      newConversationId: 'promoted-9',
+      projectId: 'proj-keep'
+    });
+    assert.deepEqual(movedLocally, [['promoted-9', 'proj-keep']]);
+    assert.deepEqual(navigated, [['promoted-9', 'proj-keep']]);
+    assert.equal(notifications.at(-1)?.tag, 'agy-btw-detach-ok');
+
+    const loaded = (await bus.dispatchRpc('chatTree.get', {}, {})).reply;
+    assert.equal(loaded.projectOverrides['promoted-9'], 'proj-keep');
+    assert.ok(loaded.detachedAsides.includes('btw-9'));
+
+    await ctrl.detachSideConversation('btw-failed');
+    assert.equal(notifications.at(-1)?.tag, 'agy-btw-detach-err');
+    assert.equal(rpcLog.filter(r => r.method === 'chatTree.detachAside').length, 1);
+    await assert.rejects(() => bus.dispatchRpc('chatTree.detachAside', {
+      conversationId: 'btw-other', newConversationId: 'promoted-other', projectId: ''
+    }), /项目归属无效/);
+    assert.deepEqual(createChatTreeStore(dataDir).get().detachedAsides, ['btw-9']);
+
+    ctrl.dispose();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

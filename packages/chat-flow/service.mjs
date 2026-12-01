@@ -256,7 +256,7 @@ export async function registerModule(bus, ctx) {
 
   bus.registerRpc('chat-flow', 'chatTree.detachAside', request => {
     if (!ctx.settings.get().btwSubtree) throw new Error('侧边对话子会话树功能已关闭');
-    return chatTree.detachAside(request.conversationId);
+    return chatTree.detachAside(request.conversationId, request);
   });
 
   bus.registerRpc('chat-flow', 'chatTree.setAsideArchived', request => {

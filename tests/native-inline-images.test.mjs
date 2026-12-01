@@ -1179,3 +1179,105 @@ test('decoding, drawing or encoding failures, non-WebP output, and <15% savings 
   run.globals.createImageBitmap = undefined;
   assert.equal(await run.api.compactAttachment(original), original);
 });
+
+test('contextScopePill bypasses InlineImageMention when disabled/disposed and composerById prunes disconnected composer cards', () => {
+  const miniReact = {
+    Fragment: Symbol('Fragment'),
+    createContext(def) { return { _current: def, Provider: ({ children }) => children }; },
+    useContext: ctx => ctx._current,
+    useSyncExternalStore: (_, get) => get(),
+    useMemo: fn => fn(),
+    useCallback: fn => fn,
+    useRef: v => ({ current: v }),
+    useEffect: fn => { fn(); },
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    createElement(type, props, ...children) {
+      return { type, props: { ...(props || {}), children: children.length <= 1 ? children[0] : children } };
+    }
+  };
+  function render(node) {
+    if (node == null || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map(render);
+    if (typeof node.type === 'function') return render(node.type(node.props || {}));
+    if (node.type === miniReact.Fragment) return render(node.props?.children);
+    return { ...node, props: { ...(node.props || {}), children: render(node.props?.children) } };
+  }
+  function findByTestId(tree, testId) {
+    if (!tree || typeof tree !== 'object') return null;
+    if (Array.isArray(tree)) {
+      for (const item of tree) {
+        const hit = findByTestId(item, testId);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    if (tree.props?.['data-testid'] === testId) return tree;
+    return findByTestId(tree.props?.children, testId);
+  }
+
+  let originalCalls = 0;
+  const origPill = props => {
+    originalCalls++;
+    return miniReact.createElement('span', { 'data-testid': 'orig-pill' }, props?.item?.scopeItem?.value?.title || '');
+  };
+
+  let disconnectedUnsubCalled = 0;
+  const staleCard = { isConnected: true };
+  const liveCard = { isConnected: true };
+  const makeEditor = () => ({
+    getEditorState: () => ({ toJSON: () => ({ root: { children: [{ type: 'paragraph', children: [] }] } }) }),
+    setEditorState() {},
+    registerUpdateListener: () => () => { disconnectedUnsubCalled++; }
+  });
+  const staleEditor = makeEditor();
+  const liveEditor = makeEditor();
+  const staleImg = { mimeType: 'image/png', description: 'stale.png' };
+  const liveImg = { mimeType: 'image/png', description: 'live.png' };
+  let activeComposer = { editor: staleEditor, card: staleCard, box: { getMediaAttachments: () => [staleImg] }, cascadeId: 'conv-stale' };
+
+  const ctx = createHarness({
+    React: miniReact,
+    B: miniReact,
+    IJ: (_, s) => ({ toJSON: () => JSON.parse(s) }),
+    __agyNativeBindings: {
+      names: { composerMediaStrip: 'symStrip', contextScopePill: 'symPill' }
+    },
+    symStrip: () => miniReact.createElement('div', null),
+    symPill: origPill
+  });
+  ctx.__agyNativeAdapter.findComposer = () => activeComposer;
+  ctx.__agyNativeAdapter.setInlineImages(true);
+
+  // Register stale composer, then mark its card disconnected and register live composer
+  render(miniReact.createElement(ctx.symStrip, { selectedMedia: [staleImg], setSelectedMedia: () => {} }));
+  staleCard.isConnected = false;
+  activeComposer = { editor: liveEditor, card: liveCard, box: { getMediaAttachments: () => [liveImg] }, cascadeId: 'conv-live' };
+  render(miniReact.createElement(ctx.symStrip, { selectedMedia: [liveImg], setSelectedMedia: () => {} }));
+  assert.equal(disconnectedUnsubCalled, 1, 'disconnected composer must be pruned and unsubscribed');
+
+  const inlineItem = {
+    scopeItem: {
+      case: 'dynamicContext',
+      value: { providerLabel: '__agy_inline_img__', itemValue: '[Image #1]', itemLabel: '[Image #1]', description: 'agy-c-2' }
+    }
+  };
+  const tailItem = {
+    scopeItem: {
+      case: 'dynamicContext',
+      value: { providerLabel: '__agy_tail_ctx__', title: 'tail' }
+    }
+  };
+
+  // While enabled, inline image pill renders custom chip and tail context stays hidden
+  const enabledTree = render(miniReact.createElement(ctx.symPill, { item: inlineItem }));
+  assert.ok(findByTestId(enabledTree, 'agy-inline-image-chip'));
+  assert.equal(render(miniReact.createElement(ctx.symPill, { item: tailItem })), null);
+
+  // When disabled, inline image pill delegates back to Original without rendering custom chip, while tail context stays hidden
+  ctx.__agyNativeAdapter.setInlineImages(false);
+  const disabledTree = render(miniReact.createElement(ctx.symPill, { item: inlineItem }));
+  assert.ok(findByTestId(disabledTree, 'orig-pill'));
+  assert.equal(findByTestId(disabledTree, 'agy-inline-image-chip'), null);
+  assert.equal(originalCalls, 1);
+  assert.equal(render(miniReact.createElement(ctx.symPill, { item: tailItem })), null);
+});

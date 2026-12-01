@@ -234,3 +234,33 @@ test('shouldBypassProxy, resolveEffectiveProxyConfig, and createProxyFetcher res
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('proxy validates credentials before dialing and reports errors without exposing userinfo', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-invalid-proxy-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const malformed = 'http://user%ZZ:fixture@127.0.0.1:9';
+  const limit = encodeURIComponent('中'.repeat(85));
+  const boundary = `socks5://${limit}:${limit}@127.0.0.1:9`;
+  assert.equal(normalizeProxyUrl(boundary), boundary);
+  assert.equal(maskProxyUrl(malformed), 'http://***@127.0.0.1:9');
+  assert.equal(normalizeProxyUrl('http://:fixture@127.0.0.1:9'), 'http://:fixture@127.0.0.1:9');
+  for (const [url, error] of [
+    [malformed, /凭据编码无效/],
+    [`socks5://${limit}a:fixture@127.0.0.1:9`, /过长/],
+    [`socks5h://user:${limit}a@127.0.0.1:9`, /过长/]
+  ]) {
+    assert.equal(normalizeProxyUrl(url), null);
+    assert.equal(isValidProxyUrl(url), false);
+    const probe = await probeProxyConnectivity(url);
+    assert.equal(probe.reachable, false);
+    assert.equal(probe.url, '');
+    assert.match(probe.error, error);
+    const strictFetch = createProxyFetcher({ proxyUrl: url, strictProxy: true, fallback: () => assert.fail('must not issue a direct request') });
+    await assert.rejects(() => strictFetch('https://example.test/'), error);
+    const fromEnvironment = createProxyFetcher({ dataDir, env: { HTTPS_PROXY: url }, strictProxy: true, fallback: () => assert.fail('must not issue a direct request') });
+    await assert.rejects(() => fromEnvironment('https://example.test/'), error);
+  }
+  writeFileSync(join(dataDir, 'settings.json'), '\uFEFF' + JSON.stringify({ proxyEnabled: true, proxyUrl: malformed }));
+  const fromSettings = createProxyFetcher({ dataDir, env: {}, strictProxy: true, fallback: () => assert.fail('must not issue a direct request') });
+  await assert.rejects(() => fromSettings('https://example.test/'), /凭据编码无效/);
+});

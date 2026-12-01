@@ -713,3 +713,12 @@ test('translateBatch packs single-line items into one request, falls back on lin
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('translation proxy reports credential errors before opening a connection', async () => {
+  for (const target of ['http://example.test/', 'https://example.test/']) {
+    for (const scheme of ['http', 'socks5']) {
+      await assert.rejects(() => fetchViaProxy(target, {}, `${scheme}://user%ZZ:fixture@127.0.0.1:9`), /凭据编码无效/);
+    }
+    await assert.rejects(() => fetchViaProxy(target, {}, `socks5://user:${'中'.repeat(86)}@127.0.0.1:9`), /用户名或密码过长/);
+  }
+});

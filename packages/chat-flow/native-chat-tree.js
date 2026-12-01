@@ -13,6 +13,7 @@
     let projectOverrides = {};
     let foldedSet = new Set();
     let detachedSet = new Set();
+    const detaching = new Set();
     let archivedSet = new Set();
     let deletedSet = new Set();
     let btwMetaMap = {};
@@ -596,20 +597,27 @@
     }
 
     async function detachSideConversation(sqId) {
+      if (disposed || !enabledBtw || detachedSet.has(sqId) || detaching.has(sqId)) return;
       const snap = env.adapter?.btwTreeSnapshot?.() || {};
       const parentId = snap.parentByChild?.[sqId] || '';
+      const parentProjectId = parentId ? env.adapter?.conversationProjectId?.(parentId) : '';
+      const projectId = parentProjectId && parentProjectId !== OUTSIDE ? parentProjectId : '';
+      detaching.add(sqId);
       try {
         const res = await env.adapter?.detachBtwConversation?.(sqId, parentId);
+        const newConversationId = res?.newConversationId;
+        if (!newConversationId) throw new Error(ui('未能创建独立会话', 'No conversation was detached'));
         detachedSet.add(sqId);
         pushAdapterState();
-        await env.request?.('chatTree.detachAside', { conversationId: sqId }).catch(() => {});
-        if (res?.newConversationId) {
-          const parentPid = parentId ? (env.adapter?.conversationProjectId?.(parentId) || OUTSIDE) : OUTSIDE;
-          if (parentPid && parentPid !== OUTSIDE) {
-            await moveConversation(res.newConversationId, parentPid);
-          }
-          await env.navigateToConversation?.(res.newConversationId, parentPid !== OUTSIDE ? parentPid : '');
+        const saved = await env.request('chatTree.detachAside', {
+          conversationId: sqId,
+          ...(projectId ? { newConversationId, projectId } : {})
+        });
+        if (saved?.projectId) {
+          projectOverrides = { ...projectOverrides, [newConversationId]: saved.projectId };
+          try { env.adapter?.applySingleProjectMove?.(newConversationId, saved.projectId); } catch {}
         }
+        await env.navigateToConversation?.(newConversationId, saved?.projectId || '');
         scheduleDecorate();
         env.notify?.({
           title: ui('已独立为主对话', 'Detached as standalone conversation'),
@@ -621,6 +629,8 @@
           message: err?.message || '',
           tag: 'agy-btw-detach-err'
         });
+      } finally {
+        detaching.delete(sqId);
       }
     }
 

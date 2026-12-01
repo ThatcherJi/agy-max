@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { nativeSource } from '../lib/native-host.mjs';
 import { createPriorityStore } from '../lib/priority.mjs';
 import { createSettingsStore, DEFAULT_SETTINGS } from '../lib/settings.mjs';
 
@@ -172,4 +173,11 @@ test('settings and priority read UTF-8 BOM and atomically replace legacy JSON', 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('the native renderer source receives the canonical DEFAULT_SETTINGS', () => {
+  const source = nativeSource('https://127.0.0.1', [], { activeModules: [] });
+  const match = source.match(/^globalThis\.__agyNativeDefaults=(.+);$/m);
+  assert.ok(match);
+  assert.deepEqual(JSON.parse(match[1]), DEFAULT_SETTINGS);
 });
