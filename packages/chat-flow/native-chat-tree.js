@@ -77,6 +77,18 @@
       'M15 11l3 3-3 3'
     ], { size });
 
+    const removeFromProjectIcon = (size = 16) => svgIcon([
+      'M2 7.5V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1',
+      'M2 13h10',
+      'M5 10l-3 3 3 3'
+    ], { size });
+
+    const moveToProjectIcon = (size = 16) => svgIcon([
+      'M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1',
+      'M2 13h10',
+      'M9 10l3 3-3 3'
+    ], { size });
+
     function ensureStyle() {
       if (styleEl || !doc?.head) return;
       styleEl = doc.createElement('style');
@@ -694,6 +706,21 @@
       const prev = env.adapter?.conversationProjectId?.(conversationId) || OUTSIDE;
       if (prev === normalized && projectOverrides[conversationId] === normalized) return true;
 
+      if (isConversationRunning(conversationId)) {
+        env.notify?.({
+          title: ui('会话正在运行中', 'Conversation is running'),
+          message: ui('请等待当前回复完成后再移出或切换项目。', 'Wait for the current response to finish before moving this conversation.'),
+          tag: 'agy-move-project-busy'
+        });
+        return false;
+      }
+
+      const projects = env.adapter?.movableProjects?.() || [];
+      const targetProject = normalized === OUTSIDE ? null : projects.find(p => p.id === normalized);
+      const targetFolderUri = targetProject?.kind === 'folder' && typeof targetProject?.folderUri === 'string' && targetProject.folderUri.startsWith('file://')
+        ? targetProject.folderUri
+        : '';
+
       const prevOverrides = projectOverrides;
       projectOverrides = { ...projectOverrides, [conversationId]: normalized };
       try {
@@ -715,21 +742,38 @@
       }
 
       try {
-        await env.request?.('chatTree.moveProject', { conversationId, projectId: normalized });
-        const projects = env.adapter?.movableProjects?.() || [];
+        const rpcPayload = { conversationId, projectId: normalized };
+        if (targetFolderUri) rpcPayload.folderUri = targetFolderUri;
+        await env.request?.('chatTree.moveProject', rpcPayload);
         const targetLabel = normalized === OUTSIDE
           ? ui('不属于任何项目', 'No Project')
-          : (projects.find(p => p.id === normalized)?.name || normalized);
+          : (targetProject?.name || normalized);
         env.notify?.({
           title: normalized === OUTSIDE
             ? ui('已移出项目', 'Removed from project')
             : ui(`已移动到「${targetLabel}」`, `Moved to "${targetLabel}"`),
+          message: normalized === OUTSIDE
+            ? ui('已移到独立「会话」区并解除本地工作区绑定（如原工作区仍在缓存中，重启后彻底生效）。', 'Moved to standalone Conversations and unbound local workspace (restart if old workspace remains cached).')
+            : '',
           tag: 'agy-move-project-ok'
         });
         return true;
       } catch (err) {
         projectOverrides = prevOverrides;
         try { env.adapter?.applySingleProjectMove?.(conversationId, prev); } catch {}
+        if (env.currentId?.() === conversationId) {
+          const r = env.adapter?.router?.();
+          if (typeof r?.navigate === 'function') {
+            try {
+              await r.navigate({
+                to: '/c/$cascadeId',
+                params: { cascadeId: conversationId },
+                search: prev === OUTSIDE ? {} : { project: prev },
+                replace: true
+              });
+            } catch {}
+          }
+        }
         env.notify?.({
           title: ui('移动会话失败', 'Failed to move conversation'),
           message: err?.message || '',
@@ -1508,6 +1552,50 @@
       }
 
       let result = enabledMove ? items.filter(it => it?.id !== 'move-to-project') : items;
+
+      if (!isBtw && enabledMove && env.adapter?.isMovableConversation?.(id)) {
+        const curPid = env.adapter?.conversationProjectId?.(id) || OUTSIDE;
+        const inProject = Boolean(curPid && curPid !== OUTSIDE);
+        const otherProjects = (env.adapter?.movableProjects?.(curPid) || [])
+          .filter(p => p && !p.archived && p.id !== curPid);
+        const moveItems = [];
+        if (inProject && !result.some(it => it?.id === 'agy-remove-from-project')) {
+          moveItems.push({
+            id: 'agy-remove-from-project',
+            label: ui('移出项目', 'Remove from project'),
+            icon: removeFromProjectIcon(16),
+            testId: 'agy-remove-from-project-menu-item',
+            onClick: () => { void moveConversation(id, OUTSIDE); }
+          });
+        }
+        if (otherProjects.length > 0 && !result.some(it => it?.id === 'agy-move-to-project')) {
+          moveItems.push({
+            id: 'agy-move-to-project',
+            type: 'submenu',
+            label: inProject
+              ? ui('移动到其他项目', 'Move to another project')
+              : ui('移入项目', 'Move to project'),
+            icon: moveToProjectIcon(16),
+            testId: 'agy-move-to-project-menu-item',
+            items: otherProjects.map(proj => ({
+              id: `agy-move-to-project-${proj.id}`,
+              label: proj.name || proj.id,
+              testId: `agy-move-to-project-item-${proj.id}`,
+              onClick: () => { void moveConversation(id, proj.id); }
+            }))
+          });
+        }
+        if (moveItems.length) {
+          const anchorIds = ['agy-pin-project', 'pin-workspace', 'pin', 'rename'];
+          let insertAt = -1;
+          for (const aid of anchorIds) {
+            const idx = result.findIndex(it => it?.id === aid);
+            if (idx >= 0) { insertAt = idx + 1; break; }
+          }
+          if (insertAt < 0) insertAt = 0;
+          result = [...result.slice(0, insertAt), ...moveItems, ...result.slice(insertAt)];
+        }
+      }
 
       if (isBtw) {
         result = result
