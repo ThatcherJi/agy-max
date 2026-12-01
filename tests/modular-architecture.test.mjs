@@ -307,13 +307,26 @@ test('ModulesCenter UI renders active/inactive cards, dev-local badges, and hide
   assert.ok(modHtml.includes('agy-module-dev-ssh-remote'));
 
   hookIdx = 0; stateSlots = [];
-  const settingsDefaultUpdates = renderTree(h(panels.Settings));
-  assert.equal(settingsDefaultUpdates.includes('agy-settings-cat-all'), false);
-  assert.equal(settingsDefaultUpdates.includes('agy-settings-cat-updates'), true);
-  assert.equal(settingsDefaultUpdates.includes('agy-auto-update'), true);
-  assert.equal(settingsDefaultUpdates.includes('agy-settings-cat-optics'), false);
-  assert.equal(settingsDefaultUpdates.includes('agy-setting-row-userBubbleTint'), false);
-  assert.equal(settingsDefaultUpdates.includes('agy-setting-row-contextRing'), false);
+  const settingsDefaultAppearance = renderTree(h(panels.Settings));
+  assert.equal(settingsDefaultAppearance.includes('agy-settings-cat-all'), false);
+  assert.equal(settingsDefaultAppearance.includes('agy-settings-cat-optics'), true);
+  assert.equal(settingsDefaultAppearance.includes('agy-settings-cat-sidebar'), true);
+  assert.equal(settingsDefaultAppearance.includes('agy-settings-cat-beta'), true);
+  assert.equal(settingsDefaultAppearance.includes('agy-setting-row-language'), true);
+  assert.equal(settingsDefaultAppearance.includes('agy-setting-row-compact'), true);
+  assert.equal(settingsDefaultAppearance.includes('agy-setting-row-userBubbleTint'), false);
+  assert.equal(settingsDefaultAppearance.includes('agy-setting-row-contextRing'), false);
+
+  hookIdx = 0; stateSlots = [false, 'updates'];
+  const settingsLegacyUpdates = renderTree(h(panels.Settings));
+  assert.equal(settingsLegacyUpdates.includes('agy-auto-update'), true);
+
+  hookIdx = 0; stateSlots = [false, 'sidebar'];
+  const settingsSidebar = renderTree(h(panels.Settings));
+  assert.equal(settingsSidebar.includes('agy-setting-row-sidebarProjectPin'), true);
+  assert.equal(settingsSidebar.includes('agy-setting-row-auxFileTree'), true);
+  assert.equal(settingsSidebar.includes('agy-setting-row-btwSubtree'), true);
+  assert.equal(settingsSidebar.includes('agy-setting-row-language'), false);
 
   hookIdx = 0; stateSlots = [false, 'telemetry'];
   const settingsTelemetry = renderTree(h(panels.Settings));
@@ -324,7 +337,17 @@ test('ModulesCenter UI renders active/inactive cards, dev-local badges, and hide
   hookIdx = 0; stateSlots = [false, 'optics'];
   const settingsWithOptics = renderTree(h(panels.Settings));
   assert.equal(settingsWithOptics.includes('agy-settings-cat-optics'), true);
+  assert.equal(settingsWithOptics.includes('agy-setting-row-language'), true);
   assert.equal(settingsWithOptics.includes('agy-setting-row-userBubbleTint'), true);
+  assert.equal(settingsWithOptics.includes('agy-settings-disclosure-motion'), true);
+
+  hookIdx = 0; stateSlots = [false, 'workbench'];
+  const settingsWorkbenchWithOptics = renderTree(h(panels.Settings));
+  assert.equal(settingsWorkbenchWithOptics.includes('agy-setting-row-language'), false);
+  assert.equal(settingsWorkbenchWithOptics.includes('agy-setting-row-compact'), false);
+  assert.equal(settingsWorkbenchWithOptics.includes('agy-setting-row-userBubbleTint'), false);
+  assert.equal(settingsWorkbenchWithOptics.includes('agy-setting-row-sidebarProjectPin'), false);
+  assert.equal(settingsWorkbenchWithOptics.includes('agy-setting-row-stageUpdates'), true);
 });
 
 test('all package manifests, module sources, and build scripts contain zero middle-dot characters (U+00B7)', () => {
