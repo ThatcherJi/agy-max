@@ -12,7 +12,8 @@ import {
   createChatTreeStore,
   OUTSIDE_OF_PROJECT,
   patchProtoStringField,
-  readBtwMetadata
+  readBtwMetadata,
+  readSideChatMergeTurns
 } from './conversation-tree-store.mjs';
 import { registerModule } from './service.mjs';
 import { fields, string } from '../../lib/protobuf.mjs';
@@ -1066,4 +1067,242 @@ test('detachSideConversation persists parent project via chatTree.detachAside wh
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('readSideChatMergeTurns skips parent history before side_question_boundary and enforces maxChars budget', async () => {
+  if (!DatabaseSync) return;
+  const root = mkdtempSync(join(tmpdir(), 'agy-ct-merge-turns-'));
+  try {
+    const dataDir = join(root, 'data');
+    const appDir = join(root, 'app');
+    mkdirSync(join(appDir, 'conversations'), { recursive: true });
+    const proto = await import('../../lib/protobuf.mjs');
+
+    const encodeMsg = (fn, payload) => {
+      const chunks = [];
+      let v = ((fn << 3) | 2) >>> 0;
+      while (v >= 0x80) { chunks.push((v & 0x7f) | 0x80); v >>>= 7; }
+      chunks.push(v);
+      let len = payload.length >>> 0;
+      while (len >= 0x80) { chunks.push((len & 0x7f) | 0x80); len >>>= 7; }
+      chunks.push(len);
+      return Buffer.concat([Buffer.from(chunks), payload]);
+    };
+
+    const db = new DatabaseSync(join(appDir, 'conversations', 'sq-1.db'));
+    db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB);');
+    const ins = db.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)');
+    // Pre-boundary parent history (must be ignored)
+    ins.run(0, 14, encodeMsg(19, patchProtoStringField(Buffer.alloc(0), 2, 'Old parent question')));
+    ins.run(1, 15, encodeMsg(20, patchProtoStringField(Buffer.alloc(0), 8, 'Old parent answer')));
+    // System boundary marker (step_type 101, field 114 -> field 3 = side_question_boundary)
+    ins.run(2, 101, encodeMsg(114, patchProtoStringField(Buffer.alloc(0), 3, 'side_question_boundary')));
+    // Post-boundary side-question turns
+    ins.run(3, 14, encodeMsg(19, patchProtoStringField(Buffer.alloc(0), 2, '<USER_REQUEST>\n/btw Check cache invalidation\n</USER_REQUEST><ADDITIONAL_METADATA>meta</ADDITIONAL_METADATA>')));
+    ins.run(4, 15, encodeMsg(20, patchProtoStringField(Buffer.alloc(0), 8, 'Cache invalidates on settings.changed.')));
+    db.close();
+
+    const parsed = readSideChatMergeTurns(appDir, 'sq-1', proto, { maxChars: 12000 });
+    assert.equal(parsed.isSideQuestion, true);
+    assert.equal(parsed.truncated, false);
+    assert.equal(parsed.turnCount, 1);
+    assert.deepEqual(parsed.turns, [
+      { role: 'user', text: 'Check cache invalidation' },
+      { role: 'assistant', text: 'Cache invalidates on settings.changed.' }
+    ]);
+
+    const bus = createHookBus();
+    await registerModule(bus, {
+      pluginRoot: REPO_ROOT,
+      dataDir,
+      appDir,
+      settings: { get: () => ({ conversationMove: true, btwSubtree: true }) }
+    });
+    const rpcRes = (await bus.dispatchRpc('chatTree.readMergeContext', { conversationId: 'sq-1', maxChars: 12000 }, {})).reply;
+    assert.equal(rpcRes.isSideQuestion, true);
+    assert.equal(rpcRes.turns.length, 2);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('side-chat merge injects controls in Side Question pane (even with btwSubtree off), /btw menu, and full view, and sends payload to main chat', async () => {
+  const sentMessages = [];
+  const dispatched = [];
+  const navigated = [];
+  const notifications = [];
+  let runningSq = false;
+
+  const makeEl = (tag, attrs = {}) => {
+    const map = new Map(Object.entries(attrs));
+    const el = {
+      tagName: tag.toUpperCase(),
+      style: {},
+      children: [],
+      parentElement: null,
+      textContent: '',
+      disabled: false,
+      _handlers: {},
+      setAttribute(k, v) { map.set(k, String(v)); },
+      getAttribute(k) { return map.has(k) ? map.get(k) : null; },
+      addEventListener(ev, fn) { this._handlers[ev] = fn; },
+      append(...nodes) { for (const n of nodes) { n.parentElement = this; this.children.push(n); } },
+      appendChild(n) { n.parentElement = this; this.children.push(n); return n; },
+      insertBefore(n, ref) {
+        n.parentElement = this;
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, n);
+        else this.children.push(n);
+        return n;
+      },
+      remove() {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        this.parentElement = null;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const directOnly = sel.startsWith(':scope > ');
+        const clean = directOnly ? sel.slice(9) : sel;
+        const match = node => {
+          if (clean === 'button') return node.tagName === 'BUTTON';
+          if (clean === '[data-agy-sq-merge-btn="1"]') return node.getAttribute('data-agy-sq-merge-btn') === '1';
+          return false;
+        };
+        const out = [];
+        const walk = list => {
+          for (const c of list) {
+            if (match(c)) out.push(c);
+            if (!directOnly && c.children?.length) walk(c.children);
+          }
+        };
+        walk(this.children);
+        return out;
+      }
+    };
+    return el;
+  };
+
+  const sqPanel = makeEl('div', { 'data-testid': 'side-question-panel' });
+  const promoteBtn = makeEl('button', { 'aria-label': 'Promote to Conversation' });
+  sqPanel.appendChild(promoteBtn);
+  const convView = makeEl('div', { 'data-testid': 'conversation-view' });
+  const head = makeEl('head');
+  const body = makeEl('body');
+  body.append(sqPanel, convView);
+
+  const fakeDoc = {
+    head,
+    body,
+    createElement: tag => makeEl(tag),
+    createElementNS: (_ns, tag) => makeEl(tag),
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector(sel) {
+      if (sel === '[data-testid*="side-question"]') return sqPanel;
+      if (sel === '[data-testid="conversation-view"]') return convView;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel === '[data-agy-sq-merge-btn="1"]') return body.querySelectorAll('[data-agy-sq-merge-btn="1"]');
+      if (sel === 'button') return body.querySelectorAll('button');
+      return [];
+    }
+  };
+
+  let curId = 'main-1';
+  const reduxState = {
+    trajectorySummaries: {
+      summaries: {
+        'main-1': { summary: 'Main', annotations: { title: 'Main', sideQuestionCascadeIds: ['sq-1'] }, trajectoryMetadata: { projectId: 'proj-1' } },
+        'sq-1': { summary: 'Side Q', status: 1, annotations: { title: 'Side Q' }, trajectoryMetadata: { projectId: 'proj-1' } }
+      }
+    },
+    sidePanelV2: {
+      viewsByTreeKey: {
+        'cascadeId:main-1': {
+          activeTabId: 'side_question__sq-1',
+          tabs: [{ id: 'side_question__sq-1', content: { type: 'sideQuestionView', sideQuestionView: { cascadeId: 'sq-1', parentCascadeId: 'main-1' } } }]
+        }
+      }
+    }
+  };
+
+  const sandbox = vm.createContext({
+    document: fakeDoc,
+    window: { addEventListener() {}, removeEventListener() {}, innerWidth: 1280, innerHeight: 800 },
+    React: { createElement: (t, p, ...c) => ({ t, p, c }) },
+    requestAnimationFrame: fn => { fn(); return 0; },
+    cancelAnimationFrame() {},
+    setTimeout,
+    clearTimeout
+  });
+  vm.runInContext(chatTreeSource, sandbox);
+
+  const adapter = {
+    store: () => ({
+      getState: () => reduxState,
+      subscribe: () => () => {},
+      dispatch: a => dispatched.push(a)
+    }),
+    btwTreeSnapshot: () => ({ parentByChild: { 'sq-1': 'main-1' }, childrenByParent: { 'main-1': ['sq-1'] }, titlesByChild: { 'sq-1': 'Side Q' } }),
+    executionState: id => (id === 'sq-1' && runningSq ? { status: 2 } : { status: 1 }),
+    conversationProjectId: () => 'proj-1',
+    sendChatMessage: async (targetId, text) => { sentMessages.push({ targetId, text }); return true; },
+    setBtwSubtree() {},
+    setBtwPersistenceHooks() {},
+    setBtwTreeState() {},
+    hydrateBtwSummaries() {},
+    applyProjectOverrides() {}
+  };
+
+  const ctrl = sandbox.__agyCreateChatTree({
+    adapter,
+    currentId: () => curId,
+    uiText: zh => zh,
+    notify: n => notifications.push(n),
+    navigateToConversation: async (id, pid) => navigated.push([id, pid]),
+    request: async method => {
+      if (method === 'chatTree.get') return { projectOverrides: {}, foldedAsides: [], detachedAsides: [], archivedAsides: [], deletedAsides: [], btwMeta: {} };
+      if (method === 'chatTree.readMergeContext') {
+        return { turns: [{ role: 'user', text: 'Check bug' }, { role: 'assistant', text: 'Found root cause' }], turnCount: 1, isSideQuestion: true, truncated: false };
+      }
+      return { ok: true };
+    }
+  });
+
+  // Works in native right-side Side Question panel even with btwSubtree OFF
+  ctrl.sync({ enabled: true, moveEnabled: false, btwEnabled: false });
+  const panelBtn = sqPanel.querySelector('[data-agy-sq-merge-btn="1"]');
+  assert.ok(panelBtn, 'Merge button injected next to Promote button even when btwSubtree is disabled');
+  assert.equal(sqPanel.children[0], panelBtn, 'Merge button inserted before Promote button');
+
+  // Running guard blocks merge while side chat is generating
+  runningSq = true;
+  assert.equal(await ctrl.mergeSideConversationToParent('sq-1', 'main-1'), false);
+  assert.equal(notifications.at(-1)?.tag, 'agy-btw-merge-busy');
+  assert.equal(sentMessages.length, 0);
+  runningSq = false;
+
+  // Idle click merges cleanly into main-1, closes Side Question tab, and navigates back to main-1
+  panelBtn._handlers.click({ preventDefault() {}, stopPropagation() {} });
+  await new Promise(r => setImmediate(r));
+  assert.equal(sentMessages.length, 1);
+  assert.equal(sentMessages[0].targetId, 'main-1');
+  assert.match(sentMessages[0].text, /Check bug/);
+  assert.match(sentMessages[0].text, /Found root cause/);
+  assert.ok(dispatched.some(a => a.type === 'sidePanelV2/closeTabs' && a.payload.tabIds.includes('side_question__sq-1')));
+  assert.deepEqual(navigated.at(-1), ['main-1', 'proj-1']);
+  assert.equal(notifications.at(-1)?.tag, 'agy-btw-merge-ok');
+
+  // /btw menu injects agy-btw-merge-parent when btwSubtree is enabled, and full-screen /btw view gets floating button
+  curId = 'sq-1';
+  ctrl.sync({ enabled: true, moveEnabled: true, btwEnabled: true });
+  const menu = ctrl.extendConversationMenu('sq-1', {}, [{ id: 'rename', label: 'Rename' }]);
+  assert.equal(menu.some(x => x.id === 'agy-btw-merge-parent'), true);
+  assert.ok(convView.querySelector('[data-agy-sq-merge-btn="1"]'), 'Floating merge button injected in full-screen /btw view');
+
+  ctrl.dispose();
+  assert.equal(fakeDoc.querySelectorAll('[data-agy-sq-merge-btn="1"]').length, 0, 'dispose removes all injected merge buttons');
 });

@@ -32,6 +32,7 @@
     let suppressClickUntil = 0;
     let suppressOwnEscape = false;
     let inStoreSync = false;
+    const mergingIds = new Set();
 
     const ui = (zh, en) => (typeof env.uiText === 'function' ? env.uiText(zh, en) : zh);
 
@@ -65,6 +66,15 @@
     const backParentIcon = (size = 16) => svgIcon([
       'M9 14l-4-4 4-4',
       'M5 10h10a4 4 0 0 1 4 4v5'
+    ], { size });
+
+    const mergeToParentIcon = (size = 16) => svgIcon([
+      'M18 20V10',
+      'M18 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+      'M6 4v12',
+      'M6 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
+      'M6 8a6 6 0 0 0 6 6h6',
+      'M15 11l3 3-3 3'
     ], { size });
 
     function ensureStyle() {
@@ -139,6 +149,39 @@
           height: 12px;
           flex-shrink: 0;
           transition: transform 150ms cubic-bezier(.22, 1, .36, 1);
+        }
+        .agy-sq-merge-btn {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          height: 26px;
+          padding: 0 9px;
+          border-radius: 7px;
+          border: 1px solid color-mix(in srgb, var(--border, currentColor) 75%, transparent);
+          background: color-mix(in srgb, var(--background, #ffffff) 92%, transparent);
+          color: var(--foreground, inherit);
+          font-size: 12px;
+          font-weight: 500;
+          line-height: 1;
+          white-space: nowrap;
+          cursor: pointer;
+          transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+        }
+        .agy-sq-merge-btn:hover:not(:disabled) {
+          background: color-mix(in srgb, var(--primary, #2563eb) 10%, var(--background, #ffffff));
+          border-color: color-mix(in srgb, var(--primary, #2563eb) 42%, transparent);
+        }
+        .agy-sq-merge-btn:disabled {
+          opacity: 0.55;
+          cursor: wait;
+        }
+        .agy-sq-merge-btn.agy-sq-merge-floating {
+          position: absolute;
+          top: 10px;
+          right: 16px;
+          z-index: 25;
+          box-shadow: 0 2px 10px -3px rgba(0, 0, 0, 0.14);
+          backdrop-filter: blur(8px);
         }
         .agy-btw-fold-btn[data-folded="1"] .agy-btw-fold-chev {
           transform: rotate(-90deg);
@@ -324,7 +367,10 @@
         if (enabledMove && Object.keys(projectOverrides).length > 0) {
           env.adapter?.applyProjectOverrides?.(projectOverrides);
         }
-        if (!enabledBtw) return;
+        if (!enabledBtw) {
+          scheduleDecorate();
+          return;
+        }
         env.adapter?.hydrateBtwSummaries?.(btwMetaMap);
         const snap = env.adapter?.btwTreeSnapshot?.();
         if (!snap) return;
@@ -468,6 +514,163 @@
       }
     }
 
+    function findSideQuestionParentFromStore(sqId) {
+      if (!sqId) return '';
+      const snap = env.adapter?.btwTreeSnapshot?.() || {};
+      if (snap.parentByChild?.[sqId]) return snap.parentByChild[sqId];
+      if (btwMetaMap[sqId]?.parentId) return btwMetaMap[sqId].parentId;
+      const state = env.adapter?.store?.()?.getState?.() || {};
+      const views = state.sidePanelV2?.viewsByTreeKey || {};
+      for (const view of Object.values(views)) {
+        const tabs = [...(view?.tabs || []), ...((view?.closedTabs || []).map(t => t?.tab))];
+        for (const tab of tabs) {
+          if (tab?.content?.type === 'sideQuestionView' && tab.content.sideQuestionView?.cascadeId === sqId) {
+            return tab.content.sideQuestionView.parentCascadeId || '';
+          }
+        }
+      }
+      return '';
+    }
+
+    function findActiveSideQuestionInAuxPane() {
+      const state = env.adapter?.store?.()?.getState?.() || {};
+      const views = state.sidePanelV2?.viewsByTreeKey || {};
+      const curId = env.currentId?.() || '';
+      const keys = curId ? [`cascadeId:${curId}`, ...Object.keys(views)] : Object.keys(views);
+      const seen = new Set();
+      for (const key of keys) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const view = views[key];
+        const tabs = Array.isArray(view?.tabs) ? view.tabs : [];
+        if (!tabs.length) continue;
+        const activeTab = tabs.find(t => t?.id && t.id === view.activeTabId)
+          || tabs.find(t => t?.content?.type === 'sideQuestionView');
+        if (activeTab?.content?.type === 'sideQuestionView') {
+          const sq = activeTab.content.sideQuestionView || {};
+          if (sq.cascadeId && sq.parentCascadeId) {
+            return { sqId: sq.cascadeId, parentId: sq.parentCascadeId };
+          }
+        }
+      }
+      return null;
+    }
+
+    function isConversationRunning(conversationId) {
+      if (!conversationId) return false;
+      const exec = env.adapter?.executionState?.(conversationId);
+      if (exec && [2, 4].includes(exec.status)) return true;
+      const sum = env.adapter?.store?.()?.getState?.()?.trajectorySummaries?.summaries?.[conversationId];
+      return Boolean(sum && !sum.killed && (sum.notFullyIdle || sum.status === 2 || sum.status === 4));
+    }
+
+    function createMergeButtonElement(sqId, parentId, { floating = false } = {}) {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = floating ? 'agy-sq-merge-btn agy-sq-merge-floating' : 'agy-sq-merge-btn';
+      btn.setAttribute('data-agy-sq-merge-btn', '1');
+      btn.setAttribute('data-agy-sq-id', sqId);
+      btn.setAttribute('data-agy-parent-id', parentId);
+      btn.setAttribute('data-testid', 'agy-sq-merge-main-btn');
+      const tip = ui('将当前侧边对话的问答内容合并发送给主对话', 'Merge this side question into the main conversation');
+      btn.title = tip;
+      btn.setAttribute('aria-label', tip);
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = typeof doc.createElementNS === 'function' ? doc.createElementNS(ns, 'svg') : doc.createElement('svg');
+      svg.setAttribute('width', '13');
+      svg.setAttribute('height', '13');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '2');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      for (const d of ['M6 4v12', 'M6 8a6 6 0 0 0 6 6h6', 'M15 11l3 3-3 3']) {
+        const p = typeof doc.createElementNS === 'function' ? doc.createElementNS(ns, 'path') : doc.createElement('path');
+        p.setAttribute('d', d);
+        svg.appendChild(p);
+      }
+      const label = doc.createElement('span');
+      label.textContent = ui('合并到主对话', 'Merge to Main');
+      btn.append(svg, label);
+      btn.addEventListener('click', ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const curSq = btn.getAttribute('data-agy-sq-id') || '';
+        const curParent = btn.getAttribute('data-agy-parent-id') || '';
+        if (!curSq || !curParent) return;
+        btn.disabled = true;
+        void mergeSideConversationToParent(curSq, curParent).finally(() => {
+          btn.disabled = false;
+        });
+      });
+      return btn;
+    }
+
+    function removeInjectedMergeButtons(keepSet = new Set()) {
+      if (!doc?.querySelectorAll) return;
+      for (const btn of doc.querySelectorAll('[data-agy-sq-merge-btn="1"]')) {
+        if (!keepSet.has(btn)) btn.remove?.();
+      }
+    }
+
+    function decorateSideQuestionMergeControls() {
+      if (!doc || disposed) return;
+      const keep = new Set();
+
+      // 1. Native right-side Side Question panel (works even when btwSubtree is disabled)
+      const auxSq = findActiveSideQuestionInAuxPane();
+      if (auxSq?.sqId && auxSq?.parentId) {
+        const sqPanel = doc.querySelector?.('[data-testid*="side-question"]')
+          || [...(doc.querySelectorAll?.('button') || [])].find(b => {
+            const lbl = `${b.getAttribute?.('aria-label') || ''} ${b.getAttribute?.('data-agy-original-aria-label') || ''} ${b.textContent || ''}`;
+            return /Promote to [Cc]onversation|提升为正式会话|Stop [Ss]ide [Qq]uestion|停止侧边对话/.test(lbl);
+          })?.parentElement
+          || null;
+        if (sqPanel) {
+          const promoteBtn = [...(sqPanel.querySelectorAll?.('button') || [])].find(b => {
+            const lbl = `${b.getAttribute?.('aria-label') || ''} ${b.getAttribute?.('data-agy-original-aria-label') || ''} ${b.textContent || ''}`;
+            return /Promote to [Cc]onversation|提升为正式会话|Stop [Ss]ide [Qq]uestion|停止侧边对话/.test(lbl);
+          });
+          const host = promoteBtn?.parentElement || sqPanel;
+          let btn = host.querySelector?.(':scope > [data-agy-sq-merge-btn="1"]') || host.querySelector?.('[data-agy-sq-merge-btn="1"]');
+          if (!btn) {
+            btn = createMergeButtonElement(auxSq.sqId, auxSq.parentId, { floating: !promoteBtn });
+            if (promoteBtn && promoteBtn.parentElement === host && typeof host.insertBefore === 'function') {
+              host.insertBefore(btn, promoteBtn);
+            } else {
+              host.appendChild?.(btn);
+            }
+          } else {
+            btn.setAttribute('data-agy-sq-id', auxSq.sqId);
+            btn.setAttribute('data-agy-parent-id', auxSq.parentId);
+          }
+          keep.add(btn);
+        }
+      }
+
+      // 2. Full-screen /btw sub-chat opened in main conversation view
+      const curId = env.currentId?.() || '';
+      const curParent = curId ? findSideQuestionParentFromStore(curId) : '';
+      if (curId && curParent && curParent !== curId && !detachedSet.has(curId)) {
+        const view = doc.querySelector?.('[data-testid="conversation-view"]');
+        if (view) {
+          if (view.style && !view.style.position) view.style.position = 'relative';
+          let btn = view.querySelector?.(':scope > [data-agy-sq-merge-btn="1"]');
+          if (!btn) {
+            btn = createMergeButtonElement(curId, curParent, { floating: true });
+            view.appendChild?.(btn);
+          } else {
+            btn.setAttribute('data-agy-sq-id', curId);
+            btn.setAttribute('data-agy-parent-id', curParent);
+          }
+          keep.add(btn);
+        }
+      }
+
+      removeInjectedMergeButtons(keep);
+    }
+
     function scheduleDecorate() {
       if (disposed || !doc || rafId) return;
       let ranSync = false;
@@ -475,7 +678,10 @@
       const id = sched(() => {
         ranSync = true;
         rafId = 0;
-        if (!disposed) decorateSidebarRows();
+        if (!disposed) {
+          decorateSidebarRows();
+          decorateSideQuestionMergeControls();
+        }
       });
       if (!ranSync) rafId = id;
     }
@@ -593,6 +799,121 @@
           tag: 'agy-btw-delete-err'
         });
         return false;
+      }
+    }
+
+    function formatMergePayload(title, turns, { truncated = false } = {}) {
+      const safeTitle = String(title || '').replace(/\s+/g, ' ').trim();
+      const header = safeTitle
+        ? ui(`[来自侧边对话「${safeTitle}」的讨论结果]`, `[Merged from Side Question "${safeTitle}"]`)
+        : ui('[来自侧边对话的讨论结果]', '[Merged from Side Question]');
+      const blocks = [];
+      for (const turn of turns) {
+        const text = String(turn?.text || '').trim();
+        if (!text) continue;
+        const label = turn.role === 'user'
+          ? ui('**提问**', '**Question**')
+          : ui('**结论 / 回复**', '**Answer / Findings**');
+        blocks.push(`${label}\n${text}`);
+      }
+      if (truncated) {
+        blocks.push(ui('（注：侧边对话较长，以上仅保留最近的核心问答内容）', '(Note: side question was long; only the most recent core turns are included above)'));
+      }
+      const footer = ui(
+        '请直接结合以上侧边对话中的信息与结论继续主对话。',
+        'Please incorporate the side question findings above and continue the main conversation.'
+      );
+      return `${header}\n\n${blocks.join('\n\n')}\n\n${footer}`;
+    }
+
+    async function mergeSideConversationToParent(sqId, explicitParentId = '') {
+      const cid = String(sqId || '').trim();
+      if (!cid || mergingIds.has(cid)) return false;
+      const parentId = String(explicitParentId || findSideQuestionParentFromStore(cid) || '').trim();
+      if (!parentId || parentId === cid) {
+        env.notify?.({
+          title: ui('未找到对应的主对话', 'Parent main conversation not found'),
+          tag: 'agy-btw-merge-err'
+        });
+        return false;
+      }
+      if (isConversationRunning(cid)) {
+        env.notify?.({
+          title: ui('侧边对话仍在生成中', 'Side question is still running'),
+          message: ui('请等回复完成后再合并到主对话。', 'Wait for the side question to finish before merging.'),
+          tag: 'agy-btw-merge-busy'
+        });
+        return false;
+      }
+      mergingIds.add(cid);
+      try {
+        const snap = env.adapter?.btwTreeSnapshot?.() || {};
+        const summaries = env.adapter?.store?.()?.getState?.()?.trajectorySummaries?.summaries || {};
+        const title = String(
+          summaries[cid]?.annotations?.title
+          || snap.titlesByChild?.[cid]
+          || btwMetaMap[cid]?.title
+          || summaries[cid]?.summary
+          || ''
+        ).replace(/\s+/g, ' ').trim();
+
+        let turns = [];
+        let truncated = false;
+        try {
+          const res = await env.request?.('chatTree.readMergeContext', { conversationId: cid, maxChars: 12000 });
+          if (Array.isArray(res?.turns) && res.turns.length) {
+            turns = res.turns;
+            truncated = Boolean(res.truncated);
+          }
+        } catch {}
+
+        if (!turns.length && typeof env.adapter?.fetchConversationSnapshot === 'function') {
+          try {
+            const liveSnap = await env.adapter.fetchConversationSnapshot(cid);
+            const entries = Array.isArray(liveSnap?.entries) ? liveSnap.entries : [];
+            const qa = [];
+            for (const entry of entries) {
+              if (entry?.kind === 'user' && entry.text) qa.push({ role: 'user', text: String(entry.text).trim() });
+              else if (entry?.kind === 'assistant' && entry.text) qa.push({ role: 'assistant', text: String(entry.text).trim() });
+            }
+            if (qa.length) turns = qa.slice(-6);
+          } catch {}
+        }
+
+        if (!turns.length) {
+          env.notify?.({
+            title: ui('侧边对话暂无可合并内容', 'No side question content to merge'),
+            tag: 'agy-btw-merge-empty'
+          });
+          return false;
+        }
+
+        const payload = formatMergePayload(title, turns, { truncated });
+        const sent = await env.adapter?.sendChatMessage?.(parentId, payload);
+        if (!sent) {
+          throw new Error(ui('向主对话发送合并消息失败', 'Could not send merged message to main conversation'));
+        }
+
+        closeRightSideQuestionTab(cid, parentId);
+        const parentPid = env.adapter?.conversationProjectId?.(parentId) || '';
+        try {
+          await env.navigateToConversation?.(parentId, parentPid && parentPid !== OUTSIDE ? parentPid : '');
+        } catch {}
+        env.notify?.({
+          title: ui('已合并到主对话', 'Merged into main chat'),
+          message: ui(`已将 ${turns.filter(t => t.role === 'user').length || 1} 轮侧边问答发送至主对话`, 'Sent side question context to main conversation'),
+          tag: 'agy-btw-merge-ok'
+        });
+        return true;
+      } catch (err) {
+        env.notify?.({
+          title: ui('合并到主对话失败', 'Failed to merge into main chat'),
+          message: err?.message || '',
+          tag: 'agy-btw-merge-err'
+        });
+        return false;
+      } finally {
+        mergingIds.delete(cid);
       }
     }
 
@@ -1199,6 +1520,15 @@
           });
         if (parentId) {
           const btwItems = [];
+          if (!result.some(it => it?.id === 'agy-btw-merge-parent')) {
+            btwItems.push({
+              id: 'agy-btw-merge-parent',
+              label: ui('合并到主对话', 'Merge into main chat'),
+              icon: mergeToParentIcon(16),
+              testId: 'agy-btw-merge-parent-menu-item',
+              onClick: () => { void mergeSideConversationToParent(id, parentId); }
+            });
+          }
           if (!result.some(it => it?.id === 'agy-btw-detach')) {
             btwItems.push({
               id: 'agy-btw-detach',
@@ -1248,11 +1578,14 @@
           pushAdapterState();
           handleStoreChange();
         } else {
+          ensureStoreSubscription();
           decorateSidebarRows();
+          decorateSideQuestionMergeControls();
         }
       } else {
         cancelActiveDrag(false);
         decorateSidebarRows();
+        removeInjectedMergeButtons();
         clearDropHighlight();
         removeDomListeners();
       }
@@ -1265,6 +1598,7 @@
       archiveSideConversation,
       deleteSideConversation,
       detachSideConversation,
+      mergeSideConversationToParent,
       extendConversationMenu,
       dispose() {
         disposed = true;
@@ -1273,6 +1607,7 @@
         for (const timer of titleRefreshTimers) clearTimeout(timer);
         titleRefreshTimers.clear();
         removeDomListeners();
+        removeInjectedMergeButtons();
         try { unsubStore?.(); } catch {}
         unsubStore = null;
         styleEl?.remove?.();
