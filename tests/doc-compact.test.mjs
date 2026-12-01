@@ -542,3 +542,24 @@ test('composer end-to-end: chunked XLSX drop becomes index chip even at 0 slots,
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('delimited attachments preserve long cells, ragged rows and final fields through inline, index and native delivery', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'agy-doc-cell-'));
+  try {
+    mkdirSync(join(home, '.gemini', 'antigravity', 'brain', CID), { recursive: true });
+    for (const [ext, separator] of [['csv', ','], ['tsv', '\t']]) {
+      const ingest = (raw, options = {}) => compactDocumentBytes({
+        bytes: Buffer.from(raw), fileName: 'catalog.' + ext, home, conversationId: CID, ...options
+      });
+      const row = length => 'id' + separator + 'notes\n42' + separator + 'a'.repeat(length) + 'CELL_END' + separator.repeat(65) + 'FINAL_FIELD\n';
+      const short = row(3000), long = row(140000);
+      assert.ok((await ingest(short)).text.endsWith(short));
+      const local = await ingest(long);
+      assert.equal(local.delivery, 'index_card');
+      assert.equal(readFileSync(local.originalPath, 'utf8'), long);
+      assert.match(readFileSync(local.sheets[0].csvPath, 'utf8'), /CELL_END,+FINAL_FIELD/);
+      assert.equal((await ingest(long, { isRemoteSsh: true })).delivery, 'fallback_native');
+      assert.equal((await ingest(long, { conversationId: '' })).delivery, 'fallback_native');
+    }
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});

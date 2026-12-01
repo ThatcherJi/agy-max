@@ -530,22 +530,23 @@ export async function compactDocumentBytes({
   const hash12 = sha256.slice(0, 12);
 
   let markdown = '';
-  let markdownTruncatedForSpill = false;
   let docModel = null;
   let sheetsRaw = [];
   const notes = [];
 
   if (detected === 'tsv' || detected === 'csv') {
-    const text = new TextDecoder('utf-8', { fatal: false }).decode(buf);
+    let text;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    } catch {
+      return { ok: true, delivery: 'fallback_native', reason: 'unsupported_encoding', format: detected };
+    }
+    if (!canSpill && text.length > normalizedLimit) {
+      return { ok: true, delivery: 'fallback_native', reason: isRemoteSsh ? 'ssh_spill_unavailable' : 'no_conversation_id', format: detected };
+    }
     const rows = parseDelimitedText(text, detected === 'tsv' ? '\t' : ',');
     sheetsRaw = [{ name: stem, rows, headerRows: 1, mergedCount: 0 }];
-    if (rows.length <= 2000) {
-      markdown = rows.length ? `## ${stem}\n\n${formatPreviewTable(rows, Math.max(rows[0]?.length || 1, 64), 2000)}\n` : '';
-    } else {
-      markdownTruncatedForSpill = true;
-      const sample = [...rows.slice(0, 50), ...rows.slice(-10)];
-      markdown = `## ${stem}\n\n(Full ${rows.length} rows preserved in sheets CSV and original file; showing first 50 and last 10 rows.)\n\n${formatPreviewTable(sample, Math.max(rows[0]?.length || 1, 64), 2000)}\n`;
-    }
+    markdown = text;
   } else if (detected === 'pdf') {
     try {
       markdown = String(anydoc.toMarkdownBytes(buf, 'pdf') || '').replace(/\r\n/g, '\n');
@@ -632,7 +633,7 @@ export async function compactDocumentBytes({
     if (detected === 'pdf' && buf.length <= NATIVE_PDF_FALLBACK_MAX_BYTES) {
       return { ok: true, delivery: 'fallback_native', reason: 'no_local_spill', format: 'pdf' };
     }
-    if (!markdownTruncatedForSpill && totalSheetRows <= INLINE_SPREADSHEET_MAX_ROWS && markdown.length <= 48_000 && !sparseVisualPdf) {
+    if (totalSheetRows <= INLINE_SPREADSHEET_MAX_ROWS && markdown.length <= 48_000 && !sparseVisualPdf) {
       const header = `[Document: ${safeFileName} | ${detected.toUpperCase()} | ${formatBytes(buf.length)} -> ${markdown.length.toLocaleString('en-US')} chars Markdown | Full text included]`;
       const assetWarn = assets.length ? `\n(Note: ${assets.length} embedded image(s) could not be spilled in remote/unscoped mode.)` : '';
       return {

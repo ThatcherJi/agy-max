@@ -125,6 +125,7 @@ export async function registerModule(bus, ctx) {
     let protocol;
     let baseUrl;
     let apiKey;
+    let savedOrigin;
     let savedThinking = 'default';
     if (providerId) {
       const saved = aiProviders.get(providerId);
@@ -134,6 +135,7 @@ export async function registerModule(bus, ctx) {
         : ((typeof request.provider === 'string' && request.provider.trim()) ? request.provider : saved.protocol);
       baseUrl = request.baseUrl !== undefined ? request.baseUrl : saved.baseUrl;
       apiKey = request.apiKey !== undefined ? request.apiKey : saved.apiKey;
+      if (saved.apiKey && request.apiKey === undefined) savedOrigin = new URL(saved.baseUrl).origin;
       savedThinking = saved.thinking === 'off' ? 'off' : 'default';
     } else {
       protocol = request?.protocol || request?.provider || '';
@@ -149,6 +151,9 @@ export async function registerModule(bus, ctx) {
       requireKeyForRemote: true
     });
     if (!endpoint.ok) return { ok: false, code: endpoint.code, error: endpoint.error };
+    if (savedOrigin && new URL(endpoint.baseUrl || baseUrl).origin !== savedOrigin) {
+      return { ok: false, code: 'key-origin-changed', error: '供应商地址已更换，请重新输入密钥' };
+    }
     const resolvedProtocol = endpoint.protocol || endpoint.provider || (AI_PROTOCOLS.includes(String(protocol).trim().toLowerCase()) ? String(protocol).trim().toLowerCase() : '');
     return {
       ok: true,
@@ -352,6 +357,7 @@ export async function registerModule(bus, ctx) {
         ? request.providerId.trim()
         : (typeof request.id === 'string' ? request.id.trim() : '');
       const removedRes = aiProviders.remove(targetId);
+      if (!removedRes.ok) return removedRes;
       let currentSettings = ctx.settings.get();
       if (removedRes.removed && targetId) {
         try { thinkingTranslator.purgeCache(); } catch {}

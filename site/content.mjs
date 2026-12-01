@@ -38,7 +38,7 @@ export const SITE_CONTENT = {
     themeToggleLabel: '切换浅色或深色主题',
     installNavCta: '安装',
     hero: {
-      badge: 'v1.4.4 最新版 | 已适配 Antigravity 2.35.1+',
+      badge: 'v1.4.5 最新版 | 已适配 Antigravity 2.35.1+',
       badgeNote: '零侵入本地插件',
       titleLine1: 'Antigravity 2.0 满血原生工作台',
       titleLine2: '装上即全能',
@@ -283,7 +283,7 @@ export const SITE_CONTENT = {
       copyBtn: '复制提示词',
       copiedBtn: '已复制',
       cliTitle: '方式二：命令行与 Release ZIP 安装',
-      cliDesc: '从 GitHub Releases 下载最新 ZIP 解压（或克隆仓库），在项目根目录运行对应脚本；覆盖安装会保留已有设置，应用内支持 SHA-256 校验更新与失败自动回滚。从 v1.4.1 及更早版本升级到 v1.4.2，请用这种方式重装一次。',
+      cliDesc: '从 GitHub Releases 下载最新 ZIP 解压（或克隆仓库），在项目根目录运行对应脚本；覆盖安装会保留已有设置，应用内支持 SHA-256 校验更新与失败自动回滚。从 v1.4.4 或更早版本升级至 v1.4.5 时，请直接覆盖安装一次。',
       platforms: [
         {
           name: 'macOS',
@@ -320,8 +320,19 @@ export const SITE_CONTENT = {
       allReleasesLabel: '在 GitHub 查看全部版本',
       entries: [
         {
-          version: 'v1.4.4',
+          version: 'v1.4.5',
           tag: '最新',
+          title: '文档与原图粘贴、设置分类和升级兼容性',
+          highlights: [
+            '设置页新增分类导航与搜索，侧栏支持抽屉卡片，并增加日语界面。',
+            '支持文档索引、长文本卡片和可选的高清原图粘贴。CSV 与 TSV 保留完整单元格，超出正文预算时使用原件索引或原生附件。',
+            '修复 Node 22.13 用量漏计、供应商密钥管理和卸载失败后的重试，补全个人偏好的导出与恢复。',
+            '从 v1.4.4 或更早版本升级到 v1.4.5，请从 Releases 下载 ZIP，解压后直接覆盖安装一次。旧更新器无法校验新版文档组件。'
+          ]
+        },
+        {
+          version: 'v1.4.4',
+          tag: '',
           title: '隐式缓存热度胶囊、自动保温与「第 1 页」前缀锁',
           highlights: [
             '输入框下方新增 5 分钟隐式缓存倒计时胶囊；开启自动保温后，前台空闲的长对话每 4 分 15 秒后台无痕续命一次，用完次数仍未回来时趁热自动 /compact，命中率或额度过低自动熔断。',
@@ -445,7 +456,7 @@ export const SITE_CONTENT = {
     themeToggleLabel: 'Toggle light or dark theme',
     installNavCta: 'Install',
     hero: {
-      badge: 'v1.4.4 Latest | Ready for Antigravity 2.35.1+',
+      badge: 'v1.4.5 Latest | Ready for Antigravity 2.35.1+',
       badgeNote: 'Non-invasive local plugin',
       titleLine1: 'The flagship native workbench',
       titleLine2: 'for Antigravity 2.0',
@@ -690,7 +701,7 @@ export const SITE_CONTENT = {
       copyBtn: 'Copy prompt',
       copiedBtn: 'Copied',
       cliTitle: 'Option 2: Command line & Release ZIP',
-      cliDesc: 'Download and extract the latest ZIP from GitHub Releases (or clone the repo), then run the installer. Re-installing preserves preferences, and in-app updates verify SHA-256 with automatic rollback. Upgrading from v1.4.1 or earlier to v1.4.2 needs one reinstall this way.',
+      cliDesc: 'Download and extract the latest ZIP from GitHub Releases (or clone the repo), then run the installer. Re-installing preserves preferences, and in-app updates verify SHA-256 with automatic rollback. Use this ZIP overlay once when upgrading to v1.4.5 from v1.4.4 or earlier.',
       platforms: [
         {
           name: 'macOS',
@@ -727,8 +738,19 @@ export const SITE_CONTENT = {
       allReleasesLabel: 'View all releases on GitHub',
       entries: [
         {
-          version: 'v1.4.4',
+          version: 'v1.4.5',
           tag: 'Latest',
+          title: 'Document and image paste, settings navigation and upgrade compatibility',
+          highlights: [
+            'Browse settings by category or search, use drawer cards in the sidebar, and select Japanese as the interface language.',
+            'Document indexes, long-paste chips and optional full-resolution image paste are available. CSV and TSV cells retain their full contents, with an original-file index or native attachment for larger documents.',
+            'Fixed usage undercounting on Node 22.13, provider key handling, and retrying a failed uninstall. Configuration backups now include document, paste and image preferences.',
+            'To upgrade from v1.4.4 or earlier to v1.4.5, download the release ZIP, extract it and install over your current copy once. Older updaters cannot validate the new document component.'
+          ]
+        },
+        {
+          version: 'v1.4.4',
+          tag: '',
           title: 'Implicit cache warmth pill, auto keep-alive, and Page-1 prefix lock',
           highlights: [
             'A 5-minute implicit cache countdown pill now sits under the composer; with auto keep-alive on, idle long chats get a silent, reverted ping every 4m15s, then a warm /compact once pings run out, pausing itself on low hit rate or low quota.',

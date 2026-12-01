@@ -42,7 +42,7 @@ A common question is whether installing this plugin could get a Google account b
 
 - **No API reverse proxy, relay, or account pooling**: `Antigravity Max` runs purely on your own machine to enhance the official desktop client UI and workflow. It never exports your Google session, tokens, or quota to expose an API, relay traffic to external tools, share accounts, or bypass rate limits.
 - **Official client communication stays untouched**: All model requests continue to go straight from the official Antigravity client to Google's official servers. The plugin does not tamper with authentication protocols or model transport headers.
-- **Everything stays local**: The usage dashboard, full-text search, File Tree, localization, optical themes, and the bundled `agy-fast` accelerator all run locally—your chats and telemetry are never uploaded to third-party servers.
+- **Data handling**: Usage statistics, full-text search and the file tree run locally. If you enable online translation of reasoning or steps, the selected excerpts go to the translation service (Google or Microsoft in free mode) or your configured AI provider. If you enable input prediction, a summary of recent turns goes to the selected AI provider.
 - **Clarifying two optional modules** (both **not installed by default**):
   - **Standalone Proxy (No-TUN)**: Simply routes your local Antigravity client through your own local HTTP/SOCKS5 network proxy (just like a system proxy or Clash/Shadowrocket)—it is **not** an API reverse proxy.
   - **Multi-Account Switcher**: Uses your OS native Keychain / Credential Manager to back up and switch between your own accounts **locally**; credentials never leave your machine.
@@ -169,9 +169,9 @@ Please install Antigravity Max from https://github.com/wangbingnan136/agy-max : 
 
 See [Agent installation guide](docs/INSTALL_AGENT.md) for details.
 
-### Upgrading from v1.4.1 or earlier: one-line prompt
+### Upgrading from v1.4.4 or earlier: one-line prompt
 
-The package layout changed in v1.4.2, so older in-app updaters only show "Open download page" and can't update in one click. Copy this into Antigravity (or Claude Code / Codex) and it will install the latest version over your current one:
+To upgrade from v1.4.4 or earlier to v1.4.5, download the release ZIP, extract it and install over your current copy once. Older updaters cannot validate the new document component. You can paste the following prompt into your agent.
 
 ```text
 Please upgrade Antigravity Max to the latest version (https://github.com/wangbingnan136/agy-max): download the latest ZIP from Releases and extract it, read docs/INSTALL_AGENT.md in the repository first, then install over the existing copy with the unified installer. Do NOT uninstall first. Keep my existing chats, settings, accounts and SSH projects, and don't close my active window. When done, verify the installed version matches the latest Release, then remind me to fully quit and reopen Antigravity.
@@ -198,7 +198,7 @@ Restart Antigravity once you finish your current task, open the right Side Panel
 ### Updates and uninstall
 
 - **In-app updates**: Go to **Antigravity Max -> Settings -> Updates** and click **Check for updates** or **Auto update**. Packages are SHA-256 verified and roll back automatically if startup fails.
-- **Upgrading from v1.4.1 or earlier**: The package layout changed in v1.4.2, so older in-app updaters show "Open download page". Use the one-line upgrade prompt above, or install over your current copy once with Option 2, **without uninstalling first** (settings, accounts, and SSH projects are kept, and optional modules you used are reinstalled automatically); in-app updates work again afterwards.
+- **Existing installations**: To upgrade from v1.4.4 or earlier to v1.4.5, download the release ZIP, extract it and install over your current copy once. Older updaters cannot validate the new document component. Keeping the existing installation preserves settings and module choices.
 - **Installing or removing modules**: Open **Antigravity Max -> Modules** and install or uninstall a module. Uninstalling keeps its settings by default; ticking "Also delete" removes the module's local settings and its credentials in the OS keychain, which cannot be undone.
 - **Uninstall**: Even without the downloaded source folder, you can run the uninstaller directly from the installed plugin directory — on Windows PowerShell run `Set-Location $HOME; powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.gemini\config\plugins\agy-max\uninstall.ps1"`, or on macOS / Linux / WSL2 run `cd "$HOME" && sh "$HOME/.gemini/config/plugins/agy-max/uninstall.sh"` (or `./uninstall.ps1` / `sh ./uninstall.sh` from a checkout), then fully quit and reopen Antigravity. Append `--keep-settings` to keep your preferences; otherwise plugin data, launcher flags, and saved OS-keychain credentials are removed while native chats, the Antigravity app binary, and standalone plugins remain untouched. See [docs/UNINSTALL.md](docs/UNINSTALL.md) for a copy-paste Agent uninstall prompt and verification checklist.
 
@@ -227,6 +227,13 @@ Every setting applies live in **Antigravity Max -> Settings** and saves automati
 ---
 
 ## Changelog
+
+### v1.4.5
+
+- Browse settings by category or search, use drawer cards in the sidebar, and select Japanese as the interface language.
+- Document indexes, long-paste chips and optional full-resolution image paste are available. CSV and TSV cells retain their full contents, with an original-file index or native attachment for larger documents.
+- Fixed usage undercounting on Node 22.13, provider key handling, and retrying a failed uninstall. Configuration backups now include document, paste and image preferences.
+- To upgrade from v1.4.4 or earlier to v1.4.5, download the release ZIP, extract it and install over your current copy once. Older updaters cannot validate the new document component.
 
 ### v1.4.4
 - **Implicit cache warmth pill & auto keep-alive**: The strip under the composer shows a 5-minute cache countdown arc (green warm, amber expiring, gray cold) with the latest hit rate on hover. With "Auto cache keep-alive & hot compact" on (off by default), a foreground idle chat at or above the keep-alive min context (150k by default) gets a tiny background ping every 4m15s that is reverted right away (drafts and files untouched), up to the max ping count (3 by default); if you still haven't returned and the context reaches the hot-compact threshold (280k by default, 0 to disable), `/compact` runs while the cache is still warm. It pauses itself when a ping's cache hit falls below 50% or the model's remaining quota drops below 15%. In chats above the threshold, long foreground commands wake the model every 3.5 minutes so the cache doesn't expire while waiting.

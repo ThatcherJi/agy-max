@@ -684,9 +684,9 @@ test('coreRange is enforced at install and load time', async () => {
     await assert.rejects(() => oldCore.installModule('accounts', { preferSeed: true }), /核心版本 >=1\.4\.0/);
     assert.equal(existsSync(join(s.dataDir, 'modules', 'accounts')), false);
 
-    const v143Core = makeRegistry(s, { version: '1.4.3' });
-    await assert.rejects(() => v143Core.installModule('chat-flow', { preferSeed: true }), /核心版本 >=1\.4\.4/);
-    await assert.rejects(() => v143Core.installModule('telemetry', { preferSeed: true }), /核心版本 >=1\.4\.4/);
+    const v144Core = makeRegistry(s, { version: '1.4.4' });
+    await assert.rejects(() => v144Core.installModule('chat-flow', { preferSeed: true }), /核心版本 >=1\.4\.5/);
+    await assert.rejects(() => v144Core.installModule('telemetry', { preferSeed: true }), /核心版本 >=1\.4\.5/);
   } finally {
     s.clean();
   }

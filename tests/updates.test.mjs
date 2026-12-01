@@ -29,13 +29,14 @@ test('update check queries only published releases and reports unavailable versi
   await assert.rejects(()=>checkForUpdates({...options,fetcher:async()=>new Response('{bad json')}));
 });
 
-test('auto-update only installs the current package format, so v1.4.1 clients fall back to the download page',async()=>{
+test('auto-update only installs the current package format, rejecting previous asset names',async()=>{
   const asset=name=>({name,state:'uploaded',digest:'sha256:'+'a'.repeat(64)});
-  const check=assets=>checkForUpdates({currentVersion:'1.4.1',project:{githubUrl:'https://github.com/owner/repo'},fetcher:async()=>new Response(JSON.stringify({tag_name:'v1.4.2',assets}))});
-  assert.equal(releaseName('1.4.2'),'agy-max-v1.4.2.pkg.gz');
-  const current=await check([asset('agy-max-v1.4.2.pkg.gz')]);
-  assert.equal(current.canInstall,true);assert.equal(current.asset.name,'agy-max-v1.4.2.pkg.gz');
-  assert.equal((await check([asset('agy-max-v1.4.2.bundle.gz')])).canInstall,false);
+  const check=assets=>checkForUpdates({currentVersion:'1.4.5',project:{githubUrl:'https://github.com/owner/repo'},fetcher:async()=>new Response(JSON.stringify({tag_name:'v1.4.5',assets}))});
+  assert.equal(releaseName('1.4.5'),'agy-max-v1.4.5.pkg2.gz');
+  const current=await check([asset('agy-max-v1.4.5.pkg2.gz')]);
+  assert.equal(current.canInstall,true);assert.equal(current.asset.name,'agy-max-v1.4.5.pkg2.gz');
+  assert.equal((await check([asset('agy-max-v1.4.5.pkg.gz')])).canInstall,false);
+  assert.equal((await check([asset('agy-max-v1.4.5.bundle.gz')])).canInstall,false);
 });
 
 test('package top-level layout is frozen for the current asset name',()=>{

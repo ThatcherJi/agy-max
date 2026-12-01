@@ -4,7 +4,7 @@ import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,readdirSync,
 import {createServer} from 'node:http';
 import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {collectPackage,writePackage,encodePackage,decodePackage,validatePackage,sha256,releaseName} from '../lib/package.mjs';
 import {installationPaths,installPlugin,uninstallPlugin,atomicJson,assertOwnedPath,acquireLockFile,releaseLockFile,removePathSafe,parseLifecycleArgs,planLifecycle} from '../lib/lifecycle.mjs';
@@ -14,6 +14,7 @@ import {serveRuntime,stopRuntimes,waitForRuntime,runtimeRecords} from '../lib/ru
 
 const original=collectPackage(resolve('.')),stop=async()=>{};
 function variant(version){const copy=structuredClone(original);copy.version=version;for(const file of copy.files){
+  if(!['package.json','plugin.json','package-lock.json','sidecars/inspector/sidecar.json','lib/native-client.js','lib/native-ui.js'].includes(file.path))continue;
   let text=Buffer.from(file.data,'base64').toString('utf8');
   if(['package.json','plugin.json','package-lock.json'].includes(file.path)){const value=JSON.parse(text);value.version=version;if(value.packages?.[''])value.packages[''].version=version;text=JSON.stringify(value);}
   if(file.path==='sidecars/inspector/sidecar.json'){const value=JSON.parse(text);value.env.AGY_MAX_VERSION=version;text=JSON.stringify(value);}
@@ -390,4 +391,40 @@ test('stopRuntimes cleans stale ECONNREFUSED records with recycled live PIDs and
     const headlessStatus=await waitForRuntime(directory,newer.version,{timeout:1000});
     assert.equal(headlessStatus.sidecarReady,true);
   }finally{await closeBroken?.();await closeHeadless?.();s.clean();}
+});
+
+test('installed uninstaller retains the entry point and credential indexes on failure, then succeeds on retry', async () => {
+  const s = sandbox();
+  try {
+    await installPlugin({ bundle: original, home: s.home, stop, skipAgyFast: true });
+    const { installed, data } = s.paths;
+    const indexes = {
+      'accounts.json': { accounts: [{ id: 'qa-account' }] },
+      'ssh-projects/hosts.json': { hosts: { 'qa-host': {} } },
+      'ai-providers.json': { providers: [{ id: 'qa-provider', keyInVault: true }] }
+    };
+    mkdirSync(join(data, 'ssh-projects'), { recursive: true });
+    for (const [name, value] of Object.entries(indexes)) atomicJson(join(data, name), value);
+    writeFileSync(join(installed, 'lib/credential-vault.mjs'), `
+      export const createCredentialVault = () => ({
+        removeSaved: () => ({ ok: true }),
+        deleteSecret: () => ({ ok: process.env.AGY_TEST_VAULT === 'open', error: 'locked' })
+      });
+    `);
+    writeFileSync(join(installed, 'lib/ssh-vault.mjs'), 'export const createSshCredentialVault = () => ({ removePassword: () => ({ ok: true }) });');
+    const run = state => spawnSync(process.execPath, [join(installed, 'scripts/uninstall.mjs'), '--home', s.home, '--skip-agy-fast', '--json'], {
+      cwd: s.home, encoding: 'utf8', env: { ...process.env, AGY_TEST_VAULT: state }
+    });
+    const failed = run('locked');
+    assert.equal(failed.status, 1, failed.stderr);
+    assert.equal(JSON.parse(failed.stdout).credentials.failures[0].id, 'qa-provider');
+    assert.ok(existsSync(join(installed, 'scripts/uninstall.mjs')));
+    for (const name of Object.keys(indexes)) assert.ok(existsSync(join(data, name)));
+    const retry = run('open');
+    assert.equal(retry.status, 0, retry.stderr);
+    const result = JSON.parse(retry.stdout);
+    assert.equal(result.purged, true);
+    assert.deepEqual(result.credentials, { removed: 3, failures: [] });
+    assert.equal(existsSync(installed), false);
+  } finally { s.clean(); }
 });
