@@ -22,6 +22,8 @@ test('update check queries only published releases and reports unavailable versi
   const options={currentVersion:'2.11.0',project:{githubUrl:'https://github.com/owner/repo'}};
   const fetcher=async(url,config)=>{assert.equal(url,'https://api.github.com/repos/owner/repo/releases/latest');assert.ok(config.signal);return new Response(JSON.stringify({tag_name:'v2.12.0',body:'Release notes',html_url:'https://untrusted.example/download'}));};
   const result=await checkForUpdates({...options,fetcher});assert.equal(result.status,'available');assert.equal(result.version,'2.12.0');assert.equal(result.notes,'Release notes');assert.equal(result.releaseUrl,'https://github.com/owner/repo/releases/tag/v2.12.0');
+  assert.ok(result.upgradePrompt.zh.includes(result.releaseUrl));
+  assert.ok(result.upgradePrompt.en.includes('agy-max-v2.12.0.zip'));
   for(const [code,status] of [[404,'no-release'],[429,'rate-limited'],[403,'rate-limited']])assert.equal((await checkForUpdates({...options,fetcher:async()=>new Response('',{status:code})})).status,status);
   assert.equal((await checkForUpdates({...options,fetcher:async()=>new Response(JSON.stringify({tag_name:'v2.11.0'}))})).status,'current');
   assert.equal((await checkForUpdates({...options,fetcher:async()=>new Response(JSON.stringify({tag_name:'v2.12.0',prerelease:true}))})).status,'unsupported-release');
@@ -56,6 +58,7 @@ test('rate-limited API falls back to the public releases feed and keeps checksum
   assert.equal(result.status,'available');assert.equal(result.version,'2.12.1');assert.equal(result.canInstall,true);
   assert.match(result.asset.checksumUrl,/^https:\/\/github\.com\/owner\/repo\/releases\/download\/v2\.12\.1\/.+\.sha256$/);
   assert.equal(result.asset.sha256,undefined);
+  assert.ok(result.upgradePrompt.zh.includes('agy-max-v2.12.1.zip'));
   const empty=await checkForUpdates({currentVersion:'2.11.0',project:{githubUrl:'https://github.com/owner/repo'},fetcher:async url=>url.startsWith('https://api.github.com/')?new Response('',{status:429}):new Response('<feed></feed>')});
   assert.equal(empty.status,'no-release');
 });
