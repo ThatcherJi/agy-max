@@ -1429,6 +1429,8 @@
         .agy-bc-waitbtn{border:0;border-radius:7px;padding:3px 9px;background:var(--foreground);color:var(--background);font:inherit;font-size:11.5px;font-weight:500;cursor:pointer;flex-shrink:0}
         .agy-bc-win-foot{padding:8px 10px 10px;border-top:1px solid var(--border,rgba(0,0,0,.08));background:var(--card,var(--background,#fff));display:flex;flex-direction:column;gap:6px;flex-shrink:0}
         .agy-bc-win-foot .agy-bc-pill{min-height:42px;box-shadow:none;border:1px solid var(--border,rgba(0,0,0,.1));background:color-mix(in srgb,var(--secondary,#f3f4f6) 45%,var(--background,#fff))}
+        .agy-bc-win-foot .agy-bc-pill:focus-within{box-shadow:none;border-color:color-mix(in srgb,var(--foreground) 22%,var(--border))}
+        .agy-bc-win-foot .agy-bc-pill[data-multiline="true"]{border-radius:16px;padding:9px 10px 7px 11px;background:var(--background,#fff)}
         .agy-bc-resize{position:absolute;z-index:8;-webkit-app-region:no-drag;app-region:no-drag;touch-action:none}
         .agy-bc-resize[data-dir="n"]{top:-3px;left:10px;right:10px;height:7px;cursor:ns-resize}
         .agy-bc-resize[data-dir="s"]{bottom:-3px;left:10px;right:10px;height:7px;cursor:ns-resize}
@@ -1466,17 +1468,21 @@
         .agy-bc-thumb-del{position:absolute;top:2px;right:2px;width:16px;height:16px;padding:0;border:0;border-radius:9999px;background:rgba(15,23,42,.72);color:#fff;font-size:11px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}
         .agy-bc-thumb-del:hover{background:var(--error,#ef4444)}
         .agy-bc-error{padding:6px 12px;border-radius:12px;background:color-mix(in srgb,var(--error,#ef4444) 10%,var(--card,#fff));border:1px solid color-mix(in srgb,var(--error,#ef4444) 24%,transparent);font-size:12px;line-height:1.4;color:var(--error,#ef4444)}
-        .agy-bc-pill{width:100%;min-height:48px;padding:6px 8px 6px 10px;border-radius:9999px;border:0;background:var(--card,var(--background,#fff));color:var(--foreground);backdrop-filter:blur(20px) saturate(145%);-webkit-backdrop-filter:blur(20px) saturate(145%);box-shadow:0 4px 20px rgba(0,0,0,.12),0 1px 4px rgba(0,0,0,.06);display:flex;align-items:center;gap:4px;box-sizing:border-box;-webkit-app-region:no-drag;app-region:no-drag;animation:agy-bc-rise 140ms cubic-bezier(.16,1,.3,1) both;transition:border-radius 140ms ease,box-shadow 160ms ease}
+        .agy-bc-pill{width:100%;min-height:46px;padding:6px 8px 6px 10px;border-radius:24px;border:0;background:var(--card,var(--background,#fff));color:var(--foreground);backdrop-filter:blur(20px) saturate(145%);-webkit-backdrop-filter:blur(20px) saturate(145%);box-shadow:0 4px 20px rgba(0,0,0,.12),0 1px 4px rgba(0,0,0,.06);display:flex;flex-wrap:nowrap;align-items:center;gap:4px;box-sizing:border-box;-webkit-app-region:no-drag;app-region:no-drag;animation:agy-bc-rise 140ms cubic-bezier(.16,1,.3,1) both;transition:border-radius 150ms ease,box-shadow 160ms ease,padding 150ms ease}
         .agy-bc-pill[data-draggable="true"]{cursor:grab}
         .agy-bc-pill[data-dragging="true"]{cursor:grabbing;box-shadow:0 12px 32px rgba(0,0,0,.2),0 2px 8px rgba(0,0,0,.1)}
-        .agy-bc-pill[data-multiline="true"]{border-radius:24px;align-items:flex-end;padding-top:8px;padding-bottom:8px}
+        .agy-bc-pill[data-multiline="true"]{flex-wrap:wrap;align-items:center;border-radius:18px;padding:10px 10px 8px 12px;row-gap:6px;column-gap:4px}
         html.dark .agy-bc-pill{border:1px solid var(--border,rgba(255,255,255,.1));box-shadow:0 10px 32px rgba(0,0,0,.48)}
         .agy-bc-pill:focus-within{box-shadow:0 8px 26px rgba(0,0,0,.16),0 2px 6px rgba(0,0,0,.08)}
         html.dark .agy-bc-pill:focus-within{border-color:color-mix(in srgb,var(--foreground) 18%,var(--border));box-shadow:0 12px 36px rgba(0,0,0,.58)}
         .agy-bc-pill[data-drag="true"]{box-shadow:0 8px 26px color-mix(in srgb,var(--primary) 22%,transparent),0 0 0 2px color-mix(in srgb,var(--primary) 35%,transparent)}
-        .agy-bc-pill-left,.agy-bc-pill-right{display:inline-flex;align-items:center;gap:2px;flex-shrink:0}
-        .agy-bc-pill[data-multiline="true"] .agy-bc-pill-left,.agy-bc-pill[data-multiline="true"] .agy-bc-pill-right{padding-bottom:2px}
-        .agy-bc-input-slot{flex:1;min-width:0;display:flex;align-items:center}
+        .agy-bc-pill-left{order:1;display:inline-flex;align-items:center;gap:2px;flex-shrink:0}
+        .agy-bc-pill-right{order:3;display:inline-flex;align-items:center;gap:2px;flex-shrink:0}
+        .agy-bc-input-slot{order:2;flex:1;min-width:0;display:flex;align-items:center}
+        .agy-bc-pill > textarea.agy-bc-textarea{order:2}
+        .agy-bc-pill[data-multiline="true"] .agy-bc-input-slot,.agy-bc-pill[data-multiline="true"] > textarea.agy-bc-textarea{order:0;flex:1 0 100%;width:100%;align-items:stretch}
+        .agy-bc-pill[data-multiline="true"] .agy-bc-pill-left{order:1;margin-right:auto;padding-bottom:0}
+        .agy-bc-pill[data-multiline="true"] .agy-bc-pill-right{order:2;padding-bottom:0}
         .agy-bc-status-pill{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:9999px;background:transparent;cursor:pointer;outline:none!important;flex-shrink:0;transition:background-color 120ms ease}
         .agy-bc-status-pill:hover,.agy-bc-status-pill:focus-visible{background:color-mix(in srgb,var(--foreground) 7.5%,transparent)}
         .agy-bc-spark{display:inline-flex;align-items:center;justify-content:center;color:var(--muted-foreground);flex-shrink:0}
@@ -1484,7 +1490,7 @@
         .agy-bc-spark[data-tone="waiting"]{color:var(--warning,#f59e0b)}
         .agy-bc-spark[data-tone="error"]{color:var(--error,#ef4444)}
         .agy-bc-spark[data-tone="unread"]{color:var(--success,#10b981)}
-        textarea.agy-bc-textarea,textarea.agy-bc-textarea:hover,textarea.agy-bc-textarea:focus,textarea.agy-bc-textarea:focus-visible,textarea.agy-bc-textarea:active,.agy-bc-textarea{all:unset!important;box-sizing:border-box!important;display:block!important;flex:1!important;min-width:0!important;width:100%!important;height:24px;min-height:24px!important;max-height:120px!important;padding:2px 6px!important;margin:0!important;border:0!important;border-radius:0!important;background:transparent!important;color:var(--foreground,#1f1f1f)!important;font:inherit!important;font-size:13.5px!important;line-height:20px!important;resize:none!important;outline:none!important;outline-offset:0!important;box-shadow:none!important;appearance:none!important;overflow-y:auto!important;scrollbar-width:thin}
+        textarea.agy-bc-textarea,textarea.agy-bc-textarea:hover,textarea.agy-bc-textarea:focus,textarea.agy-bc-textarea:focus-visible,textarea.agy-bc-textarea:active,.agy-bc-textarea{box-sizing:border-box!important;display:block!important;flex:1!important;min-width:0!important;width:100%!important;height:24px;min-height:24px!important;max-height:220px!important;padding:2px 6px!important;margin:0!important;border:0!important;border-radius:0!important;background:transparent!important;color:var(--foreground,#1f1f1f)!important;font-family:inherit!important;font-size:13.5px!important;font-weight:400!important;line-height:21px!important;letter-spacing:normal!important;resize:none!important;outline:none!important;outline-offset:0!important;box-shadow:none!important;-webkit-appearance:none!important;appearance:none!important;overflow-x:hidden!important;overflow-y:hidden;scrollbar-width:thin;word-break:break-word!important;white-space:pre-wrap!important}
         .agy-bc-textarea::placeholder{color:var(--muted-foreground);opacity:.72}
         .agy-bc-circle-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:9999px;overflow:hidden;background:transparent;color:var(--muted-foreground);cursor:pointer;outline:none!important;flex-shrink:0;transition:background-color 120ms ease,color 120ms ease,transform 110ms ease}
         .agy-bc-circle-btn:hover:not(:disabled),.agy-bc-circle-btn:focus-visible:not(:disabled){background:color-mix(in srgb,var(--foreground) 7.5%,transparent);color:var(--foreground);outline:none!important}
@@ -1505,8 +1511,8 @@
 
     function textareaShadowCss() {
       return `
-        :host{display:flex!important;flex:1!important;min-width:0!important;align-items:center!important}
-        textarea,textarea:hover,textarea:focus,textarea:focus-visible,textarea:active{all:unset!important;box-sizing:border-box!important;display:block!important;width:100%!important;height:24px;min-height:24px!important;max-height:120px!important;padding:2px 6px!important;margin:0!important;border:0!important;border-radius:0!important;background:transparent!important;color:var(--foreground,#1f1f1f)!important;font:inherit!important;font-size:13.5px!important;line-height:20px!important;resize:none!important;outline:none!important;outline-offset:0!important;box-shadow:none!important;appearance:none!important;overflow-y:auto!important;scrollbar-width:thin}
+        :host{display:flex!important;flex:1!important;min-width:0!important;width:100%!important;align-items:center!important}
+        textarea,textarea:hover,textarea:focus,textarea:focus-visible,textarea:active{box-sizing:border-box!important;display:block!important;width:100%!important;height:24px;min-height:24px!important;max-height:220px!important;padding:2px 6px!important;margin:0!important;border:0!important;border-radius:0!important;background:transparent!important;color:var(--foreground,#1f1f1f)!important;font-family:inherit!important;font-size:13.5px!important;font-weight:400!important;line-height:21px!important;letter-spacing:normal!important;resize:none!important;outline:none!important;outline-offset:0!important;box-shadow:none!important;-webkit-appearance:none!important;appearance:none!important;overflow-x:hidden!important;overflow-y:hidden;scrollbar-width:thin;word-break:break-word!important;white-space:pre-wrap!important}
         textarea::placeholder{color:var(--muted-foreground,#5f6368);opacity:.72}
       `;
     }
@@ -1927,26 +1933,62 @@
       }
     }
 
-    function syncTextareaMetrics(el, setMultiline) {
-      try {
-        if (!el || !el.style) return;
-        stripNativeBoxStyles(el);
-        el.style.height = 'auto';
-        const sh = Number(el.scrollHeight || 0);
-        const hPx = Math.min(120, Math.max(24, sh || 24));
-        el.style.height = `${hPx}px`;
-        if (typeof setMultiline === 'function') {
-          setMultiline(hPx > 34 || String(el.value || '').includes('\n'));
-        }
-      } catch {}
+    const TEXTAREA_MIN_HEIGHT = 24;
+    const TEXTAREA_MAX_HEIGHT = 220;
+
+    function resolveTextareaMaxHeight() {
+      const vh = Number(win?.innerHeight || 0);
+      if (vh > 0) return Math.min(TEXTAREA_MAX_HEIGHT, Math.max(120, Math.floor(vh * 0.34)));
+      return TEXTAREA_MAX_HEIGHT;
     }
 
-    function ShadowTextarea({ value, placeholder, onInput, onChange, onPaste, onKeyDown, setMultiline, inputRef }) {
+    function syncTextareaMetrics(el, setMultiline, wasMultiline = false) {
+      try {
+        if (!el || !el.style) return false;
+        stripNativeBoxStyles(el);
+        const val = String(el.value || '');
+        if (typeof el.style.setProperty === 'function') {
+          el.style.setProperty('height', '0px', 'important');
+        } else {
+          el.style.height = '0px';
+        }
+        const sh = Number(el.scrollHeight || 0);
+        const maxH = resolveTextareaMaxHeight();
+        const hPx = val ? Math.min(maxH, Math.max(TEXTAREA_MIN_HEIGHT, sh || TEXTAREA_MIN_HEIGHT)) : TEXTAREA_MIN_HEIGHT;
+        const overflowY = sh > maxH ? 'auto' : 'hidden';
+        if (typeof el.style.setProperty === 'function') {
+          el.style.setProperty('height', `${hPx}px`, 'important');
+          el.style.setProperty('overflow-y', overflowY, 'important');
+        } else {
+          el.style.height = `${hPx}px`;
+          el.style.overflowY = overflowY;
+        }
+        const nextMultiline = !val
+          ? false
+          : (val.includes('\n') || sh > 34)
+            ? true
+            : (wasMultiline ? (val.length > 16 || sh > 28) : false);
+        if (typeof setMultiline === 'function') {
+          setMultiline(nextMultiline);
+        }
+        return nextMultiline;
+      } catch {
+        return false;
+      }
+    }
+
+    function ShadowTextarea({ value, placeholder, onInput, onChange, onPaste, onKeyDown, setMultiline, multilineRef, inputRef }) {
       const slotRef = globalThis.React.useRef(null);
       const innerRef = globalThis.React.useRef(null);
       const callbacksRef = globalThis.React.useRef(null);
       const composingRef = globalThis.React.useRef(false);
-      callbacksRef.current = { onInput, onPaste, onKeyDown, setMultiline };
+      callbacksRef.current = { onInput, onPaste, onKeyDown, setMultiline, multilineRef };
+
+      const syncInner = ta => {
+        const ref = callbacksRef.current?.multilineRef;
+        const next = syncTextareaMetrics(ta, callbacksRef.current?.setMultiline, Boolean(ref?.current));
+        if (ref) ref.current = next;
+      };
 
       const canUseShadow = Boolean(doc?.createElement?.('div')?.attachShadow);
 
@@ -1954,6 +1996,7 @@
         if (!canUseShadow) return;
         const slot = slotRef.current;
         if (!slot || typeof slot.attachShadow !== 'function' || innerRef.current) return;
+        let ro = null;
         try {
           const shadow = slot.shadowRoot || slot.attachShadow({ mode: 'open' });
           const s = doc.createElement('style');
@@ -1970,11 +2013,11 @@
           ta.addEventListener('compositionend', e => {
             composingRef.current = false;
             callbacksRef.current?.onInput?.(e);
-            syncTextareaMetrics(ta, callbacksRef.current?.setMultiline);
+            syncInner(ta);
           });
           ta.addEventListener('input', e => {
             callbacksRef.current?.onInput?.(e);
-            syncTextareaMetrics(ta, callbacksRef.current?.setMultiline);
+            syncInner(ta);
           });
           ta.addEventListener('paste', e => { callbacksRef.current?.onPaste?.(e); });
           ta.addEventListener('keydown', e => { callbacksRef.current?.onKeyDown?.(e); });
@@ -1982,9 +2025,16 @@
           shadow.appendChild(ta);
           innerRef.current = ta;
           if (inputRef) inputRef.current = ta;
-          syncTextareaMetrics(ta, callbacksRef.current?.setMultiline);
+          syncInner(ta);
+          if (typeof ResizeObserver === 'function') {
+            ro = new ResizeObserver(() => {
+              if (innerRef.current) syncInner(innerRef.current);
+            });
+            ro.observe(slot);
+          }
         } catch {}
         return () => {
+          try { ro?.disconnect?.(); } catch {}
           innerRef.current = null;
           if (inputRef) inputRef.current = null;
         };
@@ -1995,7 +2045,7 @@
         if (!ta) return;
         if (!composingRef.current && ta.value !== String(value || '')) {
           ta.value = String(value || '');
-          syncTextareaMetrics(ta, setMultiline);
+          syncInner(ta);
         }
         if (ta.placeholder !== String(placeholder || '')) {
           ta.placeholder = String(placeholder || '');
@@ -2295,9 +2345,15 @@
 
     function ComposerOverlayView() {
       const [, bump] = globalThis.React.useReducer(n => n + 1, 0);
-      const [multiline, setMultiline] = globalThis.React.useState
+      const [multiline, setMultilineState] = globalThis.React.useState
         ? globalThis.React.useState(false)
         : [false, () => {}];
+      const multilineRef = globalThis.React.useRef(false);
+      const setMultiline = next => {
+        const val = Boolean(next);
+        multilineRef.current = val;
+        setMultilineState(val);
+      };
       const textareaRef = globalThis.React.useRef(null);
       const fileInputRef = globalThis.React.useRef(null);
       const feedBodyRef = globalThis.React.useRef(null);
@@ -2312,13 +2368,23 @@
           stripNativeBoxStyles(textareaRef.current);
           const timer = setTimeout(() => {
             try {
-              syncTextareaMetrics(textareaRef.current, setMultiline);
+              syncTextareaMetrics(textareaRef.current, setMultiline, multilineRef.current);
               textareaRef.current?.focus?.();
             } catch {}
           }, 20);
           return () => clearTimeout(timer);
         }
       }, [panelOpen, windowMode, lastPanelState.cascadeId]);
+
+      globalThis.React.useEffect(() => {
+        if (!panelOpen || !textareaRef.current) return;
+        const run = () => { syncTextareaMetrics(textareaRef.current, setMultiline, multilineRef.current); };
+        if (typeof requestAnimationFrame === 'function') {
+          const id = requestAnimationFrame(run);
+          return () => { if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id); };
+        }
+        run();
+      }, [multiline, panelOpen, windowMode]);
 
       const activeCid = lastPanelState.cascadeId || String(env.currentId?.() || '');
       const activeSnap = activeCid ? updateSnapshotForCid(activeCid) : null;
@@ -2365,7 +2431,7 @@
       const replyBody = st.errorText || lastPanelState.latestReply || '';
       const dockStyle = resolvePaneDockStyle();
       const canCapturePage = typeof getWcvBrowser()?.capturePage === 'function' && Boolean(lastPanelState.tabKey || wcvTabKey);
-      const isMultiline = Boolean(multiline || draft.includes('\n') || draft.length > 52);
+      const isMultiline = Boolean(multiline || draft.includes('\n') || draft.length > 36);
       const canSubmit = Boolean(draft.trim() || attachments.length > 0);
       const isWindowOpen = windowMode === 'normal' || windowMode === 'maximized';
 
@@ -2568,7 +2634,7 @@
 
       const renderComposerPill = ({ compactChrome = false } = {}) => h('section', {
         className: 'agy-bc-pill',
-        role: compactChrome ? undefined : 'dialog',
+        role: compactChrome ? undefined : 'region',
         'aria-label': compactChrome ? undefined : uiText('主对话快捷圆框', 'Quick main conversation pill'),
             'data-testid': 'agy-browser-floating-composer',
             'data-multiline': isMultiline ? 'true' : 'false',
@@ -2691,18 +2757,19 @@
             h(ShadowTextarea, {
               inputRef: textareaRef,
               setMultiline,
+              multilineRef,
               value: draft,
               placeholder: uiText('问问主对话…', 'Ask main chat...'),
               onInput: e => {
                 draftsByCid.set(cid, String(e?.target?.value ?? ''));
                 sendError = '';
-                syncTextareaMetrics(e?.target || textareaRef.current, setMultiline);
+                syncTextareaMetrics(e?.target || textareaRef.current, setMultiline, multilineRef.current);
                 emitUi();
               },
               onChange: e => {
                 draftsByCid.set(cid, String(e?.target?.value ?? ''));
                 sendError = '';
-                syncTextareaMetrics(e?.target || textareaRef.current, setMultiline);
+                syncTextareaMetrics(e?.target || textareaRef.current, setMultiline, multilineRef.current);
                 emitUi();
               },
               onPaste: handlePasteEvent,

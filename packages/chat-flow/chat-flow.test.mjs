@@ -1808,6 +1808,7 @@ test('browser floating composer renders native dq icons, native queue UI, and Sh
         setProperty(k, v, prio) { importantCalls.push([k, v, prio]); }
       },
       importantCalls,
+      listeners,
       isConnected: true,
       setAttribute(k, v) { this.attrs.set(k, String(v)); },
       getAttribute(k) { return this.attrs.get(k) ?? null; },
@@ -1935,9 +1936,24 @@ test('browser floating composer renders native dq icons, native queue UI, and Sh
   assert.ok(fakeSlotEl.shadowRoot, 'Input slot must attach isolated ShadowRoot');
   const inputStyle = fakeSlotEl.shadowRoot.children.find(c => c.getAttribute?.('data-agy-browser-input-style') === '1');
   const innerTextarea = fakeSlotEl.shadowRoot.children.find(c => c.tagName === 'TEXTAREA');
-  assert.ok(inputStyle && inputStyle.textContent.includes('all:unset!important'));
+  assert.ok(inputStyle && !inputStyle.textContent.includes('all:unset!important') && inputStyle.textContent.includes('max-height:220px!important'));
   assert.ok(innerTextarea && !innerTextarea.placeholder.includes('Ctrl+V'));
   assert.ok(innerTextarea.importantCalls.some(([k, val, prio]) => k === 'outline' && val.includes('none') && prio === 'important'));
+  // Auto-grow: multi-line input expands smoothly, caps at 220px with overflow-y:auto, and shrinks back on clear
+  innerTextarea.value = 'line 1\nline 2\nline 3\nline 4';
+  innerTextarea.scrollHeight = 96;
+  innerTextarea.listeners.get('input')?.({ target: innerTextarea });
+  assert.deepEqual(innerTextarea.importantCalls.filter(([k]) => k === 'height').at(-1), ['height', '96px', 'important']);
+  assert.deepEqual(innerTextarea.importantCalls.filter(([k]) => k === 'overflow-y').at(-1), ['overflow-y', 'hidden', 'important']);
+  innerTextarea.scrollHeight = 320;
+  innerTextarea.listeners.get('input')?.({ target: innerTextarea });
+  assert.deepEqual(innerTextarea.importantCalls.filter(([k]) => k === 'height').at(-1), ['height', '220px', 'important']);
+  assert.deepEqual(innerTextarea.importantCalls.filter(([k]) => k === 'overflow-y').at(-1), ['overflow-y', 'auto', 'important']);
+  innerTextarea.value = '';
+  innerTextarea.scrollHeight = 24;
+  innerTextarea.listeners.get('input')?.({ target: innerTextarea });
+  assert.deepEqual(innerTextarea.importantCalls.filter(([k]) => k === 'height').at(-1), ['height', '24px', 'important']);
+  assert.deepEqual(innerTextarea.importantCalls.filter(([k]) => k === 'overflow-y').at(-1), ['overflow-y', 'hidden', 'important']);
   composer.dispose();
 });
 
