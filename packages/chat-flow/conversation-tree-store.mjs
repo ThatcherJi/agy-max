@@ -423,92 +423,62 @@ export function readBtwMetadata(appDir, excludedIds = [], proto = null) {
   return btwMeta;
 }
 
-export function isSqliteConversationRunning(appDir, conversationId) {
-  if (!DatabaseSync || !appDir || !VALID_ID_RE.test(conversationId)) return false;
-  const sumDbPath = join(appDir, 'conversation_summaries.db');
-  if (!existsSync(sumDbPath)) return false;
-  let sdb;
-  try {
-    sdb = new DatabaseSync(sumDbPath, { readOnly: true });
-    sdb.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=500;');
-    const cols = sdb.prepare('PRAGMA table_info(conversation_summaries)').all().map(c => c.name);
-    if (!cols.includes('conversation_id')) return false;
-    const sel = [
-      cols.includes('status') ? 'status' : "'' AS status",
-      cols.includes('not_fully_idle') ? 'not_fully_idle' : '0 AS not_fully_idle',
-      cols.includes('killed') ? 'killed' : '0 AS killed'
-    ].join(', ');
-    const row = sdb.prepare(`SELECT ${sel} FROM conversation_summaries WHERE conversation_id = ?`).get(conversationId);
-    if (!row || Number(row.killed)) return false;
-    if (Number(row.not_fully_idle)) return true;
-    return /RUNNING|CANCELLING/i.test(String(row.status || ''));
-  } catch {
+function persistLocalSqliteProjectMove(appDir, cid, projectId, folderUri, saveState) {
+  const convPath = join(appDir, 'conversations', cid + '.db');
+  const summaryPath = join(appDir, 'conversation_summaries.db');
+  const hasConv = Boolean(appDir && existsSync(convPath));
+  const hasSummary = Boolean(appDir && existsSync(summaryPath));
+  if (!hasConv && !hasSummary) {
+    saveState();
     return false;
-  } finally {
-    try { sdb?.close(); } catch {}
   }
-}
-
-export function persistLocalSqliteProjectMove(appDir, conversationId, projectId, { folderUri = '', isRunning = false } = {}) {
-  if (!DatabaseSync || !appDir || !VALID_ID_RE.test(conversationId)) return false;
-  if (isRunning || isSqliteConversationRunning(appDir, conversationId)) return false;
-  const isOutside = projectId === OUTSIDE_OF_PROJECT;
-  const cleanFolder = isOutside ? '' : normalizeLocalFolderUri(folderUri);
+  if (!DatabaseSync) throw new Error('SQLite 不可用，无法更新会话归属');
+  const outside = projectId === OUTSIDE_OF_PROJECT;
+  const folder = outside ? '' : normalizeLocalFolderUri(folderUri);
+  const db = new DatabaseSync(hasConv ? convPath : summaryPath);
+  const summarySchema = hasConv ? 'summary' : 'main';
+  const summaryTable = summarySchema + '.conversation_summaries';
   let touched = false;
-  const convDbPath = join(appDir, 'conversations', `${conversationId}.db`);
-  if (existsSync(convDbPath)) {
-    let db;
-    try {
-      db = new DatabaseSync(convDbPath);
-      db.exec('PRAGMA busy_timeout=1000;');
-      const hasMeta = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='trajectory_metadata_blob'").get();
-      if (hasMeta) {
-        const row = db.prepare('SELECT id, data FROM trajectory_metadata_blob LIMIT 1').get();
-        if (row?.data) {
-          const nextData = patchTrajectoryMetadataForProject(row.data, projectId, cleanFolder);
-          db.prepare('UPDATE trajectory_metadata_blob SET data = ? WHERE id = ?').run(nextData, row.id);
-          touched = true;
+  try {
+    db.exec('PRAGMA busy_timeout=1000');
+    if (hasConv && hasSummary) db.prepare('ATTACH DATABASE ? AS summary').run(summaryPath);
+    // Acquire both write locks before changing either the native metadata or the plugin index.
+    db.exec('BEGIN IMMEDIATE');
+    if (hasSummary) {
+      const cols = db.prepare(`PRAGMA ${summarySchema}.table_info(conversation_summaries)`).all().map(c => c.name);
+      if (!cols.includes('project_id')) throw new Error('会话摘要数据库结构暂不支持，请重试');
+      const selected = ['project_id', 'status', 'not_fully_idle', 'killed', 'raw_summary'].filter(k => cols.includes(k));
+      const row = db.prepare(`SELECT ${selected.join(', ')} FROM ${summaryTable} WHERE conversation_id = ?`).get(cid);
+      if (row) {
+        if (!Number(row.killed) && (Number(row.not_fully_idle) || [2, 4].includes(Number(row.status)) || /RUNNING|CANCELLING/i.test(row.status || ''))) {
+          throw new Error('会话正在运行中，请等待当前回复完成后再移出或切换项目');
         }
-      }
-    } catch { /* Best-effort sync; JSON override store remains authoritative. */ }
-    finally { try { db?.close(); } catch {} }
-  }
-
-  const sumDbPath = join(appDir, 'conversation_summaries.db');
-  if (existsSync(sumDbPath)) {
-    let sdb;
-    try {
-      sdb = new DatabaseSync(sumDbPath);
-      sdb.exec('PRAGMA busy_timeout=1000;');
-      const hasTable = sdb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='conversation_summaries'").get();
-      if (hasTable) {
-        const cols = sdb.prepare('PRAGMA table_info(conversation_summaries)').all().map(c => c.name);
-        const hasWsUris = cols.includes('workspace_uris');
-        const hasRawSummary = cols.includes('raw_summary');
-        const sets = ['project_id = ?'];
-        const params = [projectId];
-        if (hasWsUris && (isOutside || cleanFolder)) {
+        const sets = ['project_id = ?'], values = [projectId];
+        if (cols.includes('workspace_uris') && (outside || folder)) {
           sets.push('workspace_uris = ?');
-          params.push(isOutside ? '' : JSON.stringify([cleanFolder]));
+          values.push(outside ? '' : JSON.stringify([folder]));
         }
-        if (hasRawSummary) {
-          const curRow = sdb.prepare('SELECT raw_summary FROM conversation_summaries WHERE conversation_id = ?').get(conversationId);
-          if (curRow?.raw_summary && curRow.raw_summary.length > 0) {
-            try {
-              const nextRaw = patchRawSummaryForProject(curRow.raw_summary, projectId, cleanFolder);
-              sets.push('raw_summary = ?');
-              params.push(nextRaw);
-            } catch { /* Keep original raw_summary if malformed. */ }
-          }
+        if (row.raw_summary?.length) {
+          sets.push('raw_summary = ?');
+          values.push(patchRawSummaryForProject(row.raw_summary, projectId, folder));
         }
-        params.push(conversationId);
-        sdb.prepare(`UPDATE conversation_summaries SET ${sets.join(', ')} WHERE conversation_id = ?`).run(...params);
+        db.prepare(`UPDATE ${summaryTable} SET ${sets.join(', ')} WHERE conversation_id = ?`).run(...values, cid);
         touched = true;
       }
-    } catch { /* Ignore lock contention. */ }
-    finally { try { sdb?.close(); } catch {} }
+    }
+    if (hasConv) {
+      const row = db.prepare('SELECT id, data FROM main.trajectory_metadata_blob LIMIT 1').get();
+      if (!row?.data) throw new Error('会话元数据尚未就绪，请稍后重试');
+      const data = patchTrajectoryMetadataForProject(row.data, projectId, folder);
+      db.prepare('UPDATE main.trajectory_metadata_blob SET data = ? WHERE id = ?').run(data, row.id);
+      touched = true;
+    }
+    saveState();
+    db.exec('COMMIT');
+    return touched;
+  } finally {
+    db.close(); // SQLite rolls back an uncommitted transaction on close.
   }
-  return touched;
 }
 
 function cleanMergedUserText(raw) {
@@ -521,133 +491,64 @@ function cleanMergedUserText(raw) {
   return s;
 }
 
-export function readSideChatMergeTurns(appDir, conversationId, proto, { maxChars = 12000, maxFallbackTurns = 8 } = {}) {
+export function readSideChatMergeTurns(appDir, conversationId, proto, { maxChars = 12000 } = {}) {
   const cid = String(conversationId || '').trim();
-  if (!DatabaseSync || !appDir || !VALID_ID_RE.test(cid)) {
-    return { turns: [], turnCount: 0, isSideQuestion: false, truncated: false };
-  }
-  const dbPath = join(appDir, 'conversations', `${cid}.db`);
-  if (!existsSync(dbPath)) {
-    return { turns: [], turnCount: 0, isSideQuestion: false, truncated: false };
-  }
+  const empty = { turns: [], turnCount: 0, isSideQuestion: false, truncated: false };
+  if (!DatabaseSync || !proto || !appDir || !VALID_ID_RE.test(cid)) return empty;
+  const path = join(appDir, 'conversations', cid + '.db');
+  if (!existsSync(path)) return empty;
+  const statements = [];
   let db;
+  function rows(sql, ...args) {
+    const statement = db.prepare(sql);
+    statements.push(statement); // Node 22.13 needs the statement alive during iteration.
+    return statement.iterate(...args);
+  }
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
-    db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=800;');
-    const cols = db.prepare('PRAGMA table_info(steps)').all().map(c => c.name);
-    if (!cols.includes('idx') || !cols.includes('step_payload')) {
-      return { turns: [], turnCount: 0, isSideQuestion: false, truncated: false };
-    }
-    const hasType = cols.includes('step_type');
-    const rows = db.prepare(
-      `SELECT idx${hasType ? ', step_type' : ''}, step_payload FROM steps ORDER BY idx`
-    ).all();
-
-    let boundaryIdx = -1;
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
+    db = new DatabaseSync(path, { readOnly: true });
+    db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=800; BEGIN');
+    let boundary = null;
+    for (const row of rows('SELECT idx, step_payload FROM steps WHERE step_type IN (101, 0) ORDER BY idx DESC')) {
       if (!row.step_payload) continue;
-      if (hasType && row.step_type !== 101 && row.step_type !== 0) continue;
-      let isBoundary = false;
-      if (proto) {
-        try {
-          const f = proto.fields(row.step_payload);
-          const sys = proto.nested(f, 114);
-          const tag = proto.string(sys, 3);
-          const body = proto.string(sys, 1);
-          if (tag === 'side_question_boundary' || /what follows is a side question\s*\(\/btw\)/i.test(body)) {
-            isBoundary = true;
-          }
-        } catch {}
-      }
-      if (!isBoundary) {
-        const rawStr = Buffer.from(row.step_payload).toString('utf8');
-        if (rawStr.includes('side_question_boundary') || rawStr.includes('what follows is a side question (/btw)')) {
-          isBoundary = true;
-        }
-      }
-      if (isBoundary) boundaryIdx = i;
-    }
-
-    const isSideQuestion = boundaryIdx >= 0;
-    const startIdx = isSideQuestion ? boundaryIdx + 1 : 0;
-    const rawTurns = [];
-
-    for (let i = startIdx; i < rows.length; i++) {
-      const row = rows[i];
-      if (!row.step_payload || !proto) continue;
-      const stype = hasType ? row.step_type : 0;
-      if (stype === 14) {
-        try {
-          const f = proto.fields(row.step_payload);
-          const u = f.has(19) ? proto.nested(f, 19) : (f.has(14) ? proto.nested(f, 14) : f);
-          let text = proto.string(u, 2);
-          if (!text) {
-            const parts = [];
-            for (const itemBytes of u.get(3) || u.get(1) || []) {
-              try {
-                const chunk = proto.string(proto.fields(itemBytes), 1);
-                if (chunk) parts.push(chunk);
-              } catch {}
-            }
-            text = parts.join('');
-          }
-          const cleaned = cleanMergedUserText(text);
-          if (cleaned) rawTurns.push({ role: 'user', text: cleaned });
-        } catch {}
-      } else if (stype === 15) {
-        try {
-          const f = proto.fields(row.step_payload);
-          const pr = f.has(20) ? proto.nested(f, 20) : f;
-          const text = (proto.string(pr, 8) || proto.string(pr, 1) || '').trim();
-          if (text) {
-            const prev = rawTurns[rawTurns.length - 1];
-            if (prev && prev.role === 'assistant') {
-              prev.text = `${prev.text}\n\n${text}`;
-            } else {
-              rawTurns.push({ role: 'assistant', text });
-            }
-          }
-        } catch {}
+      const sys = proto.nested(proto.fields(row.step_payload), 114);
+      if (proto.string(sys, 3) === 'side_question_boundary' || /what follows is a side question\s*\(\/btw\)/i.test(proto.string(sys, 1))) {
+        boundary = row.idx;
+        break;
       }
     }
+    if (boundary === null) return empty;
 
-    let selected = isSideQuestion ? rawTurns : rawTurns.slice(-Math.max(2, maxFallbackTurns * 2));
-    let truncated = !isSideQuestion && rawTurns.length > selected.length;
-    const budget = Math.max(1000, Number(maxChars) || 12000);
-    let total = selected.reduce((sum, t) => sum + t.text.length, 0);
-    if (total > budget) {
-      truncated = true;
-      const kept = [];
-      let used = 0;
-      for (let i = selected.length - 1; i >= 0; i--) {
-        const t = selected[i];
-        if (used + t.text.length <= budget) {
-          kept.push(t);
-          used += t.text.length;
-        } else {
-          const remain = budget - used;
-          if (remain >= 240) {
-            kept.push({ role: t.role, text: `...${t.text.slice(-remain)}` });
-            used = budget;
-          }
-          break;
-        }
+    let remaining = Math.max(1, Math.min(12000, Math.floor(Number(maxChars)) || 12000));
+    let truncated = false;
+    const turns = [];
+    for (const row of rows('SELECT step_type, step_payload FROM steps WHERE idx > ? AND step_type IN (14, 15) ORDER BY idx DESC', boundary)) {
+      if (!row.step_payload) continue;
+      const f = proto.fields(row.step_payload);
+      const role = row.step_type === 14 ? 'user' : 'assistant';
+      let text;
+      if (role === 'user') {
+        const u = f.has(19) ? proto.nested(f, 19) : (f.has(14) ? proto.nested(f, 14) : f);
+        const parts = u.get(3) || u.get(1) || [];
+        text = cleanMergedUserText(proto.string(u, 2) || parts.map(b => proto.string(proto.fields(b), 1)).join(''));
+      } else {
+        const reply = f.has(20) ? proto.nested(f, 20) : f;
+        text = (proto.string(reply, 8) || proto.string(reply, 1)).trim();
       }
-      selected = kept.reverse();
+      if (!text) continue;
+      if (text.length > remaining) {
+        if (remaining) turns.push({ role, text: text.slice(-remaining) });
+        truncated = true;
+        break;
+      }
+      remaining -= text.length;
+      turns.push({ role, text });
     }
-
-    const userCount = selected.filter(t => t.role === 'user').length;
-    return {
-      turns: selected,
-      turnCount: userCount || (selected.length ? 1 : 0),
-      isSideQuestion,
-      truncated
-    };
+    return { turns: turns.reverse(), turnCount: turns.filter(t => t.role === 'user').length || Number(Boolean(turns.length)), isSideQuestion: true, truncated };
   } catch {
-    return { turns: [], turnCount: 0, isSideQuestion: false, truncated: false };
+    return empty;
   } finally {
-    try { db?.close(); } catch {}
+    db?.close();
+    statements.length = 0;
   }
 }
 
@@ -706,6 +607,19 @@ export function createChatTreeStore(dataDir, { appDir = '', proto = null } = {})
     return cached;
   }
 
+  function commitProjectMove(cid, projectId, folderUri, previous, next) {
+    let saved = false;
+    try {
+      return persistLocalSqliteProjectMove(appDir, cid, projectId, folderUri, () => {
+        writeState(next);
+        saved = true;
+      });
+    } catch (error) {
+      if (saved) writeState(previous);
+      throw error;
+    }
+  }
+
   return {
     get() {
       const state = readStateSafe();
@@ -731,17 +645,13 @@ export function createChatTreeStore(dataDir, { appDir = '', proto = null } = {})
       const cid = String(conversationId || '').trim();
       if (!VALID_ID_RE.test(cid)) throw new Error('会话 ID 无效');
       const projectId = normalizeProjectId(rawProjectId);
-      const isRunning = Boolean(options?.isRunning) || isSqliteConversationRunning(appDir, cid);
-      if (isRunning) {
+      if (options?.isRunning) {
         throw new Error('会话正在运行中，请等待当前回复完成后再移出或切换项目');
       }
       const folderUri = typeof options?.folderUri === 'string' ? options.folderUri : '';
       const cur = readState();
-      const next = writeState({
-        ...cur,
-        projectOverrides: { ...cur.projectOverrides, [cid]: projectId }
-      });
-      const sqliteUpdated = persistLocalSqliteProjectMove(appDir, cid, projectId, { folderUri, isRunning: false });
+      const next = { ...cur, projectOverrides: { ...cur.projectOverrides, [cid]: projectId } };
+      const sqliteUpdated = commitProjectMove(cid, projectId, folderUri, cur, next);
       return {
         ok: true,
         conversationId: cid,
@@ -772,8 +682,9 @@ export function createChatTreeStore(dataDir, { appDir = '', proto = null } = {})
       const set = new Set(cur.detachedAsides);
       set.add(cid);
       const projectOverrides = inheritsProject ? { ...cur.projectOverrides, [newConversationId]: inheritedProjectId } : cur.projectOverrides;
-      const next = writeState({ ...cur, detachedAsides: [...set], projectOverrides });
-      if (inheritsProject) persistLocalSqliteProjectMove(appDir, newConversationId, inheritedProjectId);
+      const next = { ...cur, detachedAsides: [...set], projectOverrides };
+      if (inheritsProject) commitProjectMove(newConversationId, inheritedProjectId, '', cur, next);
+      else writeState(next);
       return { ok: true, conversationId: cid, detachedAsides: [...next.detachedAsides], projectId: inheritedProjectId };
     },
     setAsideArchived(conversationId, archived = true) {

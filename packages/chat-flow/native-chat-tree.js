@@ -548,24 +548,13 @@
       const state = env.adapter?.store?.()?.getState?.() || {};
       const views = state.sidePanelV2?.viewsByTreeKey || {};
       const curId = env.currentId?.() || '';
-      const keys = curId ? [`cascadeId:${curId}`, ...Object.keys(views)] : Object.keys(views);
-      const seen = new Set();
-      for (const key of keys) {
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const view = views[key];
-        const tabs = Array.isArray(view?.tabs) ? view.tabs : [];
-        if (!tabs.length) continue;
-        const activeTab = tabs.find(t => t?.id && t.id === view.activeTabId)
-          || tabs.find(t => t?.content?.type === 'sideQuestionView');
-        if (activeTab?.content?.type === 'sideQuestionView') {
-          const sq = activeTab.content.sideQuestionView || {};
-          if (sq.cascadeId && sq.parentCascadeId) {
-            return { sqId: sq.cascadeId, parentId: sq.parentCascadeId };
-          }
-        }
-      }
-      return null;
+      const scope = 'cascadeId:' + curId;
+      const view = views[scope];
+      if (!curId || !view || state.auxPane?.openByScope?.[scope] === false) return null;
+      const tabs = Array.isArray(view.tabs) ? view.tabs : [];
+      const tab = view.activeTabId ? tabs.find(t => t.id === view.activeTabId) : (tabs.length === 1 ? tabs[0] : null);
+      const sq = tab?.content?.type === 'sideQuestionView' && tab.content.sideQuestionView;
+      return sq?.cascadeId && sq.parentCascadeId === curId ? { sqId: sq.cascadeId, parentId: curId } : null;
     }
 
     function isConversationRunning(conversationId) {
@@ -576,7 +565,7 @@
       return Boolean(sum && !sum.killed && (sum.notFullyIdle || sum.status === 2 || sum.status === 4));
     }
 
-    function createMergeButtonElement(sqId, parentId, { floating = false } = {}) {
+    function createMergeButtonElement(sqId, parentId, { floating = false, inPanel = false } = {}) {
       const btn = doc.createElement('button');
       btn.type = 'button';
       btn.className = floating ? 'agy-sq-merge-btn agy-sq-merge-floating' : 'agy-sq-merge-btn';
@@ -611,8 +600,16 @@
         const curSq = btn.getAttribute('data-agy-sq-id') || '';
         const curParent = btn.getAttribute('data-agy-parent-id') || '';
         if (!curSq || !curParent) return;
+        const matchesView = () => {
+          if (inPanel) {
+            const active = findActiveSideQuestionInAuxPane();
+            return active?.sqId === curSq && active.parentId === curParent;
+          }
+          return env.currentId?.() === curSq;
+        };
+        if (!matchesView()) return;
         btn.disabled = true;
-        void mergeSideConversationToParent(curSq, curParent).finally(() => {
+        void mergeSideConversationToParent(curSq, curParent, matchesView).finally(() => {
           btn.disabled = false;
         });
       });
@@ -647,7 +644,7 @@
           const host = promoteBtn?.parentElement || sqPanel;
           let btn = host.querySelector?.(':scope > [data-agy-sq-merge-btn="1"]') || host.querySelector?.('[data-agy-sq-merge-btn="1"]');
           if (!btn) {
-            btn = createMergeButtonElement(auxSq.sqId, auxSq.parentId, { floating: !promoteBtn });
+            btn = createMergeButtonElement(auxSq.sqId, auxSq.parentId, { floating: !promoteBtn, inPanel: true });
             if (promoteBtn && promoteBtn.parentElement === host && typeof host.insertBefore === 'function') {
               host.insertBefore(btn, promoteBtn);
             } else {
@@ -721,17 +718,16 @@
         ? targetProject.folderUri
         : '';
 
-      const prevOverrides = projectOverrides;
-      projectOverrides = { ...projectOverrides, [conversationId]: normalized };
       try {
+        const rpcPayload = { conversationId, projectId: normalized };
+        if (targetFolderUri) rpcPayload.folderUri = targetFolderUri;
+        const result = await env.request('chatTree.moveProject', rpcPayload);
+        if (!result?.ok) throw new Error(result?.error || ui('移动会话失败', 'Failed to move conversation'));
+        projectOverrides = { ...projectOverrides, [conversationId]: normalized };
         env.adapter?.applySingleProjectMove?.(conversationId, normalized);
-      } catch {}
-
-      if (env.currentId?.() === conversationId) {
-        const r = env.adapter?.router?.();
-        if (typeof r?.navigate === 'function') {
+        if (env.currentId?.() === conversationId) {
           try {
-            await r.navigate({
+            await env.adapter?.router?.()?.navigate?.({
               to: '/c/$cascadeId',
               params: { cascadeId: conversationId },
               search: normalized === OUTSIDE ? {} : { project: normalized },
@@ -739,12 +735,6 @@
             });
           } catch {}
         }
-      }
-
-      try {
-        const rpcPayload = { conversationId, projectId: normalized };
-        if (targetFolderUri) rpcPayload.folderUri = targetFolderUri;
-        await env.request?.('chatTree.moveProject', rpcPayload);
         const targetLabel = normalized === OUTSIDE
           ? ui('不属于任何项目', 'No Project')
           : (targetProject?.name || normalized);
@@ -752,28 +742,13 @@
           title: normalized === OUTSIDE
             ? ui('已移出项目', 'Removed from project')
             : ui(`已移动到「${targetLabel}」`, `Moved to "${targetLabel}"`),
-          message: normalized === OUTSIDE
+          message: result.workspaceDetached
             ? ui('已移到独立「会话」区并解除本地工作区绑定（如原工作区仍在缓存中，重启后彻底生效）。', 'Moved to standalone Conversations and unbound local workspace (restart if old workspace remains cached).')
             : '',
           tag: 'agy-move-project-ok'
         });
         return true;
       } catch (err) {
-        projectOverrides = prevOverrides;
-        try { env.adapter?.applySingleProjectMove?.(conversationId, prev); } catch {}
-        if (env.currentId?.() === conversationId) {
-          const r = env.adapter?.router?.();
-          if (typeof r?.navigate === 'function') {
-            try {
-              await r.navigate({
-                to: '/c/$cascadeId',
-                params: { cascadeId: conversationId },
-                search: prev === OUTSIDE ? {} : { project: prev },
-                replace: true
-              });
-            } catch {}
-          }
-        }
         env.notify?.({
           title: ui('移动会话失败', 'Failed to move conversation'),
           message: err?.message || '',
@@ -870,11 +845,14 @@
       return `${header}\n\n${blocks.join('\n\n')}\n\n${footer}`;
     }
 
-    async function mergeSideConversationToParent(sqId, explicitParentId = '') {
+    async function mergeSideConversationToParent(sqId, explicitParentId = '', matchesView = () => true) {
       const cid = String(sqId || '').trim();
       if (!cid || mergingIds.has(cid)) return false;
-      const parentId = String(explicitParentId || findSideQuestionParentFromStore(cid) || '').trim();
-      if (!parentId || parentId === cid) {
+      const parentId = findSideQuestionParentFromStore(cid);
+      const startView = env.currentId?.();
+      const targetValid = () => !disposed && !detachedSet.has(cid) && !deletedSet.has(cid)
+        && env.currentId?.() === startView && matchesView() && findSideQuestionParentFromStore(cid) === parentId;
+      if (!parentId || parentId === cid || (explicitParentId && explicitParentId !== parentId) || !targetValid()) {
         env.notify?.({
           title: ui('未找到对应的主对话', 'Parent main conversation not found'),
           tag: 'agy-btw-merge-err'
@@ -901,43 +879,26 @@
           || ''
         ).replace(/\s+/g, ' ').trim();
 
-        let turns = [];
-        let truncated = false;
-        try {
-          const res = await env.request?.('chatTree.readMergeContext', { conversationId: cid, maxChars: 12000 });
-          if (Array.isArray(res?.turns) && res.turns.length) {
-            turns = res.turns;
-            truncated = Boolean(res.truncated);
-          }
-        } catch {}
-
-        if (!turns.length && typeof env.adapter?.fetchConversationSnapshot === 'function') {
-          try {
-            const liveSnap = await env.adapter.fetchConversationSnapshot(cid);
-            const entries = Array.isArray(liveSnap?.entries) ? liveSnap.entries : [];
-            const qa = [];
-            for (const entry of entries) {
-              if (entry?.kind === 'user' && entry.text) qa.push({ role: 'user', text: String(entry.text).trim() });
-              else if (entry?.kind === 'assistant' && entry.text) qa.push({ role: 'assistant', text: String(entry.text).trim() });
-            }
-            if (qa.length) turns = qa.slice(-6);
-          } catch {}
-        }
-
+        const context = await env.request('chatTree.readMergeContext', { conversationId: cid, maxChars: 12000 });
+        const turns = context?.isSideQuestion && Array.isArray(context.turns) ? context.turns : [];
         if (!turns.length) {
           env.notify?.({
-            title: ui('侧边对话暂无可合并内容', 'No side question content to merge'),
+            title: ui('未找到可确认属于此侧聊的内容', 'No verified side question turns to merge'),
             tag: 'agy-btw-merge-empty'
           });
           return false;
         }
 
-        const payload = formatMergePayload(title, turns, { truncated });
+        if (!targetValid() || isConversationRunning(cid) || isConversationRunning(parentId)) {
+          throw new Error(ui('会话或运行状态已改变，请重新打开合并按钮。', 'The conversation or its running state changed. Open the merge action again.'));
+        }
+        const payload = formatMergePayload(title, turns, { truncated: context.truncated });
         const sent = await env.adapter?.sendChatMessage?.(parentId, payload);
         if (!sent) {
           throw new Error(ui('向主对话发送合并消息失败', 'Could not send merged message to main conversation'));
         }
 
+        if (!targetValid()) return true;
         closeRightSideQuestionTab(cid, parentId);
         const parentPid = env.adapter?.conversationProjectId?.(parentId) || '';
         try {

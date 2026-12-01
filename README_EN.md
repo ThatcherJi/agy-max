@@ -230,6 +230,7 @@ Every setting applies live in **Antigravity Max -> Settings** and saves automati
 
 ### v1.4.5
 
+- Open and reveal files in Windows Explorer. Send verified side-chat turns back to their parent, remove chats from a project in the sidebar, and retry a move if its database is busy. The goal editor has a refreshed layout and visible keyboard focus.
 - Browse settings by category or search, use drawer cards in the sidebar, and select Japanese as the interface language.
 - Document indexes, long-paste chips and optional full-resolution image paste are available. CSV and TSV cells retain their full contents, with an original-file index or native attachment for larger documents.
 - Fixed usage undercounting on Node 22.13, provider key handling, and retrying a failed uninstall. Configuration backups now include document, paste and image preferences.

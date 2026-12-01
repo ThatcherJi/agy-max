@@ -324,6 +324,7 @@ export const SITE_CONTENT = {
           tag: '最新',
           title: '文档与原图粘贴、设置分类和升级兼容性',
           highlights: [
+            'Windows 资源管理器可正常打开和定位文件；侧聊可将分隔标记之后的问答发送回主对话。侧栏支持移出项目，数据库被占用时可重试。目标编辑器更新了布局和键盘焦点。',
             '设置页新增分类导航与搜索，侧栏支持抽屉卡片，并增加日语界面。',
             '支持文档索引、长文本卡片和可选的高清原图粘贴。CSV 与 TSV 保留完整单元格，超出正文预算时使用原件索引或原生附件。',
             '修复 Node 22.13 用量漏计、供应商密钥管理和卸载失败后的重试，补全个人偏好的导出与恢复。',
@@ -742,6 +743,7 @@ export const SITE_CONTENT = {
           tag: 'Latest',
           title: 'Document and image paste, settings navigation and upgrade compatibility',
           highlights: [
+            'Open and reveal files in Windows Explorer. Send verified side-chat turns back to their parent, remove chats from a project in the sidebar, and retry a move if its database is busy. The goal editor has a refreshed layout and visible keyboard focus.',
             'Browse settings by category or search, use drawer cards in the sidebar, and select Japanese as the interface language.',
             'Document indexes, long-paste chips and optional full-resolution image paste are available. CSV and TSV cells retain their full contents, with an original-file index or native attachment for larger documents.',
             'Fixed usage undercounting on Node 22.13, provider key handling, and retrying a failed uninstall. Configuration backups now include document, paste and image preferences.',

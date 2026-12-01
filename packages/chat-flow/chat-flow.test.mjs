@@ -1135,6 +1135,31 @@ test('moveProject unbinds SQLite workspace_uris and protobuf fields on remove-fr
     sIdle.prepare("UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_IDLE', not_fully_idle = 0 WHERE conversation_id = ?").run(cid);
     sIdle.close();
 
+    // Either database can be locked independently by the desktop client.
+    for (const path of [join(appDir, 'conversations', cid + '.db'), join(appDir, 'conversation_summaries.db')]) {
+      const lock = new DatabaseSync(path);
+      try {
+        lock.exec('BEGIN IMMEDIATE');
+        assert.throws(() => store.moveProject(cid, OUTSIDE_OF_PROJECT), /locked|busy/i);
+        assert.equal(store.projectOverride(cid), '');
+      } finally { lock.close(); }
+      const conv = new DatabaseSync(join(appDir, 'conversations', cid + '.db'));
+      const summary = new DatabaseSync(join(appDir, 'conversation_summaries.db'));
+      try {
+        assert.equal(string(fields(conv.prepare('SELECT data FROM trajectory_metadata_blob').get().data), 7), oldFolder);
+        assert.equal(summary.prepare('SELECT project_id FROM conversation_summaries').get().project_id, 'proj-old');
+      } finally { conv.close(); summary.close(); }
+    }
+
+    // A failing plugin index write must also roll back both already-prepared native updates.
+    mkdirSync(join(dataDir, 'chat-flow-tree.json'), { recursive: true });
+    writeFileSync(join(dataDir, 'chat-flow-tree.json', 'occupied'), 'keep');
+    assert.throws(() => store.moveProject(cid, OUTSIDE_OF_PROJECT));
+    assert.equal(store.projectOverride(cid), '');
+    const check = new DatabaseSync(join(appDir, 'conversation_summaries.db'));
+    try { assert.equal(check.prepare('SELECT project_id FROM conversation_summaries').get().project_id, 'proj-old'); }
+    finally { check.close(); }
+    rmSync(join(dataDir, 'chat-flow-tree.json'), { recursive: true });
     const outRes = store.moveProject(cid, OUTSIDE_OF_PROJECT);
     assert.equal(outRes.workspaceDetached, true);
     {
@@ -1240,6 +1265,13 @@ test('readSideChatMergeTurns skips parent history before side_question_boundary 
     const rpcRes = (await bus.dispatchRpc('chatTree.readMergeContext', { conversationId: 'sq-1', maxChars: 12000 }, {})).reply;
     assert.equal(rpcRes.isSideQuestion, true);
     assert.equal(rpcRes.turns.length, 2);
+    const shorter = readSideChatMergeTurns(appDir, 'sq-1', proto, { maxChars: 10 });
+    assert.equal(shorter.truncated, true);
+    assert.equal(shorter.turns.map(t => t.text).join('').length, 10);
+    const edit = new DatabaseSync(join(appDir, 'conversations', 'sq-1.db'));
+    edit.exec('DELETE FROM steps WHERE step_type = 101');
+    edit.close();
+    assert.deepEqual(readSideChatMergeTurns(appDir, 'sq-1', proto).turns, []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1251,6 +1283,7 @@ test('side-chat merge injects controls in Side Question pane (even with btwSubtr
   const navigated = [];
   const notifications = [];
   let runningSq = false;
+  let onMergeRead;
 
   const makeEl = (tag, attrs = {}) => {
     const map = new Map(Object.entries(attrs));
@@ -1385,6 +1418,7 @@ test('side-chat merge injects controls in Side Question pane (even with btwSubtr
     request: async method => {
       if (method === 'chatTree.get') return { projectOverrides: {}, foldedAsides: [], detachedAsides: [], archivedAsides: [], deletedAsides: [], btwMeta: {} };
       if (method === 'chatTree.readMergeContext') {
+        await onMergeRead?.();
         return { turns: [{ role: 'user', text: 'Check bug' }, { role: 'assistant', text: 'Found root cause' }], turnCount: 1, isSideQuestion: true, truncated: false };
       }
       return { ok: true };
@@ -1404,8 +1438,26 @@ test('side-chat merge injects controls in Side Question pane (even with btwSubtr
   assert.equal(sentMessages.length, 0);
   runningSq = false;
 
-  // Idle click merges cleanly into main-1, closes Side Question tab, and navigates back to main-1
+  curId = 'main-2';
+  reduxState.sidePanelV2.viewsByTreeKey['cascadeId:main-2'] = { activeTabId: 'files', tabs: [] };
   panelBtn._handlers.click({ preventDefault() {}, stopPropagation() {} });
+  await new Promise(r => setImmediate(r));
+  assert.equal(sentMessages.length, 0, 'a stale button cannot send into its former parent');
+  ctrl.sync({ enabled: true, moveEnabled: false, btwEnabled: false });
+  assert.equal(sqPanel.querySelector('[data-agy-sq-merge-btn="1"]'), null);
+  curId = 'main-1';
+  ctrl.sync({ enabled: true, moveEnabled: false, btwEnabled: false });
+  const currentButton = sqPanel.querySelector('[data-agy-sq-merge-btn="1"]');
+  onMergeRead = () => { reduxState.sidePanelV2.viewsByTreeKey['cascadeId:main-1'].activeTabId = 'files'; };
+  currentButton._handlers.click({ preventDefault() {}, stopPropagation() {} });
+  await new Promise(r => setImmediate(r));
+  assert.equal(sentMessages.length, 0, 'tab changes during the read cancel the send');
+  assert.equal(dispatched.length, 0);
+  onMergeRead = null;
+  reduxState.sidePanelV2.viewsByTreeKey['cascadeId:main-1'].activeTabId = 'side_question__sq-1';
+
+  // Idle click merges cleanly into main-1, closes Side Question tab, and navigates back to main-1
+  currentButton._handlers.click({ preventDefault() {}, stopPropagation() {} });
   await new Promise(r => setImmediate(r));
   assert.equal(sentMessages.length, 1);
   assert.equal(sentMessages[0].targetId, 'main-1');
