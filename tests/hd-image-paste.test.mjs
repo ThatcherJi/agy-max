@@ -69,7 +69,12 @@ async function pasteWindow(t, { title = 'Local - Antigravity', ssh = false, befo
         if (expression.startsWith('(async()=>{const ua=')) {
           return { result: { value: { isHub: true, ua: 'Antigravity/2.35.1', title, sshKind: ssh ? 'ssh' : '' } } };
         }
-        if (expression === 'globalThis.__agyPowertools?.dispose()' || expression.startsWith('globalThis.__agyPowertoolsReceive?.(')) {
+        if (expression === 'globalThis') return { result: { objectId: 'window-1' } };
+        if (method === 'Runtime.callFunctionOn') {
+          const receive = vm.runInContext('(' + params.functionDeclaration + ')', context);
+          return { result: { value: receive(...params.arguments.map(arg => arg.value)) } };
+        }
+        if (expression === 'globalThis.__agyPowertools?.dispose()') {
           vm.runInContext(expression, context);
         }
         return { result: { value: true } };
