@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
-function surface(release,project={name:'Antigravity Max'}){
+function surface(release,project={name:'Antigravity Max'},writeClipboardText=async()=>{}){
   const states=[],effects=[],calls=[];let index=0,status={status:'idle'};
   const React={createElement:(type,props,...children)=>({type,props:props||{},children}),Fragment:'fragment',useState:initial=>{const n=index++;if(!(n in states))states[n]=initial;return[states[n],value=>{states[n]=value;}];},useEffect:effect=>effects.push(effect)};
   const context=vm.createContext({React,document:{createElement:()=>({dataset:{},remove(){}}),head:{append(){}}},URL,setInterval:()=>1,clearInterval(){},UP:'row',TP:'card',VP:'section',Uy:'button',k0:'disclosure',dq:'icon'});
   vm.runInContext(readFileSync(new URL('../lib/native-panels.js',import.meta.url),'utf8'),context);
-  const panels=context.__agyPanels({version:'2.12.0',project,t:value=>value,options:()=>({language:'en'}),request:async(method,payload)=>{calls.push({method,payload});if(method==='update.check')return release;if(method==='update.install')return{status:'preparing',version:release.version};return status;}});
+  const panels=context.__agyPanels({version:'2.12.0',project,writeClipboardText,t:value=>value,options:()=>({language:'en'}),request:async(method,payload)=>{calls.push({method,payload});if(method==='update.check')return release;if(method==='update.install')return{status:'preparing',version:release.version};return status;}});
   const render=()=>{index=0;return panels.About();};
   function find(node,id){if(!node||typeof node!=='object')return null;if(node.props?.['data-testid']===id)return node;for(const value of [...node.children||[],node.props?.label,node.props?.rightElement]){const values=Array.isArray(value)?value:[value];for(const item of values){const found=find(item,id);if(found)return found;}}return null;}
   return{calls,render,find,effects,setStatus:value=>{status=value;}};
@@ -86,4 +86,19 @@ test('Updates panel renders GitHub release notes Markdown safely without raw syn
   assert.deepEqual(strongs,['新增功能']);
   assert.deepEqual(codes,['v2.13.7']);
   assert.deepEqual(links,['https://github.com/wangbingnan136/agy-max']);
+});
+
+test('the available-update prompt stays selectable if copying fails and never starts installation',async()=>{
+  for(const canInstall of [false,true]){
+    const release={status:'available',version:'1.4.5',canInstall,upgradePrompt:{zh:'升级',en:'Install over my existing copy'}};
+    let copied,denied=false;
+    const ui=surface(release,undefined,async value=>{if(denied)throw Error('unavailable');copied=value;});
+    assert.equal(ui.find(ui.render(),'agy-copy-upgrade-prompt'),null);
+    ui.find(ui.render(),'agy-check-update').props.onClick();await tick();
+    await ui.find(ui.render(),'agy-copy-upgrade-prompt').props.onClick();
+    assert.equal(copied,release.upgradePrompt.en);
+    denied=true;await ui.find(ui.render(),'agy-copy-upgrade-prompt').props.onClick();
+    assert.equal(ui.find(ui.render(),'agy-upgrade-prompt').children[0],release.upgradePrompt.en);
+    assert.equal(ui.calls.some(call=>call.method==='update.install'),false);
+  }
 });

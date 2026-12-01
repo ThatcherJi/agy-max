@@ -353,9 +353,10 @@ test('Sidecar Aux Pane inline script unlocks update controls on idle status and 
     'dot', 'title', 'desc', 'mac-dock-hint', 'compat-box', 'primary-actions',
     'relaunch-btn', 'copy-cmd-btn', 'copy-diag-btn', 'cmd-box', 'feedback',
     'update-box', 'check-update-btn', 'install-update-btn', 'download-link',
-    'update-feedback', 'update-notes'
+    'update-feedback', 'update-notes', 'copy-upgrade-btn', 'upgrade-prompt', 'copy-fallback', 'copy-feedback'
   ]) makeEl(id);
 
+  let copiedUpgrade;
   let nextTimerId = 1;
   const activeIntervals = new Map();
   let installResponse = { status: 'preparing', version: '1.2.0' };
@@ -368,7 +369,7 @@ test('Sidecar Aux Pane inline script unlocks update controls on idle status and 
       documentElement: { lang: 'en' },
       getElementById: id => elements.get(id)
     },
-    navigator: { clipboard: { writeText: async () => {} } },
+    navigator: { clipboard: { writeText: async value => { copiedUpgrade = value; } } },
     setInterval(fn, ms) {
       const id = nextTimerId++;
       activeIntervals.set(id, { fn, ms });
@@ -380,7 +381,7 @@ test('Sidecar Aux Pane inline script unlocks update controls on idle status and 
     fetch: async url => {
       if (url.startsWith('/api/status')) return { ok: true, json: async () => ({ healthy: true, enabled: true, language: 'en' }) };
       if (url.startsWith('/api/update/check')) {
-        return { ok: true, json: async () => ({ status: 'available', version: '1.2.0', canInstall: true }) };
+        return { ok: true, json: async () => ({ status: 'available', version: '1.2.0', canInstall: true, upgradePrompt: { en: 'Upgrade to 1.2.0', zh: '升级到 1.2.0' } }) };
       }
       if (url.startsWith('/api/update/install')) return { ok: true, json: async () => installResponse };
       if (url.startsWith('/api/update/status')) return { ok: true, json: async () => updateStatusResponse };
@@ -397,6 +398,11 @@ test('Sidecar Aux Pane inline script unlocks update controls on idle status and 
   await flush();
   assert.equal(elements.get('install-update-btn').hidden, false);
   assert.equal(elements.get('install-update-btn').disabled, false);
+
+  assert.equal(elements.get('copy-upgrade-btn').hidden, false);
+  await elements.get('copy-upgrade-btn').click();
+  assert.equal(copiedUpgrade, 'Upgrade to 1.2.0');
+  assert.equal(elements.get('upgrade-prompt').textContent, copiedUpgrade);
 
   // Case 1: install returns preparing -> starts 900ms poll timer -> idle status unlocks UI and clears timer
   elements.get('install-update-btn').click();
