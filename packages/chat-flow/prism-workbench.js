@@ -417,7 +417,6 @@
         html[data-agy-codex-selector="1"] [data-testid="model-selector-trigger"][data-agy-codex-open="effort"] > *{display:none!important}
         html[data-agy-codex-selector="1"] [data-testid="model-selector-trigger"][data-agy-codex-open="effort"]::after{content:attr(data-agy-effort-prompt);font-size:13px;font-weight:400;color:color-mix(in srgb,var(--foreground) 54%,transparent);white-space:nowrap}
         html[data-agy-codex-selector="1"] [data-testid="model-selector-trigger"][data-agy-codex-open="models"]{background:color-mix(in srgb,var(--foreground) 6.5%,transparent)!important}
-        html[data-agy-codex-selector="1"]:not([data-agy-codex-models-open]) [data-testid="model-selector-panel"]:not([data-agy-codex-stage]){opacity:0!important;pointer-events:none!important}
         @media (prefers-reduced-motion:reduce){.agy-effort-bar,.agy-effort-fill,.agy-effort-max-effects,.agy-effort-max-mask,.agy-effort-max-particle,.agy-effort-dot,.agy-effort-knob,.agy-effort-max-burst>span,.agy-effort-val[data-pop="1"]{transition:none!important;animation:none!important}}
 
         /* Thought Translator */
@@ -676,7 +675,6 @@
 
     function clearTriggerEffortTint() {
       setCodexSelectorAttr(false);
-      document.documentElement?.removeAttribute?.('data-agy-codex-models-open');
       const triggers = document.querySelectorAll?.('[data-testid="model-selector-trigger"]') || [];
       for (const trBtn of triggers) {
         trBtn.removeAttribute?.('data-agy-codex-open');
@@ -707,10 +705,6 @@
       setCodexSelectorAttr(true);
       const triggers = [...(document.querySelectorAll?.('[data-testid="model-selector-trigger"]') || [])];
       const activeTrigger = findActiveModelTrigger();
-      // Root flag instead of html:has(...): a root-anchored :has() is re-checked against the whole document.
-      const modelsOpen = openStage === 'models' && triggers.includes(activeTrigger);
-      if (modelsOpen) document.documentElement?.setAttribute?.('data-agy-codex-models-open', '1');
-      else document.documentElement?.removeAttribute?.('data-agy-codex-models-open');
       for (const trBtn of triggers) {
         const isCurrent = trBtn === activeTrigger;
         const isOpen = isCurrent && Boolean(openStage);
@@ -2436,8 +2430,6 @@
       if (!anyEnhancedPanel) {
         pendingModelOverride = null;
         pendingModelOverrideAt = 0;
-      }
-      if (!anyEnhancedPanel) {
         if (hasUnenhancedModelPanel || !opts.effortSlider) {
           clearTriggerEffortTint();
         } else {
@@ -2809,17 +2801,15 @@
     }
 
     function resolveConversationIdFromRow(node) {
+      const sidebarId = node?.closest?.('[data-sidebar-row-id]')?.getAttribute?.('data-sidebar-row-id') || node?.dataset?.sidebarRowId;
+      if (sidebarId) return sidebarId;
       const link = node?.matches?.('a[href^="/c/"]') ? node : node?.querySelector?.('a[href^="/c/"]');
       const href = link?.getAttribute?.('href') || '';
       const m = href.match(/^\/c\/([^/?#]+)/);
-      if (m) return decodeURIComponent(m[1]);
-      const sidebarRow = node?.getAttribute?.('data-sidebar-row-id') ? node : node?.closest?.('[data-sidebar-row-id]');
-      return sidebarRow?.getAttribute?.('data-sidebar-row-id')
-        || node?.dataset?.sidebarRowId
-        || node?.getAttribute?.('data-conversation-id')
-        || node?.dataset?.conversationId
-        || node?.getAttribute?.('data-id')
-        || '';
+      if (m) {
+        try { return decodeURIComponent(m[1]); } catch {}
+      }
+      return node?.getAttribute?.('data-conversation-id') || node?.dataset?.conversationId || node?.getAttribute?.('data-id') || '';
     }
 
     function restoreSessionTitles() {
@@ -2997,7 +2987,7 @@
         if (pre.closest?.('[data-streaming="true"]')) continue;
 
         let header = pre.previousElementSibling;
-        if (header && !header.matches?.('[data-testid="code-block-header"], .code-header, header, .agy-code-synth-header') && !header.querySelector?.('button')) {
+        if (header?.matches?.('pre') || (header && !header.matches?.('[data-testid="code-block-header"], .code-header, header, .agy-code-synth-header') && !header.querySelector?.('button'))) {
           header = null;
         }
         if (header) {
@@ -3009,17 +2999,16 @@
         if (lineCount < CODE_FOLD_MIN_LINES) continue;
 
         const trackedBtn = codeFoldBtnByPre.get(pre);
-        const existingBtn = (trackedBtn && trackedBtn.isConnected !== false ? trackedBtn : null)
-          || header?.querySelector?.('[data-testid="agy-code-fold-btn"]')
-          || null;
+        const existingBtn = header && trackedBtn?.parentElement === header ? trackedBtn : null;
+        const isFolded = pre.getAttribute?.('data-agy-code-folded') === '1';
+        const label = isFolded ? tr(`展开 (${lineCount}行)`, `Expand (${lineCount} lines)`) : tr(`折叠 (${lineCount}行)`, `Fold (${lineCount} lines)`);
         if (existingBtn) {
-          codeFoldBtnByPre.set(pre, existingBtn);
-          const isFolded = pre.getAttribute?.('data-agy-code-folded') === '1';
-          existingBtn.textContent = isFolded
-            ? tr(`展开 (${lineCount}行)`, `Expand (${lineCount} lines)`)
-            : tr(`折叠 (${lineCount}行)`, `Fold (${lineCount} lines)`);
+          if (existingBtn.textContent !== label) existingBtn.textContent = label;
           continue;
         }
+        if (trackedBtn) { trackedBtn.remove?.(); injectedCodeNodes.delete(trackedBtn); }
+        const staleBtn = header?.querySelector?.('[data-testid="agy-code-fold-btn"]');
+        if (staleBtn) { staleBtn.remove?.(); injectedCodeNodes.delete(staleBtn); }
 
         if (!header && pre.parentElement) {
           header = el('div', {
@@ -3039,8 +3028,8 @@
           className: 'agy-code-fold-btn',
           'data-testid': 'agy-code-fold-btn',
           'data-agy-powertools-root': 'workbench-code-fold',
-          'aria-expanded': 'true',
-          textContent: tr(`折叠 (${lineCount}行)`, `Fold (${lineCount} lines)`),
+          'aria-expanded': String(!isFolded),
+          textContent: label,
           onClick: e => {
             e.preventDefault();
             e.stopPropagation();
@@ -4439,11 +4428,13 @@
     }
 
     function applyChatSidebarRows() {
-      const rows = [...(document.querySelectorAll?.('[data-testid="conversation-row-sidebar"], .agy-sidebar-row') || [])];
       if (sidebarSpaceMode !== 'chat') {
         restoreChatModeRows();
         return;
       }
+      const rowSelector = '[data-testid="conversation-row-sidebar"], .agy-sidebar-row';
+      const rows = new Set([...(document.querySelectorAll?.(`${rowSelector}, [data-sidebar-row-id]`) || [])].map(node =>
+        node.matches?.('[data-sidebar-row-id]') ? node.querySelector?.(rowSelector) || node : node));
       const selected = chatFoldersState.selectedFolderId || 'all';
       for (const row of rows) {
         const cid = resolveConversationIdFromRow(row);
@@ -4495,11 +4486,12 @@
             onClick: e => e.stopPropagation(),
             onChange: e => {
               e.stopPropagation();
-              assignConversationToFolder(cid, e.target?.value || '');
+              assignConversationToFolder(resolveConversationIdFromRow(row), e.target?.value || '');
             }
           });
           row.appendChild(sel);
         }
+        if (sel.getAttribute?.('data-testid') !== `agy-chat-assign-${cid}`) sel.setAttribute?.('data-testid', `agy-chat-assign-${cid}`);
         const optSig = chatFoldersState.folders.map(f => `${f.id}:${f.name}`).join('|') + `::${assigned}`;
         if (sel.getAttribute?.('data-sig') !== optSig) {
           sel.setAttribute?.('data-sig', optSig);

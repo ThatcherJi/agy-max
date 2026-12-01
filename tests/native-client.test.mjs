@@ -143,6 +143,37 @@ test('native fork inherits history via ForkConversation without sending a model 
   assert.equal(calls[2].forkAtStepIndex, 42);
 });
 
+test('detaching a side conversation leaves it intact when the native fork fails', async () => {
+  const events = [];
+  let forkId;
+  const service = {
+    async forkConversation() {
+      if (forkId === undefined) throw new Error('native fork failed');
+      return { newCascadeId: forkId };
+    },
+    async updateConversationAnnotations(...args) { events.push(['annotate', ...args]); },
+    async deleteCascadeTrajectory(id) { events.push(['delete', id]); }
+  };
+  const store = {
+    getState: () => ({ trajectorySummaries: { summaries: { parent: { annotations: { sideQuestionCascadeIds: ['side'] } } } } }),
+    dispatch: action => events.push(['dispatch', action.type])
+  };
+  const element = { '__reactFiber$fixture': { tag: 10, type: {}, memoizedProps: { value: { store } }, return: {
+    tag: 10, type: {}, memoizedProps: { value: service }, return: null
+  } } };
+  const context = vm.createContext({ document: { querySelector: () => element, querySelectorAll: () => [element] } });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+  await assert.rejects(() => adapter.detachBtwConversation('side', 'parent'), /native fork failed/);
+  forkId = 'side';
+  await assert.rejects(() => adapter.detachBtwConversation('side', 'parent'), /未能创建独立会话/);
+  assert.deepEqual(events, []);
+
+  forkId = 'promoted';
+  assert.equal((await adapter.detachBtwConversation('side', 'parent')).newConversationId, 'promoted');
+  assert.deepEqual(events.find(event => event[0] === 'delete'), ['delete', 'side']);
+});
+
 test('fork automatically promotes via Side Question and cleans up temp trajectory when direct fork rejects subagents', async () => {
   const events = [];
   const service = {

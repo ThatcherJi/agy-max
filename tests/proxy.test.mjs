@@ -235,30 +235,32 @@ test('shouldBypassProxy, resolveEffectiveProxyConfig, and createProxyFetcher res
   }
 });
 
-test('proxy rejects malformed percent-encoded credentials and overlong SOCKS5 UTF-8 credentials without uncaught throws', async () => {
-  assert.equal(normalizeProxyUrl('http://user%ZZ:pass@127.0.0.1:7890'), null);
-  assert.equal(normalizeProxyUrl('socks5://u:p%2@127.0.0.1:1080'), null);
-  assert.equal(isValidProxyUrl('http://user%ZZ:pass@127.0.0.1:7890'), false);
-
-  const socksAuthServer = await listenTcp(socket => {
-    socket.once('data', () => {
-      socket.write(Buffer.from([0x05, 0x02]));
-    });
-  });
-  try {
-    // 86 CJK chars = 258 UTF-8 bytes (> 255 SOCKS5 RFC 1929 limit) while raw URL stays <= 256 chars
-    const longUser = '中'.repeat(86);
-    const socksUrl = `socks5://${longUser}:p@127.0.0.1:${socksAuthServer.port}`;
-    assert.ok(normalizeProxyUrl(socksUrl), 'raw URL passes length check before SOCKS5 byte-length guard');
-
-    const probe = await probeProxyConnectivity(socksUrl, { targetUrl: 'https://example.com', timeoutMs: 2000 });
-    assert.equal(probe.ok, false);
-    assert.equal(probe.tunnelOk, false);
-    assert.match(probe.error, /过长/);
-
-    const strictFetch = createProxyFetcher({ proxyUrl: socksUrl, strictProxy: true });
-    await assert.rejects(() => strictFetch('https://example.com/test'), /过长/);
-  } finally {
-    await socksAuthServer.close();
+test('proxy validates credentials before dialing and reports errors without exposing userinfo', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-invalid-proxy-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const malformed = 'http://user%ZZ:fixture@127.0.0.1:9';
+  const limit = encodeURIComponent('中'.repeat(85));
+  const boundary = `socks5://${limit}:${limit}@127.0.0.1:9`;
+  assert.equal(normalizeProxyUrl(boundary), boundary);
+  assert.equal(maskProxyUrl(malformed), 'http://***@127.0.0.1:9');
+  assert.equal(normalizeProxyUrl('http://:fixture@127.0.0.1:9'), 'http://:fixture@127.0.0.1:9');
+  for (const [url, error] of [
+    [malformed, /凭据编码无效/],
+    [`socks5://${limit}a:fixture@127.0.0.1:9`, /过长/],
+    [`socks5h://user:${limit}a@127.0.0.1:9`, /过长/]
+  ]) {
+    assert.equal(normalizeProxyUrl(url), null);
+    assert.equal(isValidProxyUrl(url), false);
+    const probe = await probeProxyConnectivity(url);
+    assert.equal(probe.reachable, false);
+    assert.equal(probe.url, '');
+    assert.match(probe.error, error);
+    const strictFetch = createProxyFetcher({ proxyUrl: url, strictProxy: true, fallback: () => assert.fail('must not issue a direct request') });
+    await assert.rejects(() => strictFetch('https://example.test/'), error);
+    const fromEnvironment = createProxyFetcher({ dataDir, env: { HTTPS_PROXY: url }, strictProxy: true, fallback: () => assert.fail('must not issue a direct request') });
+    await assert.rejects(() => fromEnvironment('https://example.test/'), error);
   }
+  writeFileSync(join(dataDir, 'settings.json'), '\uFEFF' + JSON.stringify({ proxyEnabled: true, proxyUrl: malformed }));
+  const fromSettings = createProxyFetcher({ dataDir, env: {}, strictProxy: true, fallback: () => assert.fail('must not issue a direct request') });
+  await assert.rejects(() => fromSettings('https://example.test/'), /凭据编码无效/);
 });

@@ -1,6 +1,7 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import fs from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -853,6 +854,35 @@ test('corrupt state file is backed up and starts empty', () => {
   }
 });
 
+test('Windows sharing violations retry atomic chat-tree writes with no temporary files left', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ct-windows-'));
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const rename = fs.renameSync;
+  const paths = [];
+  const stub = mock.method(fs, 'renameSync', (from, to) => {
+    paths.push(from);
+    if (paths.length === 1) throw Object.assign(new Error('sharing violation'), { code: 'EPERM' });
+    return rename(from, to);
+  });
+  try {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    syncBuiltinESMExports();
+    const store = createChatTreeStore(dir);
+    store.setFolded('parent', true);
+    store.detachAside('side');
+    assert.equal(paths.length, 3);
+    assert.equal(paths[0], paths[1]);
+    assert.notEqual(paths[0], paths[2]);
+    assert.deepEqual(readdirSync(dir), ['chat-flow-tree.json']);
+    assert.deepEqual(createChatTreeStore(dir).get().detachedAsides, ['side']);
+  } finally {
+    stub.mock.restore();
+    syncBuiltinESMExports();
+    Object.defineProperty(process, 'platform', platform);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('unreadable state file does not wipe saved state on write', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-ct-ebusy-'));
   try {
@@ -958,6 +988,7 @@ test('detachSideConversation persists parent project via chatTree.detachAside wh
     const movedLocally = [];
     const navigated = [];
     const notifications = [];
+    let detachCalls = 0;
 
     const doc = {
       head: { appendChild() {} },
@@ -983,7 +1014,11 @@ test('detachSideConversation persists parent project via chatTree.detachAside wh
       options: () => ({ enabled: true, conversationMove: false, btwSubtree: true }),
       adapter: {
         btwTreeSnapshot: () => ({ parentByChild: { 'btw-9': 'main-9' } }),
-        detachBtwConversation: async () => ({ newConversationId: 'promoted-9' }),
+        detachBtwConversation: async id => {
+          detachCalls++;
+          if (id === 'btw-failed') throw new Error('native fork failed');
+          return { newConversationId: 'promoted-9' };
+        },
         conversationProjectId: id => (id === 'main-9' ? 'proj-keep' : OUTSIDE_OF_PROJECT),
         applySingleProjectMove: (cid, pid) => { movedLocally.push([cid, pid]); },
         setBtwSubtree() {},
@@ -1001,7 +1036,9 @@ test('detachSideConversation persists parent project via chatTree.detachAside wh
       uiText: (_zh, en) => en
     });
 
-    await ctrl.detachSideConversation('btw-9');
+    ctrl.sync({ enabled: true, btwEnabled: true });
+    await Promise.all([ctrl.detachSideConversation('btw-9'), ctrl.detachSideConversation('btw-9')]);
+    assert.equal(detachCalls, 1);
     assert.equal(rpcLog.some(r => r.method === 'chatTree.moveProject'), false, 'must not call chatTree.moveProject when conversationMove is false');
     const detachCall = rpcLog.find(r => r.method === 'chatTree.detachAside');
     assert.deepEqual({ ...detachCall?.payload }, {
@@ -1016,6 +1053,14 @@ test('detachSideConversation persists parent project via chatTree.detachAside wh
     const loaded = (await bus.dispatchRpc('chatTree.get', {}, {})).reply;
     assert.equal(loaded.projectOverrides['promoted-9'], 'proj-keep');
     assert.ok(loaded.detachedAsides.includes('btw-9'));
+
+    await ctrl.detachSideConversation('btw-failed');
+    assert.equal(notifications.at(-1)?.tag, 'agy-btw-detach-err');
+    assert.equal(rpcLog.filter(r => r.method === 'chatTree.detachAside').length, 1);
+    await assert.rejects(() => bus.dispatchRpc('chatTree.detachAside', {
+      conversationId: 'btw-other', newConversationId: 'promoted-other', projectId: ''
+    }), /项目归属无效/);
+    assert.deepEqual(createChatTreeStore(dataDir).get().detachedAsides, ['btw-9']);
 
     ctrl.dispose();
   } finally {

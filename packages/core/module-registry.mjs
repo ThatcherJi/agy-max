@@ -533,7 +533,7 @@ export function createModuleRegistry({
     return resolveModuleState(id)?.dir || '';
   }
 
-  async function installModule(id, { preferSeed = false, deferReload = false } = {}) {
+  async function installModule(id, { preferSeed = false } = {}) {
     if (!isKnownModuleId(id)) throw new Error(`未知的模块标识: ${id}`);
     const manifest = ensureInitialized();
     const current = resolveModuleState(id, manifest);
@@ -588,7 +588,7 @@ export function createModuleRegistry({
     const nextManifest = { ...latest, installed: nextInstalled, explicitlyUninstalled: nextUninstalled };
     saveManifest(nextManifest);
     syncIntegrationsIfNeeded(nextManifest);
-    if (typeof onModulesChanged === 'function') await onModulesChanged({ action: 'install', id, activeIds: activeIds(), deferReload: Boolean(deferReload) });
+    if (typeof onModulesChanged === 'function') await onModulesChanged({ action: 'install', id, activeIds: activeIds() });
     return { ok: true, id, delivery, modules: listModules() };
   }
 
@@ -635,7 +635,7 @@ export function createModuleRegistry({
     return failures;
   }
 
-  async function uninstallModule(id, { purgeData = false, deferReload = false } = {}) {
+  async function uninstallModule(id, { purgeData = false } = {}) {
     if (!isKnownModuleId(id)) throw new Error(`未知的模块标识: ${id}`);
     const manifest = ensureInitialized();
     const current = resolveModuleState(id, manifest);
@@ -654,12 +654,11 @@ export function createModuleRegistry({
       writeAtomicJson(join(modDataDir, 'settings.snapshot.json'), snapshot);
     }
 
+    const credentialFailures = purgeData ? await purgeModuleCredentials(id) : [];
     const storeDir = assertSafeChild(modulesRoot, join(modulesRoot, id));
     rmSync(storeDir, { recursive: true, force: true });
 
-    let credentialFailures = [];
     if (purgeData) {
-      credentialFailures = await purgeModuleCredentials(id);
       const keepFile = credentialFailures.length ? CREDENTIAL_INDEX_FILE[id] : '';
       rmSync(modDataDir, { recursive: true, force: true });
       if (settingsStore?.set && meta?.settingsKeys?.length) {
@@ -675,12 +674,13 @@ export function createModuleRegistry({
       }
     }
 
-    const nextInstalled = manifest.installed.filter(x => x !== id);
-    const nextUninstalled = [...new Set([...manifest.explicitlyUninstalled, id])];
-    const nextManifest = { ...manifest, installed: nextInstalled, explicitlyUninstalled: nextUninstalled };
+    const latest = readManifest() || manifest;
+    const nextInstalled = latest.installed.filter(x => x !== id);
+    const nextUninstalled = [...new Set([...latest.explicitlyUninstalled, id])];
+    const nextManifest = { ...latest, installed: nextInstalled, explicitlyUninstalled: nextUninstalled };
     saveManifest(nextManifest);
     syncIntegrationsIfNeeded(nextManifest);
-    if (typeof onModulesChanged === 'function') await onModulesChanged({ action: 'uninstall', id, purgeData: Boolean(purgeData), activeIds: activeIds(), deferReload: Boolean(deferReload) });
+    if (typeof onModulesChanged === 'function') await onModulesChanged({ action: 'uninstall', id, purgeData: Boolean(purgeData), activeIds: activeIds() });
     return {
       ok: true,
       id,

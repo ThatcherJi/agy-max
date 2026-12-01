@@ -17,6 +17,16 @@ function renameWithRetry(srcPath, destPath) {
   }
 }
 
+function writeAtomic(path, content, mode) {
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, content, { encoding: 'utf8', mode, flag: 'wx' });
+    renameWithRetry(tmp, path);
+  } finally {
+    try { unlinkSync(tmp); } catch {}
+  }
+}
+
 let DatabaseSync;
 try {
   ({ DatabaseSync } = process.getBuiltinModule?.('node:sqlite')
@@ -281,15 +291,8 @@ export function removeAsideFromAppDir(appDir, sqId, parentId = '') {
         if (!raw.includes(sqId)) continue;
         const next = pruneSideQuestionFromPbtxtText(raw, sqId);
         if (next !== raw) {
-          const tmp = `${fullPath}.${randomUUID()}.tmp`;
-          try {
-            writeFileSync(tmp, next, { encoding: 'utf8', flag: 'wx' });
-            renameWithRetry(tmp, fullPath);
-            touched = true;
-          } catch (err) {
-            try { unlinkSync(tmp); } catch {}
-            throw err;
-          }
+          writeAtomic(fullPath, next);
+          touched = true;
         }
       } catch {}
     }
@@ -421,14 +424,7 @@ export function createChatTreeStore(dataDir, { appDir = '', proto = null } = {})
   function writeState(next) {
     const clean = sanitizeState(next);
     mkdirSync(dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(tmp, JSON.stringify(clean, null, 2) + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-      renameWithRetry(tmp, filePath);
-    } catch (err) {
-      try { unlinkSync(tmp); } catch {}
-      throw err;
-    }
+    writeAtomic(filePath, JSON.stringify(clean, null, 2) + '\n', 0o600);
     cached = clean;
     return cached;
   }
@@ -482,14 +478,20 @@ export function createChatTreeStore(dataDir, { appDir = '', proto = null } = {})
       const next = writeState({ ...cur, foldedAsides: [...set] });
       return { ok: true, parentConversationId: pid, folded: shouldFold, foldedAsides: [...next.foldedAsides] };
     },
-    detachAside(conversationId) {
+    detachAside(conversationId, { newConversationId, projectId } = {}) {
       const cid = String(conversationId || '').trim();
       if (!VALID_ID_RE.test(cid)) throw new Error('侧边会话 ID 无效');
+      const inheritsProject = newConversationId !== undefined || projectId !== undefined;
+      if (inheritsProject && (typeof newConversationId !== 'string' || !VALID_ID_RE.test(newConversationId)
+        || typeof projectId !== 'string' || !projectId.trim())) throw new Error('独立侧边会话的项目归属无效');
+      const inheritedProjectId = inheritsProject ? normalizeProjectId(projectId) : '';
       const cur = readState();
       const set = new Set(cur.detachedAsides);
       set.add(cid);
-      const next = writeState({ ...cur, detachedAsides: [...set] });
-      return { ok: true, conversationId: cid, detachedAsides: [...next.detachedAsides] };
+      const projectOverrides = inheritsProject ? { ...cur.projectOverrides, [newConversationId]: inheritedProjectId } : cur.projectOverrides;
+      const next = writeState({ ...cur, detachedAsides: [...set], projectOverrides });
+      if (inheritsProject) persistLocalSqliteProjectMove(appDir, newConversationId, inheritedProjectId);
+      return { ok: true, conversationId: cid, detachedAsides: [...next.detachedAsides], projectId: inheritedProjectId };
     },
     setAsideArchived(conversationId, archived = true) {
       const cid = String(conversationId || '').trim();

@@ -137,6 +137,7 @@ export function writeModuleBundle(bundle, destination) {
   validateModuleBundle(bundle);
   const root = resolve(destination);
   mkdirSync(root, { recursive: true });
+  const files = [];
   let totalBytes = 0;
   for (const file of bundle.files) {
     const outPath = resolve(root, ...file.path.split('/'));
@@ -144,6 +145,7 @@ export function writeModuleBundle(bundle, destination) {
     if (!rel || rel.startsWith('..') || isAbsolute(rel)) throw new Error('模块写入路径越界');
     const bytes = Buffer.from(file.data, 'base64');
     totalBytes += bytes.length;
+    files.push({ path: file.path, sha256: file.sha256, size: bytes.length });
     mkdirSync(dirname(outPath), { recursive: true });
     writeFileSync(outPath, bytes, { mode: 0o644 });
   }
@@ -152,7 +154,7 @@ export function writeModuleBundle(bundle, destination) {
     version: bundle.version,
     totalBytes,
     installedAt: Date.now(),
-    files: bundle.files.map(({ path, sha256, size, data }) => ({ path, sha256, size: size ?? Buffer.from(data || '', 'base64').length }))
+    files
   };
   writeFileSync(join(root, '.agy-module-receipt.json'), JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 });
   return receipt;

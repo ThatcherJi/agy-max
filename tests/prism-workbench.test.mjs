@@ -731,7 +731,6 @@ test('Effort Slider reads real Antigravity React Fiber context without DOM effor
   assert.ok(slider, 'Fiber-backed effort slider should mount even when no DOM effort-option buttons exist');
   assert.equal(panel.getAttribute('data-agy-codex-stage'), 'effort');
   assert.equal(trigger.getAttribute('data-agy-codex-open'), 'effort');
-  assert.equal(document.documentElement.hasAttribute('data-agy-codex-models-open'), false);
   assert.equal(trigger.getAttribute('data-agy-effort-prompt'), '选择推理强度');
   assert.equal(document.documentElement.getAttribute('data-agy-effort-slider-ready'), '1');
   assert.equal(slider.querySelector('.agy-codex-model-name')?.textContent, 'Gemini 4 Neon');
@@ -760,7 +759,6 @@ test('Effort Slider reads real Antigravity React Fiber context without DOM effor
   slider.querySelector('[data-testid="agy-effort-open-models"]').click();
   assert.equal(panel.getAttribute('data-agy-codex-stage'), 'models');
   assert.equal(trigger.getAttribute('data-agy-codex-open'), 'models');
-  assert.equal(document.documentElement.getAttribute('data-agy-codex-models-open'), '1', 'root flag replaces html:has()');
   assert.equal(trigger.hasAttribute('data-agy-effort-prompt'), false);
 
   // Stage 2 renders a clean back button (no extra effort badge) that returns to Stage 1 ('effort' slider)
@@ -2313,16 +2311,12 @@ test('codeBlockFold attaches independent fold buttons to sibling <pre> blocks in
   code1.textContent = lines50;
   pre1.appendChild(code1);
 
-  const para = document.createElement('p');
-  para.textContent = 'Between code blocks';
-
   const pre2 = document.createElement('pre');
   const code2 = document.createElement('code');
   code2.textContent = lines50 + '\nconst extra = 50;';
   pre2.appendChild(code2);
 
   mdRoot.appendChild(pre1);
-  mdRoot.appendChild(para);
   mdRoot.appendChild(pre2);
   convView.appendChild(mdRoot);
   document.body.appendChild(convView);
@@ -2334,6 +2328,14 @@ test('codeBlockFold attaches independent fold buttons to sibling <pre> blocks in
   btns[1].click();
   assert.equal(pre1.hasAttribute('data-agy-code-folded'), false);
   assert.equal(pre2.getAttribute('data-agy-code-folded'), '1');
+  pre2.remove();
+  const replacement = document.createElement('pre');
+  replacement.textContent = lines50;
+  mdRoot.appendChild(replacement);
+  wb.sync({ enabled: true, language: 'en', codeBlockFold: true });
+  mdRoot.querySelectorAll('[data-testid="agy-code-fold-btn"]')[1].click();
+  assert.equal(pre1.hasAttribute('data-agy-code-folded'), false);
+  assert.equal(replacement.getAttribute('data-agy-code-folded'), '1');
 
   wb.dispose();
 });
@@ -2355,10 +2357,7 @@ test('chatModeBeta resolves conversation ID from data-sidebar-row-id and hides t
 
   const wrap2 = document.createElement('div');
   wrap2.setAttribute('data-sidebar-row-id', 'conv-beta');
-  const row2 = document.createElement('div');
-  row2.className = 'agy-sidebar-row';
-  row2.textContent = 'Beta';
-  wrap2.appendChild(row2);
+  wrap2.textContent = 'Beta';
 
   sidebar.appendChild(wrap1);
   sidebar.appendChild(wrap2);
@@ -2381,7 +2380,7 @@ test('chatModeBeta resolves conversation ID from data-sidebar-row-id and hides t
 
   assert.equal(wrap1.hasAttribute('data-agy-chat-hidden'), false);
   assert.equal(wrap2.getAttribute('data-agy-chat-hidden'), '1', 'hidden attribute must be set on [data-sidebar-row-id] wrapper');
-  assert.equal(row2.hasAttribute('data-agy-chat-hidden'), false);
+  assert.ok(wrap2.querySelector('[data-testid="agy-chat-assign-conv-beta"]'));
 
   wb.dispose();
   assert.equal(wrap2.hasAttribute('data-agy-chat-hidden'), false);

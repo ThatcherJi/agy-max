@@ -735,7 +735,7 @@ test('purge keeps the credential index file and reports failures when keychain r
   }
 });
 
-test('writeModuleBundle handles omitted file.size and registry forwards deferReload to onModulesChanged', async () => {
+test('writeModuleBundle records decoded sizes regardless of optional metadata', async () => {
   const { writeModuleBundle } = await import('../packages/core/module-bundle.mjs');
   const s = makeSandbox();
   try {
@@ -748,23 +748,13 @@ test('writeModuleBundle handles omitted file.size and registry forwards deferRel
       id: 'optics',
       version: PKG_VERSION,
       files: [
-        { path: 'module.json', sha256: sha256Hex(manifestBytes), data: manifestBytes.toString('base64') },
+        { path: 'module.json', sha256: sha256Hex(manifestBytes), data: manifestBytes.toString('base64'), size: 0 },
         { path: 'index.js', sha256: sha256Hex(payload), data: payload.toString('base64') }
       ]
     }, dest);
     assert.equal(receipt.files.find(f => f.path === 'index.js').size, payload.length);
+    assert.equal(receipt.files.find(f => f.path === 'module.json').size, manifestBytes.length);
 
-    const events = [];
-    const registry = makeRegistry(s, {
-      onModulesChanged: info => { events.push(info); }
-    });
-    await registry.installModule('optics', { preferSeed: true, deferReload: true });
-    await registry.uninstallModule('optics', { deferReload: true });
-    await registry.installModule('optics', { preferSeed: true });
-    assert.equal(events.length, 3);
-    assert.equal(events[0].deferReload, true);
-    assert.equal(events[1].deferReload, true);
-    assert.equal(events[2].deferReload, false);
   } finally {
     s.clean();
   }
@@ -849,7 +839,9 @@ test('native-panels decouples Accounts & Quota tab and gitStatusPill from teleme
       errors: [
         { id: 'err-dup-id', timestampMs: 20000, message: 'Rate limit exceeded' },
         { id: 'state-only-id', timestampMs: 30005, message: 'Upstream   timeout' },
-        { id: 'state-unique', timestampMs: 90000, message: 'Distinct failure' }
+        { id: 'state-unique', timestampMs: 90000, message: 'Distinct failure' },
+        { id: 'cross-conversation-id', timestampMs: 90005, message: 'Same text in a different chat' },
+        { id: 'missing-time', message: 'Upstream timeout' }
       ]
     }),
     capabilities: () => ({ email: 'me@example.com' }),
@@ -897,11 +889,12 @@ test('native-panels decouples Accounts & Quota tab and gitStatusPill from teleme
       activeAccountEmail: 'me@example.com',
       errors: [
         { id: 'err-dup-id', timestampMs: 20000, error: 'Rate limit exceeded', conversationId: 'conv-1', model: 'Gemini', accountEmail: 'me@example.com' },
-        { id: 'dash-id-2', timestampMs: 30000, error: 'upstream timeout', conversationId: 'conv-1', model: 'Gemini', accountEmail: 'me@example.com' }
+        { id: 'dash-id-2', timestampMs: 30000, error: 'upstream timeout', conversationId: 'conv-1', model: 'Gemini', accountEmail: 'me@example.com' },
+        { id: 'cross-conversation-id', timestampMs: 90000, error: 'Same text in a different chat', conversationId: 'conv-2', model: 'Gemini', accountEmail: 'me@example.com' }
       ]
     }
   }));
   const tbody = findNodes(errTree, n => n.type === 'tbody')[0];
   const rows = findNodes(tbody, n => n.type === 'tr');
-  assert.equal(rows.length, 3, '2 dashboard errors + 1 distinct state error = 3 rows after dedup');
+  assert.equal(rows.length, 6);
 });

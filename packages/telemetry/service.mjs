@@ -71,12 +71,14 @@ export async function registerModule(bus, ctx) {
   const importCoreLib = name => import(pathToFileURL(join(ctx.pluginRoot, 'lib', name)).href);
   const [
     { usageDashboard },
+    { readConversationState },
     { createPricingStore, estimateCost },
     { createQuotaTracker },
     { estimateRequestsCost, summarizeSubagentSession },
     { computeSessionInputStamp }
   ] = await Promise.all([
     importCoreLib('analytics.mjs'),
+    importCoreLib('session-parser.mjs'),
     importCoreLib('pricing.mjs'),
     importCoreLib('quota.mjs'),
     importCoreLib('subagents.mjs'),

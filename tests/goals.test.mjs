@@ -243,6 +243,12 @@ test('goals.save floors activeAfterStepIndex with currentStepIndex so historical
     });
     assert.equal(synced.status, 'active');
 
+    const paused = syncConversationGoal('conv-floor', null, store, {
+      turns: [{ stepIndexEnd: 11, status: 'stopped', completedAtMs: 6500 }], now: 6500
+    });
+    assert.equal(paused.status, 'paused');
+    assert.equal(store.save('conv-floor', { text: '补充目标', currentStepIndex: 11, now: 6750 }).status, 'paused');
+
     // Clearing and re-saving ignores stale cleared activeAfterStepIndex and floors at the new currentStepIndex
     store.setStatus('conv-floor', 'cleared', { sourceStepIndex: 2, now: 7000 });
     const resaved = store.save('conv-floor', {

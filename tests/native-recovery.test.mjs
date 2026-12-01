@@ -10,6 +10,8 @@ import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import vm from 'node:vm';
 import {startNativeIntegration,declaredNativeNames,ensureLoopbackNoProxyEnv,isSwarmTarget,nativeSource,swarmI18nSource} from '../lib/native-host.mjs';
+import {createSettingsStore, DEFAULT_SETTINGS} from '../lib/settings.mjs';
+import {createModuleRegistry} from '../packages/core/module-registry.mjs';
 
 test('same window reattaches after an updater changes the origin or debug endpoint',async()=>{
   const directory=mkdtempSync(join(tmpdir(),'agy-recovery-')),portFile=join(directory,'port');
@@ -287,6 +289,86 @@ test('native-host unpacks isolated RPC envelopes without id/method collision and
     await stop?.();
     globalThis.fetch = originalFetch;
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('module RPC replies finish before recovery can reload, and chat-flow state survives telemetry removal', { timeout: 10000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-module-rpc-'));
+  const portFile = join(root, 'port');
+  const settings = createSettingsStore(root);
+  settings.set({ contextRing: false });
+  writeFileSync(portFile, '12345\n');
+  const registry = createModuleRegistry({
+    home: root, pluginRoot: resolve('.'), installedPluginDir: join(root, 'plugin'), dataDir: root,
+    settingsStore: settings, defaultSettings: DEFAULT_SETTINGS, syncIntegrations: false
+  });
+  const origin = 'https://127.0.0.1:5005';
+  const target = { id: 'hub', type: 'page', title: 'Antigravity', url: `${origin}/c/test`, webSocketDebuggerUrl: 'ws://127.0.0.1:12345/devtools/page/hub' };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ json: async () => [target] });
+  const gate = Promise.withResolvers();
+  const responding = Promise.withResolvers();
+  const events = [], replies = new Map();
+  let stop, emit;
+  try {
+    stop = startNativeIntegration({
+      portFile, dataDir: root, moduleRegistryOverride: registry, discover: async () => [], onStatus() {},
+      parseSessionData: conversationId => ({ conversationId, requests: [], turns: [] }),
+      connect: async () => ({
+        onEvent(fn) { emit = fn; }, socket: { addEventListener() {}, close() {} },
+        async send(method, params) {
+          if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame' } } };
+          if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+            events.push('register renderer');
+            return { identifier: 'script' };
+          }
+          if (method !== 'Runtime.evaluate') return {};
+          const expression = params.expression;
+          const response = expression.match(/^globalThis\.__agyPowertoolsReceive\?\.\((\d+),([\s\S]+)\)$/);
+          if (response) {
+            const id = Number(response[1]);
+            replies.set(id, JSON.parse(response[2]));
+            if (id === 1) { responding.resolve(); await gate.promise; }
+            events.push(`reply ${id}`);
+          } else if (expression.includes('__agyInitialModulesCatalog=')) {
+            events.push('evaluate renderer');
+          }
+          return { result: { value: true } };
+        }
+      })
+    });
+    await stop.ready;
+    await emit({ method: 'Runtime.executionContextCreated', params: { context: { id: 7, origin, auxData: { isDefault: true, frameId: 'frame' } } } });
+    const rpc = (id, method, payload) => emit({ method: 'Runtime.bindingCalled', params: {
+      name: '__agyPowertoolsHost', executionContextId: 7, payload: JSON.stringify({ id, method, payload })
+    } });
+
+    events.length = 0;
+    const uninstall = rpc(1, 'modules.uninstall', { id: 'telemetry', purgeData: true });
+    await responding.promise;
+    assert.equal(replies.get(1).settings.contextRing, true);
+    await stop.check();
+    assert.deepEqual(events, []);
+
+    await rpc(2, 'modules.install', { id: 'optics', preferSeed: true });
+    assert.equal(replies.get(2).ok, true);
+    assert.deepEqual(events, ['reply 2']);
+    gate.resolve();
+    await uninstall;
+    assert.deepEqual(events, ['reply 2', 'reply 1', 'register renderer', 'evaluate renderer']);
+
+    await rpc(3, 'goal.save', { conversationId: 'test', text: 'Run the regression tests', currentStepIndex: 10 });
+    await rpc(4, 'state', { conversationId: 'test' });
+    assert.equal(replies.get(4).goal.activeAfterStepIndex, 10);
+    assert.equal(replies.get(4).costUsd, 0);
+    await rpc(5, 'modules.uninstall', { id: 'chat-flow' });
+    await rpc(6, 'state', { conversationId: 'test' });
+    assert.match(replies.get(6).error, /不支持/);
+  } finally {
+    gate.resolve();
+    await stop?.();
+    globalThis.fetch = originalFetch;
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

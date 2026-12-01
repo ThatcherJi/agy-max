@@ -1981,7 +1981,7 @@
     const mascotDragCleanups = new Set();
 
     const unmountMascot = () => {
-      for (const cleanup of [...mascotDragCleanups]) {
+      for (const cleanup of mascotDragCleanups) {
         try { cleanup(); } catch {}
       }
       mascotDragCleanups.clear();
@@ -2110,9 +2110,9 @@
             dragActive = false;
             const pid = activePointerId;
             activePointerId = null;
-            dragHost?.removeEventListener?.('pointermove', onDragMove);
-            dragHost?.removeEventListener?.('pointerup', onDragUp);
-            dragHost?.removeEventListener?.('pointercancel', onDragCancel);
+            dragHost?.removeEventListener?.('pointermove', onDragMove, true);
+            dragHost?.removeEventListener?.('pointerup', onDragUp, true);
+            dragHost?.removeEventListener?.('pointercancel', onDragCancel, true);
             mascotDragCleanups.delete(cleanupDrag);
             if (pid != null) {
               try { itemEl.releasePointerCapture?.(pid); } catch {}
@@ -2138,7 +2138,10 @@
             if (!dragActive) return;
             if (activePointerId != null && e?.pointerId != null && e.pointerId !== activePointerId) return;
             const dx = Number(e.clientX ?? dragStartX) - dragStartX;
-            if (Math.abs(dx) > 3) moved = true;
+            if (!moved && Math.abs(dx) <= 3) return;
+            moved = true;
+            comp.stackIndex = 0;
+            comp.stackedOnId = '';
             comp.x = clamp(origX + dx, 0, 260);
             wakeMascot();
           };
@@ -2148,21 +2151,19 @@
           const cleanupDrag = () => finishDrag(null, true);
 
           itemEl.addEventListener?.('pointerdown', e => {
-            if (dragActive) cleanupDrag();
+            if (dragActive || (e.button != null && e.button !== 0) || e.isPrimary === false) return;
             dragActive = true;
             moved = false;
             suppressNextClick = false;
             activePointerId = e?.pointerId ?? null;
             dragStartX = Number(e.clientX ?? 0);
             origX = comp.x;
-            comp.stackIndex = 0;
-            comp.stackedOnId = '';
             if (activePointerId != null) {
               try { itemEl.setPointerCapture?.(activePointerId); } catch {}
             }
-            dragHost?.addEventListener?.('pointermove', onDragMove);
-            dragHost?.addEventListener?.('pointerup', onDragUp);
-            dragHost?.addEventListener?.('pointercancel', onDragCancel);
+            dragHost?.addEventListener?.('pointermove', onDragMove, true);
+            dragHost?.addEventListener?.('pointerup', onDragUp, true);
+            dragHost?.addEventListener?.('pointercancel', onDragCancel, true);
             mascotDragCleanups.add(cleanupDrag);
             wakeMascot();
           });
