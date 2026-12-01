@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import {
@@ -243,12 +243,29 @@ export function createModuleRegistry({
     throw new Error(`未找到模块 ${id} 的本地种子或源码包`);
   }
 
+  const seedDigestCache = new Map();
   function seedDigest(id) {
     const seedPath = join(resolvedPluginRoot, 'vendor', 'seeds', moduleSeedName(id));
+    let fd;
     try {
-      const st = lstatSync(seedPath, { throwIfNoEntry: false });
-      if (st && !st.isSymbolicLink() && st.isFile()) return sha256Hex(readFileSync(seedPath));
-    } catch {}
+      fd = openSync(seedPath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
+      const st = fstatSync(fd);
+      // On platforms without O_NOFOLLOW, verify the directory entry matches the open regular file.
+      const entry = constants.O_NOFOLLOW ? st : lstatSync(seedPath);
+      if (st.isFile() && entry.isFile() && entry.dev === st.dev && entry.ino === st.ino) {
+        const key = `${st.mtimeMs}:${st.size}:${st.ctimeMs}:${st.ino || 0}`;
+        const cached = seedDigestCache.get(seedPath);
+        if (cached && cached.key === key) return cached.sha;
+        const sha = sha256Hex(readFileSync(fd));
+        seedDigestCache.set(seedPath, { key, sha });
+        return sha;
+      }
+    } catch {
+      // A missing or unreadable seed has no usable digest.
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+    seedDigestCache.delete(seedPath);
     return '';
   }
 
