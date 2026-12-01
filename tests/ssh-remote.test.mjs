@@ -185,6 +185,7 @@ test('createRemoteTelemetryBridge runs in-memory worker over child stdio, tolera
     connectTimeoutMs: 5000,
     requestTimeoutMs: 5000,
     backoffMs: 60000,
+    execFileProcess: (command, args, opts, callback) => callback(null, 'stricthostkeychecking ask\n'),
     spawnProcess: (command, args, opts) => {
       spawnCalls.push({ command, args });
       const child = spawn(process.execPath, ['--no-warnings', '-e', harnessScript], {
@@ -236,9 +237,11 @@ test('createRemoteTelemetryBridge runs in-memory worker over child stdio, tolera
   }
 
   let failSpawns = 0;
+  const noConfigProbe = (command, args, opts, callback) => callback(null, 'stricthostkeychecking true\n');
   const failingBridge = createRemoteTelemetryBridge({
     userDataDir,
     backoffMs: 60000,
+    execFileProcess: noConfigProbe,
     spawnProcess: () => {
       failSpawns++;
       return spawn(process.execPath, ['-e', 'process.stderr.write("Permission denied\\n"); process.exit(255);'], {
@@ -255,6 +258,19 @@ test('createRemoteTelemetryBridge runs in-memory worker over child stdio, tolera
     assert.equal(failSpawns, 2, 'forced call should bypass backoff');
   } finally {
     await failingBridge.close();
+  }
+
+  const changedKeyBridge = createRemoteTelemetryBridge({
+    userDataDir,
+    execFileProcess: noConfigProbe,
+    spawnProcess: () => spawn(process.execPath, ['-e',
+      'process.stderr.write("@@@@@@@@@@@@\\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\\n@@@@@@@@@@@@\\nHost key verification failed.\\n"); process.exit(255);'
+    ], { stdio: ['pipe', 'pipe', 'pipe'] })
+  });
+  try {
+    await assert.rejects(() => changedKeyBridge.state('homelab', { conversationId: 'conv-main' }), /远端主机指纹已变化/);
+  } finally {
+    await changedKeyBridge.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -482,10 +498,16 @@ test('parseSshTarget splits direct host:port and [ipv6]:port targets while prese
 
   const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-port-'));
   const spawnCalls = [];
+  const configProbes = [];
   const bridge = createRemoteTelemetryBridge({
     userDataDir: dir,
     connectTimeoutMs: 5000,
     requestTimeoutMs: 5000,
+    // my-server's config says StrictHostKeyChecking no; the others leave ssh's default "ask".
+    execFileProcess: (command, args, opts, callback) => {
+      configProbes.push(args);
+      callback(null, `user root\nstricthostkeychecking ${args.at(-1) === 'my-server' ? 'false' : 'ask'}\n`);
+    },
     spawnProcess: (command, args) => {
       spawnCalls.push({ command, args });
       const child = new EventEmitter();
@@ -534,6 +556,12 @@ test('parseSshTarget splits direct host:port and [ipv6]:port targets while prese
     assert.deepEqual(spawnCalls[2].args.slice(-4), ['--', 'ssh://bob@devbox:2222', 'sh', '-s']);
     assert.equal(spawnCalls[3].args.includes('-p'), false);
     assert.deepEqual(spawnCalls[3].args.slice(-4), ['--', 'my-server', 'sh', '-s']);
+
+    assert.deepEqual(configProbes[0], ['-G', '-p', '11430', '--', 'root@example.com']);
+    assert.ok(spawnCalls[0].args.includes('StrictHostKeyChecking=accept-new'), 'default "ask" must become accept-new under BatchMode');
+    assert.equal(spawnCalls[3].args.some(arg => /StrictHostKeyChecking/.test(arg)), false, 'an explicit user setting must not be overridden');
+    await bridge.state('my-server', { conversationId: 'c2' });
+    assert.equal(configProbes.length, 4, 'a live session must not re-read the ssh config');
   } finally {
     await bridge.close();
     rmSync(dir, { recursive: true, force: true });
@@ -550,11 +578,12 @@ test('buildShellBootstrap prefers agy-node and selects highest node:zlib-capable
 
   if (process.platform === 'win32' || !existsSync('/bin/sh')) return;
 
-  const makeFakeNode = (filePath, { version, supportsZlib = true, tag }) => {
+  const makeFakeNode = (filePath, { version, supportsZlib = true, supportsSqlite = supportsZlib, tag }) => {
     mkdirSync(join(filePath, '..'), { recursive: true });
     const script = [
       '#!/bin/sh',
       'if [ "$1" = "-e" ]; then',
+      supportsSqlite ? '' : '  case "$2" in *node:sqlite*) exit 1 ;; esac',
       supportsZlib
         ? `  printf '%s' "$(( ${version[0]} * 1000000 + ${version[1]} * 1000 + ${version[2]} ))"; exit 0`
         : '  exit 1',
@@ -566,10 +595,10 @@ test('buildShellBootstrap prefers agy-node and selects highest node:zlib-capable
     chmodSync(filePath, 0o755);
   };
 
-  const runBootstrap = homeDir => new Promise((resolve, reject) => {
+  const runBootstrap = (homeDir, path = '/usr/bin:/bin') => new Promise((resolve, reject) => {
     const child = spawn('/bin/sh', ['-s'], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { HOME: homeDir, PATH: '/usr/bin:/bin' }
+      env: { HOME: homeDir, PATH: path }
     });
     let out = '';
     let err = '';
@@ -610,6 +639,14 @@ test('buildShellBootstrap prefers agy-node and selects highest node:zlib-capable
     const res3 = await runBootstrap(home3);
     assert.equal(res3.code, 0, res3.err);
     assert.equal(res3.out.trim(), 'SELECTED:v99.14');
+
+    // 4. Issue #58: PATH's node lacks node:sqlite (Node 20); a sqlite-capable install must win.
+    const home4 = join(dir, 'home-node20');
+    makeFakeNode(join(home4, 'bin/node'), { version: [20, 12, 0], supportsSqlite: false, tag: 'path-node20' });
+    makeFakeNode(join(home4, '.nvm/versions/node/v99.14.0/bin/node'), { version: [99, 14, 0], tag: 'v99.14' });
+    const res4 = await runBootstrap(home4, `${join(home4, 'bin')}:/usr/bin:/bin`);
+    assert.equal(res4.code, 0, res4.err);
+    assert.equal(res4.out.trim(), 'SELECTED:v99.14');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
