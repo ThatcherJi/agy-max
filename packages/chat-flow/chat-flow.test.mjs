@@ -1436,22 +1436,28 @@ test('browser floating composer mounts trigger in aux toolbar, manages WCV Z-ord
   });
   assert.deepEqual(sentPrompts, [{ cid: 'main-1', text: '帮我确认当前页面内容' }]);
 
-  // Three-layer stack renders bottom pill when collapsed
+  // Three-layer stack renders bottom pill when collapsed and keeps webpage clickable (passthrough, no portal lock on open)
   ctx.window.electronNative.wcvBrowser.isThreeLayerStack = true;
   composer.close();
+  const callsBeforeThreeLayerOpen = wcvCalls.length;
   const bottomHost = flatten(body).find(c => c.dataset?.agyPowertoolsRoot === 'browser-composer-bottom');
   assert.ok(bottomHost, 'Three-layer stack builds should mount bottom floating pill');
   const bottomPill = findVNodeByTestId(renderVNodeTree(bottomHost), 'agy-browser-floating-pill');
   assert.ok(bottomPill, 'Bottom floating pill should render when collapsed on three-layer stack');
   bottomPill.props.onClick({ preventDefault() {}, stopPropagation() {} });
   assert.equal(composer.openState, true);
+  const threeLayerOpenCalls = wcvCalls.slice(callsBeforeThreeLayerOpen);
+  assert.equal(threeLayerOpenCalls.some(c => c[0] === 'portal' && c[1] === true), false, 'Three-layer stack open must not lock WCV portal');
+  assert.equal(threeLayerOpenCalls.at(-1)?.[0], 'focusHub', 'Manual open on three-layer stack focuses Hub cleanly');
+  const threeLayerHost = flatten(body).find(c => c.dataset?.agyPowertoolsRoot === 'browser-composer');
+  const threeLayerBd = findVNodeByTestId(renderVNodeTree(threeLayerHost), 'agy-browser-composer-backdrop');
+  assert.equal(threeLayerBd.props['data-passthrough'], 'true', 'Three-layer stack backdrop uses pointer-events passthrough');
 
-  // Closing the browser tab while composer is open always releases WCV portal lock
+  // Closing the browser tab while composer is open closes cleanly with no portal lock held
   panelState = { ...panelState, isBrowser: false, isOpen: false };
   for (const sub of storeListeners) sub();
   assert.equal(composer.openState, false);
-  assert.equal(wcvCalls.at(-1)[0], 'portal');
-  assert.equal(wcvCalls.at(-1)[1], false);
+  assert.equal(wcvCalls.slice(callsBeforeThreeLayerOpen).some(c => c[0] === 'portal' && c[1] === true), false);
 
   assert.equal(typeof zOrderCb, 'function');
   composer.dispose();
@@ -2125,11 +2131,15 @@ test('browser floating chat window supports bottom-right dock, drag/resize persi
   assert.equal(anchors.length, 1);
   assert.equal(anchors[0].props.href, 'https://github.com');
 
-  // Drag header left by 80px and up by 60px
+  // Drag header left by 80px and up by 60px (temporarily locks WCV portal only while dragging)
+  assert.equal(wcvCalls.some(c => c[0] === 'portal' && c[1] === true), false);
+  const callsBeforeDrag = wcvCalls.length;
   const header = findById(tree, 'agy-browser-win-header');
   header.props.onPointerDown({ button: 0, clientX: 900, clientY: 260, preventDefault() {}, stopPropagation() {} });
+  assert.equal(wcvCalls.slice(callsBeforeDrag).some(c => c[0] === 'portal' && c[1] === true), true);
   winListeners.get('pointermove')({ clientX: 820, clientY: 200 });
   winListeners.get('pointerup')({});
+  assert.deepEqual(wcvCalls.at(-1), ['portal', false]);
   tree = expand(renderedRoots.get(host)?.vnode);
   assert.deepEqual({ ...findById(tree, 'agy-browser-chat-window').props.style }, { left: '682px', top: '182px', width: '420px', height: '540px' });
 
@@ -2154,7 +2164,8 @@ test('browser floating chat window supports bottom-right dock, drag/resize persi
   assert.equal(wcvCalls.at(-1)[1], false);
   composer.dispose();
 
-  // Recreated instance remembers saved size and dragged right/bottom offsets!
+  // Recreated instance remembers saved size and dragged right/bottom offsets, with passthrough enabled on three-layer stack!
+  const callsBeforeReload = wcvCalls.length;
   const reloaded = createCtx();
   reloaded.sync({ enabled: true, autoOpen: false });
   reloaded.open({ mode: 'normal' });
@@ -2162,15 +2173,19 @@ test('browser floating chat window supports bottom-right dock, drag/resize persi
   const reloadedWin = findById(expand(renderedRoots.get(reloadedHost)?.vnode), 'agy-browser-chat-window');
   assert.deepEqual({ ...reloadedWin.props.style }, { left: '642px', top: '152px', width: '460px', height: '570px' });
   assert.ok(styleNode?.textContent.includes('-webkit-app-region:no-drag'));
+  assert.ok(styleNode?.textContent.includes('.agy-bc-backdrop[data-passthrough="true"]{pointer-events:none}'));
 
-  // Clicking outside the normal window on backdrop minimizes to unlock webpage interaction
+  // Three-layer stack backdrop uses passthrough without locking WCV portal, clicking window restores hub focus, and direct backdrop click still minimizes
   const bdNode = findById(expand(renderedRoots.get(reloadedHost)?.vnode), 'agy-browser-composer-backdrop');
+  assert.equal(bdNode.props['data-passthrough'], 'true');
+  assert.equal(wcvCalls.slice(callsBeforeReload).some(c => c[0] === 'portal' && c[1] === true), false);
+  const callsBeforeWinFocus = wcvCalls.length;
+  reloadedWin.props.onPointerDown();
+  assert.ok(wcvCalls.slice(callsBeforeWinFocus).some(c => c[0] === 'focusHub'));
   const fakeBackdropEl = { dataset: { testid: 'agy-browser-composer-backdrop' } };
   bdNode.props.onClick({ target: fakeBackdropEl, currentTarget: fakeBackdropEl });
   assert.equal(reloaded.windowMode, 'minimized');
   assert.equal(reloaded.openState, false);
-  assert.equal(wcvCalls.at(-1)[0], 'portal');
-  assert.equal(wcvCalls.at(-1)[1], false);
   reloaded.dispose();
 });
 

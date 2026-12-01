@@ -387,9 +387,34 @@
       }
     }
 
-    function applyWcvOverlay(active, tabKey = '') {
+    let dragModalLocked = false;
+
+    function focusHubIfNeeded() {
+      const wcv = getWcvBrowser();
+      if (wcv?.isThreeLayerStack !== true || !lastPanelState.tabKey) return;
+      if (typeof doc?.hasFocus === 'function' && doc.hasFocus()) return;
+      try { void wcv.focusHub?.(lastPanelState.tabKey); } catch {}
+    }
+
+    function applyWcvOverlay(active, tabKey = '', { forceModal = false, focus = false } = {}) {
       const wcv = getWcvBrowser();
       const targetTabKey = String(tabKey || overlayLock.tabKey || '').trim();
+      const threeLayer = wcv?.isThreeLayerStack === true;
+      if (active && threeLayer && !forceModal) {
+        if (overlayLock.portal || overlayLock.tabKey) {
+          const prevTabKey = overlayLock.tabKey || targetTabKey;
+          overlayLock.portal = false;
+          overlayLock.tabKey = '';
+          if (prevTabKey) {
+            try { void wcv?.setOverlayActive?.(prevTabKey, false); } catch {}
+          }
+          try { void wcv?.setPortalOverlayOpen?.(false); } catch {}
+        }
+        if (focus && targetTabKey) {
+          try { void wcv?.focusHub?.(targetTabKey); } catch {}
+        }
+        return;
+      }
       if (active) {
         const portalChanged = !overlayLock.portal;
         if (portalChanged) {
@@ -404,7 +429,7 @@
           try { void wcv?.setOverlayActive?.(targetTabKey, true); } catch {}
           overlayLock.tabKey = targetTabKey;
         }
-        if ((portalChanged || tabChanged) && targetTabKey) {
+        if ((portalChanged || tabChanged || focus) && targetTabKey) {
           try { void wcv?.focusHub?.(targetTabKey); } catch {}
         }
         return;
@@ -417,6 +442,22 @@
         try { void wcv?.setOverlayActive?.(prevTabKey, false); } catch {}
       }
       try { void wcv?.setPortalOverlayOpen?.(false); } catch {}
+    }
+
+    function setDragModalLock(active) {
+      const next = Boolean(active);
+      if (dragModalLocked === next) return;
+      dragModalLocked = next;
+      const bd = doc?.querySelector?.('[data-testid="agy-browser-composer-backdrop"]');
+      if (bd) {
+        if (next) bd.setAttribute?.('data-dragging', 'true');
+        else bd.removeAttribute?.('data-dragging');
+      }
+      const wcv = getWcvBrowser();
+      if (wcv?.isThreeLayerStack === true) {
+        if (next) applyWcvOverlay(true, lastPanelState.tabKey, { forceModal: true, focus: false });
+        else applyWcvOverlay(false, lastPanelState.tabKey);
+      }
     }
 
     function computeConversationStatus(cid, panel) {
@@ -860,6 +901,7 @@
 
     function clearWindowDrag() {
       dockDragging = false;
+      setDragModalLock(false);
       if (dragRafId) {
         try {
           if (typeof win?.cancelAnimationFrame === 'function') win.cancelAnimationFrame(dragRafId);
@@ -1014,6 +1056,7 @@
         if (!moved) {
           moved = true;
           dockDragging = true;
+          setDragModalLock(true);
         }
         latestLeft = Math.round(clampNum(startLeft + dx, minLeft, maxLeft));
         latestBottom = Math.round(clampNum(startBottom - dy, minBottom, maxBottom));
@@ -1047,6 +1090,7 @@
       e.preventDefault?.();
       e.stopPropagation?.();
       clearWindowDrag();
+      setDragModalLock(true);
       const startX = Number(e.clientX || 0);
       const startY = Number(e.clientY || 0);
       const start = computeWindowFrameMetrics('normal');
@@ -1121,6 +1165,7 @@
       e.preventDefault?.();
       e.stopPropagation?.();
       clearWindowDrag();
+      setDragModalLock(true);
       const startX = Number(e.clientX || 0);
       const startY = Number(e.clientY || 0);
       const start = computeWindowFrameMetrics('normal');
@@ -1294,7 +1339,7 @@
         .agy-bc-bottom-pill{display:inline-flex;align-items:center;gap:8px;height:100%;padding:0 6px 0 0;border:0;background:transparent;color:var(--foreground);font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;white-space:nowrap;outline:none}
         .agy-bc-bottom-expand{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border:0;border-radius:9999px;background:transparent;color:var(--muted-foreground);cursor:pointer;outline:none;transition:background-color 120ms ease,color 120ms ease}
         .agy-bc-bottom-expand:hover,.agy-bc-bottom-expand:focus-visible{background:color-mix(in srgb,var(--foreground) 8%,transparent);color:var(--foreground)}
-        .agy-bc-win{position:fixed;z-index:2147482910;-webkit-app-region:no-drag;app-region:no-drag;display:flex;flex-direction:column;border-radius:16px;border:1px solid var(--border,rgba(0,0,0,.12));background:var(--card,var(--background,#fff));color:var(--foreground);box-shadow:0 18px 48px rgba(0,0,0,.18),0 2px 8px rgba(0,0,0,.08);overflow:hidden;box-sizing:border-box;contain:layout style;animation:agy-bc-rise 140ms cubic-bezier(.16,1,.3,1) backwards}
+        .agy-bc-win{position:fixed;z-index:2147482910;pointer-events:auto;-webkit-app-region:no-drag;app-region:no-drag;display:flex;flex-direction:column;border-radius:16px;border:1px solid var(--border,rgba(0,0,0,.12));background:var(--card,var(--background,#fff));color:var(--foreground);box-shadow:0 18px 48px rgba(0,0,0,.18),0 2px 8px rgba(0,0,0,.08);overflow:hidden;box-sizing:border-box;contain:layout style;animation:agy-bc-rise 140ms cubic-bezier(.16,1,.3,1) backwards}
         .agy-bc-win[data-dragging="true"],.agy-bc-dock[data-dragging="true"]{animation:none!important;transition:none!important;will-change:transform}
         html.dark .agy-bc-win{box-shadow:0 22px 58px rgba(0,0,0,.62)}
         .agy-bc-win[data-mode="maximized"]{border-radius:12px}
@@ -1361,6 +1406,8 @@
         .agy-bc-win[data-mode="normal"] .agy-bc-resize[data-dir="nw"]::after{content:"";position:absolute;top:5px;left:5px;width:6px;height:6px;border-top:1.5px solid color-mix(in srgb,var(--muted-foreground) 45%,transparent);border-left:1.5px solid color-mix(in srgb,var(--muted-foreground) 45%,transparent);border-top-left-radius:2px}
         .agy-bc-kbd{font-size:10.5px;font-weight:500;color:var(--muted-foreground);opacity:.72;padding-left:2px}
         .agy-bc-backdrop{position:fixed;inset:0;z-index:2147482900;background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;-webkit-app-region:no-drag;app-region:no-drag}
+        .agy-bc-backdrop[data-passthrough="true"]{pointer-events:none}
+        .agy-bc-backdrop[data-passthrough="true"][data-dragging="true"]{pointer-events:auto}
         .agy-bc-dock{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);width:min(580px,calc(100vw - 32px));max-width:calc(100vw - 24px);display:flex;flex-direction:column;gap:7px;box-sizing:border-box;pointer-events:none;-webkit-app-region:no-drag;app-region:no-drag}
         .agy-bc-dock > *{pointer-events:auto}
         .agy-bc-stack-pill{border-radius:14px;border:1px solid var(--border,rgba(0,0,0,.1));background:var(--card,var(--background,#fff));color:var(--foreground);box-shadow:0 4px 16px rgba(0,0,0,.09);animation:agy-bc-rise 130ms cubic-bezier(.16,1,.3,1) both}
@@ -1484,7 +1531,7 @@
           void refreshSnapshotAsync(latest.cascadeId);
         }
       }
-      applyWcvOverlay(true, latest.tabKey);
+      applyWcvOverlay(true, latest.tabKey, { forceModal: false, focus: !auto });
       reconcileUi();
       emitUi();
     }
@@ -2732,9 +2779,12 @@
       } : undefined;
       const entries = snapshot?.entries || [];
 
+      const isPassThrough = getWcvBrowser()?.isThreeLayerStack === true;
       return h('div', {
         className: 'agy-bc-backdrop',
         'data-testid': 'agy-browser-composer-backdrop',
+        'data-passthrough': isPassThrough ? 'true' : undefined,
+        'data-dragging': dragModalLocked ? 'true' : undefined,
         onClick: e => {
           if (e?.target === e?.currentTarget) {
             if (Date.now() < suppressNextBackdropClickUntil) return;
@@ -2751,6 +2801,7 @@
             'data-mode': windowMode,
             'data-testid': 'agy-browser-chat-window',
             style: winStyle,
+            onPointerDown: focusHubIfNeeded,
             onClick: e => e?.stopPropagation?.()
           },
             windowMode === 'normal' && ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'].map(dir => h('div', {
@@ -2859,6 +2910,7 @@
           : h('div', {
             className: 'agy-bc-dock',
             style: dockStyle || undefined,
+            onPointerDown: focusHubIfNeeded,
             onClick: e => e?.stopPropagation?.()
           },
             ...renderComposerStacks(true),
@@ -3001,7 +3053,7 @@
       maybeAutoOpen(next, cid);
 
       if (panelOpen) {
-        applyWcvOverlay(true, next.tabKey);
+        applyWcvOverlay(true, next.tabKey, { forceModal: dragModalLocked, focus: false });
       }
       mountTrigger();
       mountBottomPill();
