@@ -40,14 +40,14 @@ export const MODULE_CATALOG = Object.freeze([
       'copySessionMarkdown', 'messageEdit', 'inlineImages', 'goalBar', 'prefixLock',
       'stageUpdates', 'efficientIO', 'pragmaticCoding', 'effortSlider',
       'effortMemory', 'codeBlockFold', 'railHoverOutline', 'inlineStepDiff',
-      'omniViewer', 'linkTarget', 'quickContextMenu', 'contextLimit',
+      'omniViewer', 'linkTarget', 'quickContextMenu', 'browserFloatingComposer', 'browserFloatingAutoOpen', 'contextLimit',
       'betaThinkingTranslate', 'betaActivityTranslate', 'betaThinkingEngine', 'betaThinkingDisplay', 'betaThinkingTrigger',
       'betaComposerPredict', 'betaAiModel', 'betaAiTranslateModel', 'betaAiPredictModel',
       'longPasteMode', 'longPasteThreshold', 'docCompact', 'docCompactInlineChars', 'hdImagePaste',
       'chatModeBeta', 'homeStudio'
     ]),
     clientHelpers: Object.freeze([]),
-    clientScripts: Object.freeze(['native-inline-images.js', 'prism-workbench.js', 'native-chat-tree.js', 'native-beta-ai.js', 'native-long-paste.js', 'native-hd-image-paste.js']),
+    clientScripts: Object.freeze(['native-inline-images.js', 'prism-workbench.js', 'native-chat-tree.js', 'native-beta-ai.js', 'native-long-paste.js', 'native-hd-image-paste.js', 'native-browser-composer.js']),
     dataFiles: Object.freeze(['chat-flow-tree.json', 'goals.json', 'ai-providers.json', 'thinking-translate-cache.json', 'hd-paste'])
   }),
   Object.freeze({

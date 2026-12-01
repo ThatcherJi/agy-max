@@ -1650,3 +1650,54 @@ test('attachConversationToComposer resolves commonSchemas and preserves existing
   assert.equal(children[0].data.uri, 'file:///workspace/README.md');
   fallbackEnv.adapter.dispose();
 });
+
+test('conversationSnapshotSync and fetchConversationSnapshot normalize full chat steps', async () => {
+  const cascadeId = 'main-snap-1';
+  const steps = [
+    { step: { case: 'userInput', value: { items: [{ chunk: { case: 'text', value: '检查分支状态' } }], media: [{ description: 'screen.png', mimeType: 'image/png' }] } }, status: 3 },
+    { step: { case: 'callTool', value: {} }, metadata: { toolCall: { name: 'update_focus', argumentsJson: '{"focus":"Checking git"}' } }, status: 3 },
+    { step: { case: 'plannerResponse', value: { thinking: '先查看 git status', response: '正在检查工作区', toolCalls: [{ id: 't1', name: 'run_command' }] } }, status: 3 },
+    { step: { case: 'runCommand', value: { commandLine: 'git status -sb', combinedOutput: { full: '## main\nnothing to commit' } } }, metadata: { toolCall: { name: 'run_command', argumentsJson: '{"CommandLine":"git status -sb"}' } }, status: 3 },
+    { step: { case: 'plannerResponse', value: { modifiedResponse: '工作区已干净。\n```sh\ngit status\n```' } }, status: 3 }
+  ];
+  const agentState = { conversationId: cascadeId, status: 1, trajectorySlice: { stepsInSlice: steps } };
+  const inputEl = {
+    __reactFiber$mock: {
+      tag: 10,
+      memoizedProps: { value: { cascadeContext: { state: { agentStateProvider: { getState: () => agentState } } } } },
+      return: {
+        tag: 10,
+        memoizedProps: { value: { forkConversation: async () => ({}), getCascadeTrajectory: async () => ({ status: 1, trajectory: { steps } }) } },
+        return: null
+      }
+    }
+  };
+  let queryMode = 'mounted';
+  const rootWrapper = { firstElementChild: inputEl };
+  const context = vm.createContext({
+    document: {
+      querySelector: sel => (queryMode === 'mounted' && sel.includes('Message input') ? inputEl : (sel === '#root' ? rootWrapper : null)),
+      querySelectorAll: sel => (queryMode === 'mounted' && sel.includes('Message input') ? [inputEl] : [])
+    },
+    __agyNativeBindings: { names: { resolve: 'sjc', segment: 'Yyc', menu: 'lHc' } },
+    I: {},
+    Wb: (_, data) => data,
+    tc: (_, v) => v
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const adapter = context.__agyNativeAdapter;
+
+  const syncSnap = adapter.conversationSnapshotSync(cascadeId);
+  assert.equal(syncSnap.source, 'agentState');
+  assert.deepEqual(JSON.parse(JSON.stringify(syncSnap.entries.map(e => e.kind))), ['user', 'thinking', 'assistant', 'tool', 'assistant']);
+  assert.equal(syncSnap.entries[0].media.length, 1);
+  assert.equal(syncSnap.entries[3].target, 'git status -sb');
+  assert.ok(syncSnap.entries[3].output.includes('nothing to commit'));
+
+  // Simulate maximized browser unmounting conversation DOM -> async trajectory fallback succeeds!
+  queryMode = 'unmounted';
+  const asyncSnap = await adapter.fetchConversationSnapshot(cascadeId);
+  assert.equal(asyncSnap.source, 'trajectory');
+  assert.equal(asyncSnap.entries.length, 5);
+  adapter.dispose();
+});

@@ -6,5 +6,5 @@
   "displayName": { "zh-CN": "对话交互增强", "en": "Chat Flow Enhancements" },
   "serverEntry": "./service.mjs",
   "settingsSchema": "./settings.mjs",
-  "clientScripts": ["native-inline-images.js", "prism-workbench.js", "native-chat-tree.js", "native-beta-ai.js", "native-long-paste.js", "native-hd-image-paste.js"]
+  "clientScripts": ["native-inline-images.js", "prism-workbench.js", "native-chat-tree.js", "native-beta-ai.js", "native-long-paste.js", "native-hd-image-paste.js", "native-browser-composer.js"]
 }

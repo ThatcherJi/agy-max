@@ -22,6 +22,8 @@ export const CHAT_FLOW_DEFAULTS = Object.freeze({
   omniViewer: false,
   linkTarget: 'builtin',
   quickContextMenu: false,
+  browserFloatingComposer: true,
+  browserFloatingAutoOpen: true,
   contextLimit: 0,
   betaThinkingTranslate: false,
   betaActivityTranslate: false,
