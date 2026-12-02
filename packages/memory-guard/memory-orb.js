@@ -105,6 +105,14 @@
     let targetLevel = 0.32;
     let displayLevel = 0.32;
     let rafId = 0;
+    let lastWaveKey = '';
+    let lastPopoverKey = '';
+    let lastOrbAccent = '';
+    let lastDockAccent = '';
+
+    const setText = (el, val) => { if (el && el.textContent !== val) el.textContent = val; };
+    const setAttr = (el, k, val) => { if (el && el.getAttribute?.(k) !== val) el.setAttribute?.(k, val); };
+    const setDisplay = (el, val) => { if (el?.style && el.style.display !== val) el.style.display = val; };
 
     let styleEl = null;
     let orbRoot = null;
@@ -357,6 +365,7 @@
       orbRoot = doc.createElement('div');
       orbRoot.className = 'agy-mem-orb-anchor';
       orbRoot.dataset.testid = 'agy-memory-orb';
+      orbRoot.setAttribute('data-agy-powertools-root', 'memory-guard');
       orbRoot.setAttribute('data-dock', pos.dock);
       orbRoot.setAttribute('data-open', 'false');
       orbRoot.setAttribute('data-boosting', 'false');
@@ -429,6 +438,7 @@
       toastEl = doc.createElement('div');
       toastEl.className = 'agy-mem-toast';
       toastEl.dataset.testid = 'agy-memory-toast';
+      toastEl.setAttribute('data-agy-powertools-root', 'memory-guard');
       toastDotEl = doc.createElement('span');
       toastDotEl.style.cssText = 'width:8px;height:8px;border-radius:9999px;flex:none;background:#10b981';
       toastTextEl = doc.createElement('span');
@@ -439,6 +449,7 @@
       popoverEl = doc.createElement('div');
       popoverEl.className = 'agy-mem-popover';
       popoverEl.dataset.testid = 'agy-memory-popover';
+      popoverEl.setAttribute('data-agy-powertools-root', 'memory-guard');
       popoverEl.style.display = 'none';
       doc.body.appendChild(popoverEl);
 
@@ -524,7 +535,7 @@
       if (!doc?.querySelector) return;
       const stripRight = doc.querySelector('.agy-composer-under-right');
       if (!show || !stripRight) {
-        if (dockPillBtn) dockPillBtn.style.display = 'none';
+        if (dockPillBtn) setDisplay(dockPillBtn, 'none');
         return;
       }
       ensureOrbDom();
@@ -533,6 +544,7 @@
         dockPillBtn.type = 'button';
         dockPillBtn.className = 'agy-mem-dock-pill';
         dockPillBtn.dataset.testid = 'agy-memory-dock-pill';
+        dockPillBtn.setAttribute('data-agy-powertools-root', 'memory-guard');
         dockDotEl = doc.createElement('span');
         dockDotEl.style.cssText = 'width:7px;height:7px;border-radius:9999px;flex:none;background:#10b981';
         dockLabelEl = doc.createElement('span');
@@ -553,17 +565,16 @@
       if (dockPillBtn.parentElement !== stripRight) {
         stripRight.insertBefore(dockPillBtn, stripRight.firstChild);
       }
-      dockPillBtn.style.display = 'inline-flex';
+      setDisplay(dockPillBtn, 'inline-flex');
     }
 
     function renderPopoverDom() {
       if (!popoverEl) return;
       if (!popoverOpen) {
-        popoverEl.style.display = 'none';
+        setDisplay(popoverEl, 'none');
+        lastPopoverKey = '';
         return;
       }
-      popoverEl.style.display = 'flex';
-      popoverEl.textContent = '';
 
       const opts = env.options?.() || {};
       const snap = snapshot;
@@ -571,6 +582,24 @@
       const totalMb = Number(snap?.totalMb) || 0;
       const orphansCount = snap?.orphans?.length || 0;
       const isTurnBusy = Boolean(env.isTurnRunning?.());
+      const popKey = [
+        snap?.updatedAtMs || 0,
+        totalMb,
+        orphansCount,
+        Number(snap?.lsMb) || 0,
+        Number(snap?.lsCooldownRemainingMs) || 0,
+        snap?.canRestartLs ? 1 : 0,
+        boosting ? 1 : 0,
+        restartingLs ? 1 : 0,
+        isTurnBusy ? 1 : 0,
+        opts.memoryEcoCss ? 1 : 0,
+        opts.language || '',
+        opts.memoryOrbUnit || ''
+      ].join('|');
+      if (popoverEl.style.display === 'flex' && lastPopoverKey === popKey) return;
+      lastPopoverKey = popKey;
+      popoverEl.style.display = 'flex';
+      popoverEl.textContent = '';
 
       // Header
       const head = doc.createElement('div');
@@ -721,8 +750,10 @@
       const opts = env.options?.() || {};
 
       if (active && opts.memoryEcoCss) {
-        doc.documentElement.setAttribute?.('data-agy-memory-eco', '');
-      } else {
+        if (!doc.documentElement.hasAttribute?.('data-agy-memory-eco')) {
+          doc.documentElement.setAttribute?.('data-agy-memory-eco', '');
+        }
+      } else if (doc.documentElement.hasAttribute?.('data-agy-memory-eco') !== false) {
         doc.documentElement.removeAttribute?.('data-agy-memory-eco');
       }
 
@@ -732,10 +763,12 @@
       const wantDock = showOrbFeature && opts.memoryOrbMode === 'dock';
 
       if (!wantFloat && !wantDock) {
-        if (orbRoot) orbRoot.style.display = 'none';
-        if (dockPillBtn) dockPillBtn.style.display = 'none';
-        if (popoverEl) popoverEl.style.display = 'none';
+        if (orbRoot) setDisplay(orbRoot, 'none');
+        if (dockPillBtn) setDisplay(dockPillBtn, 'none');
+        if (popoverEl) setDisplay(popoverEl, 'none');
         popoverOpen = false;
+        lastWaveKey = '';
+        lastPopoverKey = '';
         return;
       }
 
@@ -747,51 +780,67 @@
       targetLevel = snapshot ? Math.min(0.9, Math.max(0.18, totalMb / DEFAULT_HEALTHY_CAP_MB)) : 0.25;
 
       if (orbRoot) {
-        orbRoot.style.setProperty?.('--agy-orb-accent', tone.color);
-        orbRoot.style.display = wantFloat ? 'block' : 'none';
-        orbRoot.setAttribute('data-open', String(popoverOpen));
-        orbRoot.setAttribute('data-boosting', String(boosting));
+        if (lastOrbAccent !== tone.color) {
+          orbRoot.style.setProperty?.('--agy-orb-accent', tone.color);
+          lastOrbAccent = tone.color;
+        }
+        setDisplay(orbRoot, wantFloat ? 'block' : 'none');
+        setAttr(orbRoot, 'data-open', String(popoverOpen));
+        setAttr(orbRoot, 'data-boosting', String(boosting));
       }
       if (orbShell) {
-        orbShell.title = uiText(
+        const nextTitle = uiText(
           '单击：一键无损加速 / 拖拽：靠边吸附 / 右键：内存体检卡',
           'Click: Safe Boost / Drag: Snap to edge / Right-click: Details'
         );
+        if (orbShell.title !== nextTitle) orbShell.title = nextTitle;
       }
-      if (orbMainVal) {
-        orbMainVal.textContent = boosting ? uiText('清理', 'Clean') : readout;
-      }
-      if (orbSubVal) {
-        orbSubVal.textContent = boosting
+      setText(orbMainVal, boosting ? uiText('清理', 'Clean') : readout);
+      setText(
+        orbSubVal,
+        boosting
           ? '...'
-          : (orphansCount > 0 ? uiText(`${orphansCount}残留`, `${orphansCount} orph`) : tone.label);
-      }
+          : (orphansCount > 0 ? uiText(`${orphansCount}残留`, `${orphansCount} orph`) : tone.label)
+      );
       if (orbBadge) {
         if (orphansCount > 0) {
-          orbBadge.textContent = String(orphansCount);
-          orbBadge.style.display = 'block';
+          setText(orbBadge, String(orphansCount));
+          setDisplay(orbBadge, 'block');
         } else {
-          orbBadge.style.display = 'none';
+          setDisplay(orbBadge, 'none');
         }
       }
 
       ensureDockPillMounted(wantDock);
       if (dockPillBtn && wantDock) {
-        dockPillBtn.style.setProperty?.('--agy-orb-accent', tone.color);
-        if (dockDotEl) dockDotEl.style.background = tone.color;
-        if (dockLabelEl) dockLabelEl.textContent = boosting ? uiText('清理中...', 'Cleaning...') : readout;
+        if (lastDockAccent !== tone.color) {
+          dockPillBtn.style.setProperty?.('--agy-orb-accent', tone.color);
+          lastDockAccent = tone.color;
+        }
+        if (dockDotEl?.style && dockDotEl.style.background !== tone.color) {
+          dockDotEl.style.background = tone.color;
+        }
+        setText(dockLabelEl, boosting ? uiText('清理中...', 'Cleaning...') : readout);
         if (dockBadgeEl) {
           if (orphansCount > 0) {
-            dockBadgeEl.textContent = String(orphansCount);
-            dockBadgeEl.style.display = 'inline-block';
+            setText(dockBadgeEl, String(orphansCount));
+            setDisplay(dockBadgeEl, 'inline-block');
           } else {
-            dockBadgeEl.style.display = 'none';
+            setDisplay(dockBadgeEl, 'none');
           }
         }
       }
 
       renderPopoverDom();
-      if (wantFloat) wakeWave(1.3);
+      const waveKey = `${tone.color}|${targetLevel.toFixed(3)}|${boosting ? 1 : 0}`;
+      if (wantFloat) {
+        if (waveKey !== lastWaveKey) {
+          lastWaveKey = waveKey;
+          wakeWave(1.3);
+        }
+      } else {
+        lastWaveKey = '';
+      }
     }
 
     async function refreshSnapshot(force = false) {
@@ -1267,6 +1316,10 @@
         popoverEl = null;
         dockPillBtn = null;
         styleEl = null;
+        lastWaveKey = '';
+        lastPopoverKey = '';
+        lastOrbAccent = '';
+        lastDockAccent = '';
       }
     };
   };
