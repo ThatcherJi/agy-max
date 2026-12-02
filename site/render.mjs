@@ -423,7 +423,7 @@ export function renderPage({ locale, version, assetPrefix }) {
       <div class="container hero-copy">
         <div class="hero-pill">
           <span class="hero-pill-dot"></span>
-          <span>${esc(c.hero.badge)}</span>
+          <span>${esc(versionLabel)} | ${esc(c.hero.badge)}</span>
           <span class="sep-bar" aria-hidden="true"></span>
           <span class="muted">${esc(c.hero.badgeNote)}</span>
         </div>

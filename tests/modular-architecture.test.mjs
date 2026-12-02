@@ -209,6 +209,7 @@ test('Scheme C dev-local directory takes priority and v1.4.x upgrade keeps the o
     assert.equal(registry.isActive('telemetry'), true);
     assert.equal(byId.get('optics').active, true);
     assert.equal(byId.get('optics').source, 'dev-local');
+    assert.equal(byId.get('optics').installedVersion, '1.4.1');
     assert.equal(byId.get('optics').localPath, devOpticsDir);
 
     const devSrc = nativeSource('https://127.0.0.1:5000', [], {
@@ -249,7 +250,7 @@ test('ModulesCenter UI renders active/inactive cards, dev-local badges, and hide
   const h = R.createElement;
   const activeSet = new Set(['telemetry', 'chat-flow', 'workspace-nav', 'i18n']);
   const mockCatalog = [
-    { id: 'telemetry', active: true, source: 'store', bytes: 51000, displayName: { 'zh-CN': '统计与额度' }, description: { 'zh-CN': '统计说明' } },
+    { id: 'telemetry', active: true, source: 'store', installedVersion: PKG_VERSION, bytes: 51000, displayName: { 'zh-CN': '统计与额度' }, description: { 'zh-CN': '统计说明' } },
     { id: 'optics', active: false, source: 'none', bytes: 0, hasSavedData: true, displayName: { 'zh-CN': '界面与光学' }, description: { 'zh-CN': '光学说明' } },
     { id: 'ssh-remote', active: true, source: 'dev-local', localPath: '/dev/agy-ssh-remote', bytes: 32000, displayName: { 'zh-CN': 'SSH 远端工程' }, description: { 'zh-CN': 'SSH 说明' } }
   ];
@@ -301,6 +302,8 @@ test('ModulesCenter UI renders active/inactive cards, dev-local badges, and hide
 
   hookIdx = 0; stateSlots = [];
   const modHtml = renderTree(h(panels.ModulesCenter));
+  assert.ok(modHtml.includes(`telemetry v${PKG_VERSION}`));
+  assert.ok(!modHtml.includes('optics v'));
   assert.ok(modHtml.includes('agy-module-card-optics'));
   assert.ok(modHtml.includes('agy-module-install-optics'));
   assert.ok(modHtml.includes('未加载 (已保留配置)'));

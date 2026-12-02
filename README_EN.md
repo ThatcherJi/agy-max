@@ -2,7 +2,7 @@
   <img src="assets/logo.svg" width="72" height="72" alt="Antigravity Max Logo" />
   <h1>Antigravity Max (<code>agy-max</code>)</h1>
   <p><strong>All-in-one flagship native workbench for Antigravity 2.0 — fully adapted for the latest Antigravity (2.35.1+)</strong></p>
-  <p>Modular (1 core + 8 modules, install only what you use) / Built-in <code>agy-fast</code> accelerator (toggleable anytime) / Native Side Panel File Tree / Codex-style workflow suite &amp; PowerSlider / AI thinking translation &amp; intent prediction / Dual-ring quota &amp; 53-week dashboard / Multilingual UI / Optional: Prism optics, multi-account switcher, no-TUN proxy, single-window SSH projects</p>
+  <p>Modular (1 core + 9 modules, install only what you use) / Built-in <code>agy-fast</code> accelerator (toggleable anytime) / Native Side Panel File Tree / Codex-style workflow suite &amp; PowerSlider / AI thinking translation &amp; intent prediction / Dual-ring quota &amp; 53-week dashboard / Multilingual UI / Optional: Prism optics, multi-account switcher, no-TUN proxy</p>
   <!-- plugin-badges:start -->
   <p>
     <a href="https://github.com/wangbingnan136/agy-max/releases"><img src="https://img.shields.io/github/v/release/wangbingnan136/agy-max?label=Release&color=4f46e5" height="20" alt="Release" /></a>
@@ -61,7 +61,7 @@ A common question is whether installing this plugin could get a Google account b
 | **[INK-Q/agy-fast](https://github.com/INK-Q/agy-fast)** | **Built-in default accelerator**: Bundles `batch_search`, `apply_edits`, `quick_outline`, `read_slices`, `run_checks`, and `SessionStart` workspace snapshots to cut LLM round trips and token usage | MIT License (enabled by default; toggle off anytime in **Antigravity Max -> Settings -> Conversation enhancements**) |
 | **[imhanjie/agy-theme-pure](https://github.com/imhanjie/agy-theme-pure)** | **Native polish &amp; runtime patterns**: CDP `Fetch` in-memory `/main.js` hook for OS context-menu i18n, `Codex` / `Claude Code` `light-dark()` palettes &amp; font smoothing, live `contextWindowUsage.tokenGroups` breakdown, 12s plain cold-start reopen guard, Korean (`ko`) catalog, native Settings portal, and SQLite WAL `immutable=1` fallback | MIT License |
 
-On top of these foundations, `Antigravity Max` adds an **under-card Git &amp; telemetry status strip, inline dual-ring quota &amp; wavy breakdown popover, 1:1 Codex spring-physics PowerSlider, AI thinking/step translation &amp; ghost-text intent prediction, long-paste file attachments, millisecond local + SSH full-text session search (`Cmd+Opt+F`), active-sessions bell &amp; sidebar `Priority` view, persistent `/goal` tracker, single-window SSH projects, full tool-chain Markdown export, and external editor `line:col` jump**. Thanks also to the [LINUX DO](https://linux.do) community for tooling discussions and open-source ecosystem inspiration.
+On top of these foundations, `Antigravity Max` adds an **under-card Git &amp; telemetry status strip, inline dual-ring quota &amp; wavy breakdown popover, 1:1 Codex spring-physics PowerSlider, AI thinking/step translation &amp; ghost-text intent prediction, long-paste file attachments, millisecond local + SSH full-text session search (`Cmd+Opt+F`), active-sessions bell &amp; sidebar `Priority` view, persistent `/goal` tracker, top-bar SSH server tabs, full tool-chain Markdown export, and external editor `line:col` jump**. Thanks also to the [LINUX DO](https://linux.do) community for tooling discussions and open-source ecosystem inspiration.
 
 ---
 
@@ -130,11 +130,11 @@ On top of these foundations, `Antigravity Max` adds an **under-card Git &amp; te
 
 ## Features
 
-Four everyday modules are installed by default and work out of the box; the other four optional modules can be installed or removed anytime from **Antigravity Max -> Modules**. Modules you skip are never loaded, use no memory, and add no settings.
+Six modules are installed by default. The three optional modules are Interface & Optics, Multi-Account Switcher and Standalone Proxy. Manage them under **Antigravity Max → Modules**.
 
 ### Core
 
-- **Modular (1 core + 8 modules)**: All modules share one lightweight core and a single debugging connection. Installs download from the GitHub release with SHA-256 verification and fall back to the offline copy bundled in the package; uninstalling either keeps a module's settings (restored when you reinstall) or purges them, and purging also deletes that module's saved account credentials, SSH passwords, and AI provider API keys from the OS keychain. Upgrading from v1.4.x keeps the optional modules you were using. Developers can drop a standalone package into `~/.gemini/config/plugins/agy-<module>` to mount it first in Dev-Local mode.
+- **Modular (1 core + 9 modules)**: All modules share one lightweight core and a single debugging connection. Installs download from the GitHub release with SHA-256 verification and fall back to the offline copy bundled in the package; uninstalling either keeps a module's settings (restored when you reinstall) or purges them, and purging also deletes that module's saved account credentials, SSH passwords, and AI provider API keys from the OS keychain. Upgrading from v1.4.x keeps the optional modules you were using. Developers can drop a standalone package into `~/.gemini/config/plugins/agy-<module>` to mount it first in Dev-Local mode.
 - **Fully adapted for the latest Antigravity (`2.35.1+`)**: Seamlessly aligned with the newest client sidebar pinning internals, router transition lifecycle, and native `sidePanelV2` architecture with zero cold-start white-screen issues; includes Windows + WSL2 (NAT / Mirrored) compatibility support.
 - **Built-in `agy-fast` accelerator (on by default, toggleable anytime)**: Automatically deploys and enables bundled `agy-fast` (batched search, symbol outlines, atomic multi-file edits, concurrent checks, and startup snapshots) with zero extra setup; turn it off anytime in `Settings -> Conversation enhancements -> Built-in agy-fast accelerator` while preserving any custom `*.local.md` rules.
 - **One-click in-app updates**: Check for updates, read the release notes, and auto-update from `Settings -> Updates` (falling back to the Releases Atom feed when the GitHub API rate-limits); packages are SHA-256 verified and roll back automatically if startup fails.
@@ -146,13 +146,14 @@ Four everyday modules are installed by default and work out of the box; the othe
 - **Workspace & Navigation: Codex-style workflow suite**: Millisecond full-text search across local and SSH transcripts (`Cmd+Opt+F` / `Ctrl+Alt+F` jumping straight to matched turns with one-click code/command copy), an active-sessions bell next to the titlebar conversation picker with a persisted sidebar `Priority` running/unread list, one-click archived chats manager, project pinning, and a non-locking composer Git status &amp; read-only Unified Diff pill (`+X / -Y`).
 - **Workspace & Navigation: native Side Panel File Tree and external editor jump**: Integrates a **File Tree** entry and persistent tab right inside Antigravity's native right Side Panel (filter project files, preview code / images / `.ipynb` notebooks, edit text files in place and save with `Cmd+S`, or pick and mount recent folders when no workspace is linked); right-click file links or File Tree rows to attach to chat, jump to exact `line:col` anchors in `Cursor` / `VS Code` / `Windsurf` / `Zed` / `Kiro` (falling back to the system text editor when none is installed), reveal in folder, or copy paths (including Windows LAN NAS / SMB shares).
 - **Localization & Marketplace i18n**: Localizes panels, common menus, permission dialogs, model descriptions, settings, and Swarm iframes in five languages, and translates English marketplace descriptions with a local cache, while leaving chat messages and code blocks untouched.
+- **Memory Booster & Guard** shows process memory usage and can clean up orphan processes and idle conversation caches.
+- **Top-Bar SSH Server Tabs** switch between native local and remote windows. Use **+ SSH** to connect and pin a host. Closing a tab keeps its remote service running.
 
 ### Optional modules (not installed by default)
 
 - **Interface & Optics: Prism optics**: Four light/dark optical palettes, one-click scene presets (`Native` / `Ultra` / `Focus` / `Eco`), accent and corner styles, code fonts, liquid vial context indicator, stream ink and conversation aura, smooth caret, pixel mascots, and user bubble tints (see [docs/PRISM_COMPATIBILITY.md](docs/PRISM_COMPATIBILITY.md)).
 - **Multi-Account Switcher**: OS keyring isolation of multiple Google accounts across Windows, macOS, Linux, and WSL2, with a sidebar quick switcher, ownership checks, and optional auto-switch on depletion.
 - **Standalone Proxy (No-TUN)**: Per-app HTTP/SOCKS5 proxy injection without a global TUN, with connectivity testing and optional `GODEBUG=http2client=0` to ease idle disconnects.
-- **SSH Projects: single-window remote projects**: Add an SSH server under Create Project -> Remote -> `+ Add Resource`; remote projects sit next to local ones in the same window and the local AI works on the server directly (read/edit/search, remote terminal, detached long-running jobs, remote File Tree and Git diffs, cross-machine transfers). Paste `ssh -p 2222 user@host` to auto-fill `user@host:2222` (appended passwords are discarded), and a remote execution boundary hook keeps the AI from running commands on your local machine by mistake.
 
 ---
 
@@ -172,13 +173,13 @@ See [Agent installation guide](docs/INSTALL_AGENT.md) for details.
 
 ### Upgrading from v1.4.4 or earlier: one-line prompt
 
-To upgrade from v1.4.4 or earlier to v1.4.5, download the release ZIP, extract it and install over your current copy once. Older updaters cannot validate the new document component. You can paste the following prompt into your agent.
+To upgrade from v1.4.4 or earlier to v1.4.6, download the release ZIP, extract it and install over your current copy once. Older updaters cannot validate the bundled document component. Users on v1.4.5 can use the in-app update. You can paste the following prompt into your agent.
 
 ```text
 Please upgrade Antigravity Max to the latest version (https://github.com/wangbingnan136/agy-max): download the latest ZIP from Releases and extract it, read docs/INSTALL_AGENT.md in the repository first, then install over the existing copy with the unified installer. Do NOT uninstall first. Keep my existing chats, settings, accounts and SSH projects, and don't close my active window. When done, verify the installed version matches the latest Release, then remind me to fully quit and reopen Antigravity.
 ```
 
-**Install over the existing copy. Do not uninstall first.** Uninstalling deletes your settings, so the new version can no longer tell you are an existing user and won't reinstall the optional modules you used (SSH, Multi-Account, and so on). After this one upgrade, later versions update in-app with one click.
+**Install over the existing copy. Do not uninstall first.** Uninstalling deletes your settings, so the new version can no longer tell you are an existing user and won't reinstall the optional modules you used (such as Multi-Account). After this one upgrade, later versions update in-app with one click.
 
 ### Option 2: Command line
 
@@ -194,12 +195,12 @@ sh ./install.sh
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Restart Antigravity once you finish your current task, open the right Side Panel, and pick **Antigravity Max** under **Plugins**. A fresh install starts with the 4 everyday modules; install Interface & Optics, Multi-Account, Proxy, and SSH Projects from the **Modules** tab when you need them. On macOS, `~/Applications/Antigravity (Max).app` is generated with the native icon so you can drag it into your Dock.
+Restart Antigravity once you finish your current task, open the right Side Panel, and pick **Antigravity Max** under **Plugins**. A fresh install starts with six modules. Install Interface & Optics, Multi-Account or Proxy from the **Modules** tab when you need them. On macOS, `~/Applications/Antigravity (Max).app` is generated with the native icon so you can drag it into your Dock.
 
 ### Updates and uninstall
 
 - **In-app updates**: Go to **Antigravity Max -> Settings -> Updates** and click **Check for updates** or **Auto update**. Packages are SHA-256 verified and roll back automatically if startup fails.
-- **Existing installations**: To upgrade from v1.4.4 or earlier to v1.4.5, download the release ZIP, extract it and install over your current copy once. Older updaters cannot validate the new document component. Keeping the existing installation preserves settings and module choices.
+- **Existing installations**: To upgrade from v1.4.4 or earlier to v1.4.6, download the release ZIP, extract it and install over your current copy once. Older updaters cannot validate the bundled document component. Users on v1.4.5 can use the in-app update. Keeping the existing installation preserves settings and module choices.
 - **Installing or removing modules**: Open **Antigravity Max -> Modules** and install or uninstall a module. Uninstalling keeps its settings by default; ticking "Also delete" removes the module's local settings and its credentials in the OS keychain, which cannot be undone.
 - **Uninstall**: Even without the downloaded source folder, you can run the uninstaller directly from the installed plugin directory — on Windows PowerShell run `Set-Location $HOME; powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.gemini\config\plugins\agy-max\uninstall.ps1"`, or on macOS / Linux / WSL2 run `cd "$HOME" && sh "$HOME/.gemini/config/plugins/agy-max/uninstall.sh"` (or `./uninstall.ps1` / `sh ./uninstall.sh` from a checkout), then fully quit and reopen Antigravity. Append `--keep-settings` to keep your preferences; otherwise plugin data, launcher flags, and saved OS-keychain credentials are removed while native chats, the Antigravity app binary, and standalone plugins remain untouched. See [docs/UNINSTALL.md](docs/UNINSTALL.md) for a copy-paste Agent uninstall prompt and verification checklist.
 

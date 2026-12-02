@@ -1,6 +1,6 @@
 {
   "id": "chat-flow",
-  "version": "1.4.5",
+  "version": "1.4.6",
   "coreRange": ">=1.4.5",
   "defaultInstalled": true,
   "displayName": { "zh-CN": "对话交互增强", "en": "Chat Flow Enhancements" },

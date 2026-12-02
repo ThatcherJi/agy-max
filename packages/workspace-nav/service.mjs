@@ -5,7 +5,7 @@ export async function registerModule(bus, ctx) {
   const importCoreLib = name => import(pathToFileURL(join(ctx.pluginRoot, 'lib', name)).href);
   const [
     { createPriorityStore },
-    { searchTranscripts },
+    { isValidConversationId, searchTranscripts },
     { readGitFileDiff, readGitStatus },
     { createWorkspaceExplorer },
     { readDatabase },
@@ -101,23 +101,23 @@ export async function registerModule(bus, ctx) {
     return readLocalFileForAttach(request.uri);
   });
 
+  function gitWorkspaceUri({ workspaceUri, conversationId }) {
+    const uri = typeof workspaceUri === 'string' ? workspaceUri.trim() : '';
+    if (uri || !isValidConversationId(conversationId)) return uri;
+    return readDatabase(ctx.appDir, conversationId)?.workspaceUri || '';
+  }
+
   bus.registerRpc('workspace-nav', 'git.status', async (request, rpcCtx) => {
     if (!ctx.settings.get().gitStatusPill) return { ok: true, isRepo: false };
     if (await rpcCtx.resolveHost()) return { ok: true, isRepo: false, sshUnsupported: true };
-    let wsUri = typeof request.workspaceUri === 'string' ? request.workspaceUri.trim() : '';
-    if (!wsUri && typeof request.conversationId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(conversationId)) {
-      wsUri = readDatabase(ctx.appDir, request.conversationId)?.workspaceUri || '';
-    }
+    const wsUri = gitWorkspaceUri(request);
     return wsUri ? readGitStatus(wsUri, { force: request.force === true }) : { ok: true, isRepo: false };
   });
 
   bus.registerRpc('workspace-nav', 'git.diff', async (request, rpcCtx) => {
     if (!ctx.settings.get().gitStatusPill) throw new Error('Git 状态胶囊已关闭');
     if (await rpcCtx.resolveHost()) throw new Error('SSH 远端窗口暂不支持本地 Git 差异预览');
-    let wsUri = typeof request.workspaceUri === 'string' ? request.workspaceUri.trim() : '';
-    if (!wsUri && typeof request.conversationId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(conversationId)) {
-      wsUri = readDatabase(ctx.appDir, request.conversationId)?.workspaceUri || '';
-    }
+    const wsUri = gitWorkspaceUri(request);
     return readGitFileDiff(wsUri, request.path, { status: request.status || '' });
   });
 
