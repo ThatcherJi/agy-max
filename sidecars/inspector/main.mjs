@@ -7,6 +7,7 @@ import { serveRuntime } from '../../lib/runtime-control.mjs';
 import { installationPaths } from '../../lib/lifecycle.mjs';
 import { createSettingsStore } from '../../lib/settings.mjs';
 import { clearAutoRelaunchAttempt, configureLaunchers, hasCustomLauncher, isRemoteSshEnvironment, manualLaunchCommand, maybePromptPostUpdateRelaunch, scheduleRelaunchWithDebugPort } from '../../lib/launcher.mjs';
+import { ensureKeepAliveRelayDaemon } from '../../lib/keepalive-relay.mjs';
 import { startSidecarWebUi } from '../../lib/sidecar-ui.mjs';
 import { DEFAULT_PROXY_BYPASS } from '../../lib/proxy.mjs';
 import { checkForUpdates } from '../../lib/updates.mjs';
@@ -34,6 +35,12 @@ if (isMain()) {
   const paths = installationPaths();
   const settings = createSettingsStore();
   const remoteSsh = isRemoteSshEnvironment();
+  if (!remoteSsh) {
+    const bootSettings = settings.get();
+    if (bootSettings.enabled !== false && (bootSettings.cacheKeepAlive === true || Boolean(process.env.AGY_KEEPALIVE_RELAY_URL))) {
+      void ensureKeepAliveRelayDaemon({ dataDir: paths.data, env: process.env }).catch(() => {});
+    }
+  }
   let missingPortPolls = 0, shortcutsHealed = false, everConnectedDebugPort = false, shuttingDown = false;
   let cancelPostUpdatePrompt = null;
   const dismissPostUpdatePrompt = () => {
