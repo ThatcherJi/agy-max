@@ -1,0 +1,14 @@
+{
+  "id": "memory-guard",
+  "version": "1.4.5",
+  "coreRange": ">=1.4.0",
+  "defaultInstalled": true,
+  "displayName": {
+    "zh-CN": "内存加速与守护",
+    "zh-TW": "記憶體加速與守護",
+    "en": "Memory Booster & Guard"
+  },
+  "serverEntry": "./service.mjs",
+  "settingsSchema": "./settings.mjs",
+  "clientScripts": ["memory-orb.js"]
+}
