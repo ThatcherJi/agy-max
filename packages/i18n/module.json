@@ -7,5 +7,5 @@
   "serverEntry": "./service.mjs",
   "settingsSchema": "./settings.mjs",
   "clientHelpers": ["zh-tw.mjs"],
-  "clientScripts": ["ja-locale.js", "native-i18n.js"]
+  "clientScripts": ["ja-locale.js", "ko-locale.js", "native-i18n.js"]
 }

@@ -1,4 +1,5 @@
 export const SSH_REMOTE_DEFAULTS = Object.freeze({
+  sshServerTabs: true,
   sshCommandPaste: true
 });
 

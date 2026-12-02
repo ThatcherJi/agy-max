@@ -84,7 +84,7 @@ export const MODULE_CATALOG = Object.freeze([
     }),
     settingsKeys: Object.freeze(['language', 'marketplaceTranslate']),
     clientHelpers: Object.freeze(['zh-tw.mjs']),
-    clientScripts: Object.freeze(['ja-locale.js', 'native-i18n.js']),
+    clientScripts: Object.freeze(['ja-locale.js', 'ko-locale.js', 'native-i18n.js']),
     dataFiles: Object.freeze(['marketplace-i18n-cache.json'])
   }),
   Object.freeze({
@@ -118,10 +118,10 @@ export const MODULE_CATALOG = Object.freeze([
     settingsKeys: Object.freeze([
       'userBubbleTint', 'userBubblePreset', 'userBubbleColor',
       'themePalette', 'lightThemePreset', 'accentTone', 'cornerStyle',
-      'codeFont', 'codeLigatures', 'ambientIntensity', 'sidebarCompact',
-      'sidebarNavFold', 'composerRestyle', 'placeholderStyle', 'logoInk',
+      'codeFont', 'codeLigatures', 'fontSmoothing', 'ambientIntensity', 'sidebarCompact',
+      'sidebarNavFold', 'sidebarTitleMarquee', 'composerRestyle', 'placeholderStyle', 'logoInk',
       'motionLevel', 'targetFps', 'contextStyle', 'smoothCaret',
-      'scrollBottomMotion', 'streamInk', 'convAura', 'prismRim',
+      'scrollBottomMotion', 'streamInk', 'convAura', 'prismRim', 'composerBeamGlow',
       'homeRipple', 'mascotMode'
     ]),
     clientHelpers: Object.freeze([]),
@@ -164,21 +164,19 @@ export const MODULE_CATALOG = Object.freeze([
   Object.freeze({
     id: 'ssh-remote',
     order: 80,
-    defaultInstalled: false,
-    category: 'optional-pack',
-    displayName: Object.freeze({ 'zh-CN': 'SSH 远端工程', 'zh-TW': 'SSH 遠端工程', en: 'Single-Window SSH Projects' }),
+    defaultInstalled: true,
+    category: 'core-pack',
+    displayName: Object.freeze({ 'zh-CN': '顶栏服务器标签页', 'zh-TW': '頂欄伺服器分頁', en: 'Top-Bar SSH Server Tabs' }),
     description: Object.freeze({
-      'zh-CN': '单窗口挂载远程 Linux 服务器目录、SFTP/SCP 文件互传、远端终端与粘贴 SSH 命令自动解析。',
-      'zh-TW': '單視窗掛載遠端 Linux 伺服器目錄、SFTP/SCP 檔案互傳、遠端終端機與貼上 SSH 命令自動解析。',
-      en: 'Mount remote SSH folders in one window with file transfer, remote terminal, SSH paste parser, and isolated MCP tools.'
+      'zh-CN': '在顶栏展示本机与多台 SSH 服务器标签页，同坐标无感秒切原生窗口、关闭标签后台续跑，并支持粘贴 SSH 命令快速连接。',
+      'zh-TW': '在頂欄展示本機與多台 SSH 伺服器分頁，同座標無感秒切原生視窗、關閉分頁背景續跑，並支援貼上 SSH 命令快速連線。',
+      en: 'Top-bar tabs for local and native SSH windows with same-bounds switching, background continuation on close, and SSH paste.'
     }),
-    settingsKeys: Object.freeze(['sshCommandPaste']),
+    settingsKeys: Object.freeze(['sshServerTabs', 'sshCommandPaste']),
     inlineModuleScripts: Object.freeze(['native-ssh-paste.mjs']),
     clientHelpers: Object.freeze([]),
-    clientScripts: Object.freeze(['native-ssh-projects.js']),
-    dataFiles: Object.freeze(['ssh-projects']),
-    hasMcp: true,
-    hasBoundaryHook: true
+    clientScripts: Object.freeze(['native-ssh-tabs.js']),
+    dataFiles: Object.freeze(['ssh-tabs.json', 'ssh-projects'])
   })
 ]);
 
