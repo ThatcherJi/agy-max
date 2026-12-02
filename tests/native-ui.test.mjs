@@ -613,9 +613,7 @@ test('startAddAccount awaits active sync and calls accounts.completeAdd, and ref
     calls.push(req);
     queueMicrotask(() => {
       if (req.method === 'settings.get') {
-        p.context.__agyPowertoolsReceive(req.id, { enabled: true, multiAccount: true, autoSwitchAccount: true, language: 'zh-CN' });
-      } else if (req.method === 'accounts.autoSwitchCandidate') {
-        p.context.__agyPowertoolsReceive(req.id, { candidate: { id: 'acct-a', email: 'alpha@example.com', name: 'Alpha' }, cooldownRemainingMs: 0 });
+        p.context.__agyPowertoolsReceive(req.id, { enabled: true, multiAccount: true, language: 'zh-CN' });
       } else if (req.method === 'accounts.prepareAdd') {
         p.context.__agyPowertoolsReceive(req.id, { ok: true, backedUpId: 'acct-a', prevCredHash: 'HASH_A', activeId: 'acct-a', accounts: [{ id: 'acct-a', email: 'alpha@example.com', hasCredential: true }] });
       } else if (req.method === 'accounts.syncActive') {
@@ -652,19 +650,16 @@ test('startAddAccount awaits active sync and calls accounts.completeAdd, and ref
     });
   };
   p.context.__agyInstalledModules = ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'accounts'];
-  p.context.__agyInitialSettings = { enabled: true, multiAccount: true, autoSwitchAccount: true, language: 'zh-CN' };
+  p.context.__agyInitialSettings = { enabled: true, multiAccount: true, language: 'zh-CN' };
   vm.runInContext(source, p.context);
   await new Promise(r => setTimeout(r, 20));
   assert.ok(capturedEnv);
 
-  // Even when the newly signed-in account has a depleted bucket and autoSwitchAccount is enabled,
-  // startAddAccount suppresses auto-switch so it never races with completeAdd / relaunch.
+  // A depleted bucket on the newly signed-in account must not disturb completeAdd / relaunch.
   quotaRemaining = 0;
   const addRes = await capturedEnv.startAddAccount('Backup');
   assert.equal(addRes.ok, true);
   assert.equal(addRes.manualRestartRequired, true);
-  assert.equal(calls.some(c => c.method === 'accounts.autoSwitchCandidate'), false);
-  assert.equal(p.context.document.querySelector('[data-testid="agy-autoswitch-banner"]'), null);
   quotaRemaining = 0.9;
   const methods = calls.map(c => c.method);
   const prepIdx = methods.indexOf('accounts.prepareAdd');

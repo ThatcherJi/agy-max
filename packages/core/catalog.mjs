@@ -134,12 +134,12 @@ export const MODULE_CATALOG = Object.freeze([
     category: 'optional-pack',
     displayName: Object.freeze({ 'zh-CN': '多账号切换', 'zh-TW': '多帳號切換', en: 'Multi-Account Switcher' }),
     description: Object.freeze({
-      'zh-CN': '通过系统原生钥匙串安全备份多个账号凭据，支持侧栏快捷切号与额度耗尽自动切换。',
-      'zh-TW': '透過系統原生鑰匙圈安全備份多個帳號憑據，支援側欄快捷切號與額度耗盡自動切換。',
-      en: 'Back up and switch multiple accounts via OS keyring with sidebar quick switcher and auto-switch on quota exhaustion.'
+      'zh-CN': '通过系统原生钥匙串安全备份多个账号凭据，支持侧栏快捷切号。',
+      'zh-TW': '透過系統原生鑰匙圈安全備份多個帳號憑據，支援側欄快捷切號。',
+      en: 'Back up and switch multiple accounts via OS keyring with a sidebar quick switcher.'
     }),
     settingsKeys: Object.freeze([
-      'multiAccount', 'accountSwitcher', 'autoSwitchAccount', 'autoSwitchQuotaGroup',
+      'multiAccount', 'accountSwitcher',
       'accountViewMode', 'accountQuotaWindow'
     ]),
     clientHelpers: Object.freeze(['account-helpers.mjs']),

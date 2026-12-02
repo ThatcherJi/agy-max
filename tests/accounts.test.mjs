@@ -12,8 +12,7 @@ import {
   formatRelativeTime,
   formatResetCountdown,
   formatCompactCountdown,
-  accountInitials,
-  selectAutoSwitchCandidate
+  accountInitials
 } from '../lib/account-helpers.mjs';
 import { createAccountsStore } from '../lib/accounts.mjs';
 import { createQuotaTracker } from '../lib/quota.mjs';
@@ -44,7 +43,7 @@ function createFakeVault(initial = {}) {
   };
 }
 
-test('accountBucketStatus, countdowns, and selectAutoSwitchCandidate work accurately without middle dots', () => {
+test('accountBucketStatus and countdowns work accurately without middle dots', () => {
   const now = 1_700_000_000_000;
   const rawOk = { bucketId: 'g-5h', window: '5h', remainingFraction: 0.72, resetTimeMs: now + 3600_000 };
   const rawWarn = { bucketId: 'g-5h', window: '5h', remainingFraction: 0.18, resetTimeMs: now + 3600_000 };
@@ -84,19 +83,9 @@ test('accountBucketStatus, countdowns, and selectAutoSwitchCandidate work accura
     assert.equal(s.includes('\u00b7'), false);
   }
   assert.equal(accountInitials({ name: 'Alice Chen', alias: '主力', email: 'alice@example.com' }), 'A');
-
-  const candidates = [
-    { id: 'active', disabled: false, hasCredential: true, lastUsedAtMs: 10, groups: [{ displayName: 'Gemini', buckets: [{ window: '5h', remainingFraction: 0, resetTimeMs: now + 3600_000 }] }] },
-    { id: 'disabled-high', disabled: true, hasCredential: true, lastUsedAtMs: 1, groups: [{ displayName: 'Gemini', buckets: [{ window: '5h', remainingFraction: 1, resetTimeMs: now + 3600_000 }] }] },
-    { id: 'no-cred', disabled: false, hasCredential: false, lastUsedAtMs: 1, groups: [{ displayName: 'Gemini', buckets: [{ window: '5h', remainingFraction: 1, resetTimeMs: now + 3600_000 }] }] },
-    { id: 'low', disabled: false, hasCredential: true, lastUsedAtMs: 2, groups: [{ displayName: 'Gemini', buckets: [{ window: '5h', remainingFraction: 0.04, resetTimeMs: now + 3600_000 }] }] },
-    { id: 'medium', disabled: false, hasCredential: true, lastUsedAtMs: 3, groups: [{ displayName: 'Gemini', buckets: [{ window: '5h', remainingFraction: 0.65, resetTimeMs: now + 3600_000 }] }] },
-    { id: 'expired-full', disabled: false, hasCredential: true, lastUsedAtMs: 4, groups: [{ displayName: 'Gemini', buckets: [{ window: '5h', remainingFraction: 0.1, resetTimeMs: now - 10_000 }] }] }
-  ];
-  assert.equal(selectAutoSwitchCandidate(candidates, 'active', 'gemini', now).id, 'expired-full');
 });
 
-test('createAccountsStore strips legacy preview seeds, syncs real avatars/profiles, backs up credentials, switches, and enforces auto-switch guards', () => {
+test('createAccountsStore strips legacy preview seeds, syncs real avatars/profiles, backs up credentials, and switches', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-accounts-v2-'));
   let clock = 1_700_000_000_000;
   let relaunches = 0;
@@ -171,11 +160,9 @@ test('createAccountsStore strips legacy preview seeds, syncs real avatars/profil
     assert.deepEqual(reordered.accounts.map(a => a.id), [betaAcct.id, alphaAcct.id]);
     assert.deepEqual(createAccountsStore(dir, { now: () => clock, vault }).list().accounts.map(a => a.id), [betaAcct.id, alphaAcct.id]);
 
-    // Disable beta -> blocks BOTH manual and auto switching
+    // Disable beta -> blocks switching
     store.setDisabled(betaAcct.id, true);
-    assert.equal(store.pickAutoSwitch('gemini').candidate, null);
     assert.throws(() => store.switchAccount(betaAcct.id), /禁用/);
-    assert.throws(() => store.switchAccount(betaAcct.id, { auto: true }), /禁用/);
 
     // refreshLocalQuotas updates expired reset windows on inactive accounts without dropping active data
     clock += 4_000_000;
@@ -193,12 +180,9 @@ test('createAccountsStore strips legacy preview seeds, syncs real avatars/profil
     assert.equal(credOne.ok, true);
     assert.equal(credOne.account.hasCredential, true);
 
-    // Re-enable beta -> auto switch candidate resolves and enforces 120s cooldown
+    // Re-enable beta -> switching works again
     store.setDisabled(betaAcct.id, false);
-    assert.equal(store.pickAutoSwitch('gemini').candidate.id, betaAcct.id);
-    store.switchAccount(betaAcct.id, { auto: true });
-    assert.ok(store.pickAutoSwitch('gemini').cooldownRemainingMs > 0);
-    assert.throws(() => store.switchAccount(alphaAcct.id, { auto: true }), /冷却/);
+    store.switchAccount(betaAcct.id);
 
     // Duplicate credential hash detection rejects switching into a clobbered slot and marks hasCredential false
     vault.slots.set(`agy-powertools:account:${alphaAcct.id}`, 'token-B');
@@ -291,9 +275,9 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     mT: 'select-menu',
     nT: 'select-item'
   });
-  vm.runInContext(`(() => { ${dashboardCode}\n${helperCode}\nglobalThis.__agyDashboard = { modelIdentity, timestampToMs, resolveWeeklyQuotaWindow, dateRange, summarizeRequests, subscriptionIdentity, distributionModels }; globalThis.__agyAccounts = { quotaGroupMeta, accountBucketStatus, summarizeAccountQuota, formatRelativeTime, formatResetCountdown, formatCompactCountdown, accountInitials, selectAutoSwitchCandidate }; })();`, context);
+  vm.runInContext(`(() => { ${dashboardCode}\n${helperCode}\nglobalThis.__agyDashboard = { modelIdentity, timestampToMs, resolveWeeklyQuotaWindow, dateRange, summarizeRequests, subscriptionIdentity, distributionModels }; globalThis.__agyAccounts = { quotaGroupMeta, accountBucketStatus, summarizeAccountQuota, formatRelativeTime, formatResetCountdown, formatCompactCountdown, accountInitials }; })();`, context);
   vm.runInContext(panelsCode, context);
-  const currentOpts = { enabled: true, language: 'zh-CN', overviewRange: 'weeklyQuota', multiAccount: true, accountSwitcher: true, accountViewMode: 'list', accountQuotaWindow: '5h', autoSwitchAccount: false, ...opts };
+  const currentOpts = { enabled: true, language: 'zh-CN', overviewRange: 'weeklyQuota', multiAccount: true, accountSwitcher: true, accountViewMode: 'list', accountQuotaWindow: '5h', ...opts };
   const panels = context.__agyPanels({
     version: '2.13.2',
     t: v => v,
@@ -1344,24 +1328,11 @@ test('switchAccount records hashes before restore and rolls back when the index 
   }
 });
 
-test('autoSwitchQuotaGroup filters candidate selection and quota tracker ignores upward bounce double-counting and reset jitter', () => {
+test('resolveModelQuotaGroup maps models to pools and quota tracker ignores upward bounce double-counting and reset jitter', () => {
   const now = 1_796_000_000_000;
   assert.equal(resolveModelQuotaGroup('Claude Opus 5.5'), 'claude');
   assert.equal(resolveModelQuotaGroup('Orchestrator (Gemini 4 Argon)', [{ displayName: 'Gemini 4 Argon' }]), 'argon');
   assert.equal(resolveModelQuotaGroup('Gemini 4 Argon', [{ displayName: 'Gemini Models' }]), 'gemini');
-
-  const poolAccounts = [
-    { id: 'active', disabled: false, hasCredential: true, groups: [{ displayName: 'Claude and GPT', buckets: [{ window: '5h', remainingFraction: 0, resetTimeMs: now + 3600_000 }] }] },
-    { id: 'free-gemini-only', disabled: false, hasCredential: true, groups: [{ displayName: 'Gemini', buckets: [{ window: '5h', remainingFraction: 1, resetTimeMs: now + 3600_000 }] }] },
-    { id: 'pro-both', disabled: false, hasCredential: true, groups: [
-      { displayName: 'Gemini', buckets: [{ window: '5h', remainingFraction: 0.5, resetTimeMs: now + 3600_000 }] },
-      { displayName: 'Claude and GPT', buckets: [{ window: '5h', remainingFraction: 0.8, resetTimeMs: now + 3600_000 }] }
-    ] }
-  ];
-  assert.equal(selectAutoSwitchCandidate(poolAccounts, 'active', 'claude', now).id, 'pro-both');
-  assert.equal(selectAutoSwitchCandidate(poolAccounts, 'active', 'claude', now, 0.05, { autoSwitchQuotaGroup: 'gemini' }), null);
-  assert.equal(selectAutoSwitchCandidate(poolAccounts, 'active', 'claude', now, 0.05, { activeModel: 'Gemini 4 Neon', autoSwitchQuotaGroup: 'active' }), null);
-  assert.equal(selectAutoSwitchCandidate(poolAccounts, 'active', 'claude', now, 0.05, { activeModel: 'Claude Sonnet 5', autoSwitchQuotaGroup: 'active' }).id, 'pro-both');
 
   const dir = mkdtempSync(join(tmpdir(), 'agy-quota-bounce-'));
   try {

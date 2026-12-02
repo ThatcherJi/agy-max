@@ -60,14 +60,14 @@ test('settings persist, merge safely, and reject unknown options without changin
     assert.equal(store.get().accountSwitcher, true);
     assert.equal(store.get().accountViewMode, 'list');
     assert.equal(store.get().accountQuotaWindow, '5h');
-    assert.equal(store.get().autoSwitchAccount, false);
-    store.set({ multiAccount: true, accountSwitcher: false, accountViewMode: 'card', accountQuotaWindow: 'weekly', autoSwitchAccount: true });
+    assert.equal('autoSwitchAccount' in store.get(), false);
+    assert.throws(() => store.set({ autoSwitchAccount: true }), /设置选项无效/);
+    store.set({ multiAccount: true, accountSwitcher: false, accountViewMode: 'card', accountQuotaWindow: 'weekly' });
     assert.equal(store.get().multiAccount, true);
     assert.equal(store.get().accountSwitcher, false);
     assert.equal(store.get().accountViewMode, 'card');
     assert.equal(store.get().accountQuotaWindow, 'weekly');
-    assert.equal(store.get().autoSwitchAccount, true);
-    store.set({ multiAccount: false, accountSwitcher: true, accountViewMode: 'list', accountQuotaWindow: '5h', autoSwitchAccount: false });
+    store.set({ multiAccount: false, accountSwitcher: true, accountViewMode: 'list', accountQuotaWindow: '5h' });
     assert.equal(store.get().proxyEnabled, false);
     assert.equal(store.get().proxyUrl, '');
     assert.equal(store.get().proxyBypass, 'localhost,127.0.0.1,::1,[::1]');
