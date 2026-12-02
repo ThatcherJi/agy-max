@@ -4,6 +4,10 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import {
   cacheObservation,
+  buildModelCacheTtlMap,
+  calibrateModelCacheTtl,
+  attributeCacheDrop,
+  normalizeCacheModelKey,
   evaluateCacheKeepAliveState,
   verifyKeepAlivePingResult,
   KEEPALIVE_INTERVAL_MS,
@@ -472,4 +476,135 @@ test('normalizeSettings and readTranscriptLatestTokens validate configurable thr
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('calibrateModelCacheTtl learns per-model TTL bidirectionally and ignores non-TTL drops', () => {
+  assert.equal(normalizeCacheModelKey('Gemini 4 Neon (XHigh)'), 'gemini-4-neon');
+  assert.equal(normalizeCacheModelKey('Orchestrator Gemini 4 Neon Extra High'), 'gemini-4-neon');
+  assert.equal(normalizeCacheModelKey('Claude Sonnet 4.6 (Thinking)'), 'claude-sonnet-4-6');
+
+  const base = 1_700_000_000_000;
+  // Cross-session Neon warm hit after 12 minutes -> promotes to 15m (900_000ms)
+  const crossHistory = [
+    { id: 'h1', conversationId: 'old-1', model: 'Gemini 4 Neon (High)', timestampMs: base, inputTokens: 20_000, cacheReadTokens: 0 },
+    { id: 'h2', conversationId: 'old-1', model: 'Gemini 4 Neon (XHigh)', timestampMs: base + 720_000, inputTokens: 2_000, cacheReadTokens: 19_000 },
+    // Compaction + short drop + account switch must NOT tighten TTL
+    { id: 'h3', conversationId: 'old-2', model: 'Gemini 4 Neon (High)', timestampMs: base + 1_000_000, inputTokens: 2_000, cacheReadTokens: 50_000, accountEmail: 'a@test.com' },
+    { id: 'h4', conversationId: 'old-2', model: 'Gemini 4 Neon (High)', timestampMs: base + 1_200_000, inputTokens: 55_000, cacheReadTokens: 0, accountEmail: 'b@test.com' },
+    { id: 'h5', conversationId: 'old-3', model: 'Gemini 4 Neon (High)', timestampMs: base + 2_000_000, inputTokens: 2_000, cacheReadTokens: 50_000 },
+    { id: 'h5c', conversationId: 'old-3', model: 'Gemini 4 Neon (High)', kind: 'compaction', timestampMs: base + 2_100_000, inputTokens: 50_000, cacheReadTokens: 0 },
+    { id: 'h6', conversationId: 'old-3', model: 'Gemini 4 Neon (High)', timestampMs: base + 2_200_000, inputTokens: 20_000, cacheReadTokens: 0 },
+    // Short 45s prefix drop (<120s) must NOT tighten TTL
+    { id: 'h7', conversationId: 'old-4', model: 'Gemini 4 Neon (High)', timestampMs: base + 3_000_000, inputTokens: 2_000, cacheReadTokens: 50_000 },
+    { id: 'h8', conversationId: 'old-4', model: 'Gemini 4 Neon (High)', timestampMs: base + 3_045_000, inputTokens: 52_000, cacheReadTokens: 0 }
+  ];
+  const learned = calibrateModelCacheTtl(crossHistory, 'Gemini 4 Neon (High)');
+  assert.equal(learned.windowMs, 900_000);
+  assert.equal(learned.source, 'learned');
+  assert.equal(learned.warmSamples, 1);
+  assert.equal(learned.coldSamples, 0);
+
+  // Current session leverages cross-session calibration and scales keep-alive timing to 15m window
+  const activeReq = { id: 'c1', conversationId: 'live-1', model: 'Gemini 4 Neon (XHigh)', timestampMs: base + 5_000_000, inputTokens: 5_000, cacheReadTokens: 195_000 };
+  const obsAt6m = cacheObservation([activeReq], activeReq.timestampMs + 360_000, 'live-1', crossHistory);
+  assert.equal(obsAt6m.assumedWindowMs, 900_000);
+  assert.equal(obsAt6m.ttlSource, 'learned');
+  assert.equal(obsAt6m.remainingMs, 540_000);
+
+  // Precomputed modelCacheTtls map from telemetry state RPC works without loading full dashboard in UI,
+  // and buildModelCacheTtlMap memoizes the exact same object reference per requests array.
+  const ttlMap1 = buildModelCacheTtlMap(crossHistory);
+  const ttlMap2 = buildModelCacheTtlMap(crossHistory);
+  assert.strictEqual(ttlMap1, ttlMap2);
+  const obsFromMap = cacheObservation([activeReq], activeReq.timestampMs + 360_000, 'live-1', ttlMap1);
+  assert.equal(obsFromMap.assumedWindowMs, 900_000);
+  assert.equal(obsFromMap.ttlSource, 'learned');
+  assert.equal(obsFromMap.remainingMs, 540_000);
+
+  const stateAt6m = evaluateCacheKeepAliveState({
+    observation: obsAt6m, contextTokens: 200_000, isForeground: true, isIdle: true,
+    keepAliveEnabled: true, now: activeReq.timestampMs + 360_000
+  });
+  assert.equal(stateAt6m.stage, 'warm', '6m idle inside a 15m learned window stays warm and does not prematurely ping');
+  assert.equal(stateAt6m.action, 'none');
+
+  const at13m20s = activeReq.timestampMs + 800_000;
+  const obsAt13m20s = cacheObservation([activeReq], at13m20s, 'live-1', crossHistory);
+  const stateAt13m20s = evaluateCacheKeepAliveState({
+    observation: obsAt13m20s, contextTokens: 200_000, isForeground: true, isIdle: true,
+    keepAliveEnabled: true, now: at13m20s
+  });
+  assert.equal(stateAt13m20s.stage, 'expiring');
+  assert.equal(stateAt13m20s.action, 'ping');
+
+  // Downward tightening: cold idle expiry at 3m30s (210s) tightens default 5m down to 3m (180_000ms)
+  const coldReqs = [
+    { id: 't1', conversationId: 'c-tight', model: 'Claude Sonnet 4.6', timestampMs: base, inputTokens: 5_000, cacheReadTokens: 45_000 },
+    { id: 't2', conversationId: 'c-tight', model: 'Claude Sonnet 4.6', timestampMs: base + 210_000, inputTokens: 52_000, cacheReadTokens: 0 }
+  ];
+  const tightened = calibrateModelCacheTtl(coldReqs, 'Claude Sonnet 4.6');
+  assert.equal(tightened.windowMs, 180_000);
+  assert.equal(tightened.source, 'tightened');
+  assert.equal(tightened.coldSamples, 1);
+});
+
+test('attributeCacheDrop accurately classifies all five drop causes and ignores dilution/healthy turns', () => {
+  const base = 1_700_000_000_000;
+  const warmPrev = { id: 'p1', conversationId: 'c1', model: 'Gemini 4 Carbon', accountEmail: 'u1@test.com', timestampMs: base, inputTokens: 5_000, cacheReadTokens: 95_000 };
+
+  // 1. Healthy hit -> null
+  assert.equal(attributeCacheDrop([
+    warmPrev,
+    { id: 'p2', conversationId: 'c1', model: 'Gemini 4 Carbon', accountEmail: 'u1@test.com', timestampMs: base + 30_000, inputTokens: 4_000, cacheReadTokens: 98_000 }
+  ]), null);
+
+  // 2. Large new file dilution (old cache still hit >= 50%) -> null
+  assert.equal(attributeCacheDrop([
+    warmPrev,
+    { id: 'p2', conversationId: 'c1', model: 'Gemini 4 Carbon', accountEmail: 'u1@test.com', timestampMs: base + 30_000, inputTokens: 250_000, cacheReadTokens: 90_000 }
+  ]), null);
+
+  // 3. Explicit compaction event -> compacted
+  assert.equal(attributeCacheDrop([
+    warmPrev,
+    { id: 'cp', conversationId: 'c1', model: 'Gemini 4 Carbon', kind: 'compaction', timestampMs: base + 20_000, inputTokens: 100_000, cacheReadTokens: 0 },
+    { id: 'p2', conversationId: 'c1', model: 'Gemini 4 Carbon', timestampMs: base + 40_000, inputTokens: 25_000, cacheReadTokens: 0 }
+  ])?.cause, 'compacted');
+
+  // 4. Account switch -> account_switch
+  assert.equal(attributeCacheDrop([
+    warmPrev,
+    { id: 'p2', conversationId: 'c1', model: 'Gemini 4 Carbon', accountEmail: 'u2@test.com', timestampMs: base + 30_000, inputTokens: 102_000, cacheReadTokens: 0 }
+  ])?.cause, 'account_switch');
+
+  // 5. Model switch -> model_switch
+  assert.equal(attributeCacheDrop([
+    warmPrev,
+    { id: 'p2', conversationId: 'c1', model: 'Claude Sonnet 4.6', accountEmail: 'u1@test.com', timestampMs: base + 30_000, inputTokens: 102_000, cacheReadTokens: 0 }
+  ])?.cause, 'model_switch');
+
+  // 6. Idle TTL expiry -> ttl_expired
+  assert.equal(attributeCacheDrop([
+    warmPrev,
+    { id: 'p2', conversationId: 'c1', model: 'Gemini 4 Carbon', accountEmail: 'u1@test.com', timestampMs: base + 320_000, inputTokens: 102_000, cacheReadTokens: 0 }
+  ], { windowMs: 300_000 })?.cause, 'ttl_expired');
+
+  // 7. Short gap same model/account without shrink -> prefix_changed
+  const prefixDrop = attributeCacheDrop([
+    warmPrev,
+    { id: 'p2', conversationId: 'c1', model: 'Gemini 4 Carbon', accountEmail: 'u1@test.com', timestampMs: base + 45_000, inputTokens: 102_000, cacheReadTokens: 0 }
+  ], { windowMs: 300_000 });
+  assert.equal(prefixDrop?.cause, 'prefix_changed');
+  assert.equal(prefixDrop?.prevHit, 95);
+  assert.equal(prefixDrop?.curHit, 0);
+
+  // Unknown non-caching model never produces dropAttribution via cacheObservation
+  const unknownObs = cacheObservation([
+    { id: 'u1', conversationId: 'c-u', model: 'Unknown', timestampMs: base, inputTokens: 5_000, cacheReadTokens: 50_000 },
+    { id: 'u2', conversationId: 'c-u', model: 'Unknown', timestampMs: base + 30_000, inputTokens: 55_000, cacheReadTokens: 0 }
+  ], base + 40_000, 'c-u');
+  assert.equal(unknownObs.dropAttribution, null);
+
+  // Hygiene guard: cache.mjs never contains the middle-dot separator (U+00B7)
+  assert.equal(readFileSync(new URL('../lib/cache.mjs', import.meta.url), 'utf8').includes('\u00B7'), false);
 });

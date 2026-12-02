@@ -84,8 +84,25 @@ export const MODULE_CATALOG = Object.freeze([
     }),
     settingsKeys: Object.freeze(['language', 'marketplaceTranslate']),
     clientHelpers: Object.freeze(['zh-tw.mjs']),
-    clientScripts: Object.freeze(['ja-locale.js', 'native-i18n.js']),
+    clientScripts: Object.freeze(['ja-locale.js', 'ko-locale.js', 'native-i18n.js']),
     dataFiles: Object.freeze(['marketplace-i18n-cache.json'])
+  }),
+  Object.freeze({
+    id: 'memory-guard',
+    order: 45,
+    defaultInstalled: true,
+    category: 'core-pack',
+    displayName: Object.freeze({ 'zh-CN': '内存加速与守护', 'zh-TW': '記憶體加速與守護', en: 'Memory Booster & Guard' }),
+    description: Object.freeze({
+      'zh-CN': '360 风格液态内存加速球、无主孤儿进程安全清理、闲置数据库 WAL 归并、省电降帧与专属内存优化面板。',
+      'zh-TW': '360 風格液態記憶體加速球、無主孤兒行程安全清理、閒置資料庫 WAL 歸併、省電降幀與專屬記憶體最佳化面板。',
+      en: 'Liquid memory booster orb, safe orphan-process reaper, idle SQLite WAL checkpointing, eco animation mode, and dedicated Memory panel.'
+    }),
+    settingsKeys: Object.freeze([
+      'memoryOrb', 'memoryOrbMode', 'memoryOrbUnit', 'memoryEcoCss', 'memoryAutoCleanConsole'
+    ]),
+    clientHelpers: Object.freeze([]),
+    clientScripts: Object.freeze(['memory-orb.js'])
   }),
   Object.freeze({
     id: 'optics',
@@ -101,10 +118,10 @@ export const MODULE_CATALOG = Object.freeze([
     settingsKeys: Object.freeze([
       'userBubbleTint', 'userBubblePreset', 'userBubbleColor',
       'themePalette', 'lightThemePreset', 'accentTone', 'cornerStyle',
-      'codeFont', 'codeLigatures', 'ambientIntensity', 'sidebarCompact',
-      'sidebarNavFold', 'composerRestyle', 'placeholderStyle', 'logoInk',
+      'codeFont', 'codeLigatures', 'fontSmoothing', 'ambientIntensity', 'sidebarCompact',
+      'sidebarNavFold', 'sidebarTitleMarquee', 'composerRestyle', 'placeholderStyle', 'logoInk',
       'motionLevel', 'targetFps', 'contextStyle', 'smoothCaret',
-      'scrollBottomMotion', 'streamInk', 'convAura', 'prismRim',
+      'scrollBottomMotion', 'streamInk', 'convAura', 'prismRim', 'composerBeamGlow',
       'homeRipple', 'mascotMode'
     ]),
     clientHelpers: Object.freeze([]),

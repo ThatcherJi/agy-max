@@ -74,8 +74,18 @@
       }, h('path', { d }));
     }
 
+    const DIR_CACHE_LIMIT = 200;
     const mountedWorkspaces = new Map();
     const dirCache = new Map();
+    function setDirCacheBounded(key, val) {
+      dirCache.delete(key);
+      dirCache.set(key, val);
+      while (dirCache.size > DIR_CACHE_LIMIT) {
+        const oldest = dirCache.keys().next().value;
+        if (oldest === undefined) break;
+        dirCache.delete(oldest);
+      }
+    }
     const uriKey = uri => uri?.replace(/^file:\/\/\/[A-Z]:/i, drive => drive.toLowerCase());
     const dirKey = (uri, relPath = '') => `${uriKey(uri)}::${relPath}`;
 
@@ -191,7 +201,7 @@
               throw firstErr;
             }
           }
-          if (res?.ok) dirCache.set(key, res);
+          if (res?.ok) setDirCacheBounded(key, res);
         } catch (err) {
           if (!relPath) setTreeError(err?.message || uiText('读取目录失败', 'Failed to read folder'));
         } finally {
@@ -698,6 +708,16 @@
       PANE_KEY,
       FileTreePane,
       sync,
+      pruneCache(keepRootUri = '') {
+        const keepPrefix = keepRootUri ? `${uriKey(keepRootUri)}::` : '';
+        let removed = 0;
+        for (const k of [...dirCache.keys()]) {
+          if (keepPrefix && k.startsWith(keepPrefix)) continue;
+          dirCache.delete(k);
+          removed++;
+        }
+        return removed;
+      },
       dispose() {
         env.adapter?.setCustomSidePanel?.(PANE_KEY, null);
         lastRegisteredEnabled = false;
