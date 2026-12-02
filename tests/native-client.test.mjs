@@ -92,16 +92,14 @@ test('master switch restores renamed native hooks and reuses saved enhancements 
     __agyNativeBindings:{names:{resolve:'renamedResolve',segment:'renamedSegment',menu:'renamedMenu'}},I:{},tc:(_,value)=>structuredClone(value),Wb:(_,value)=>value});
   vm.runInContext(readFileSync(new URL('../lib/native-client.js',import.meta.url),'utf8'),context);
   const adapter=context.__agyNativeAdapter;
-  adapter.setStageUpdates(true);adapter.setContextLimit(1000000);adapter.setEfficientIO(true);adapter.setPragmaticCoding(true);
+  adapter.setStageUpdates(true);adapter.setContextLimit(1000000);
   assert.equal(context.renamedResolve().checkpointConfig.maxTokenLimit,1000000);
   adapter.setEnabled(false);
   assert.equal(context.renamedResolve,nativeResolve);assert.equal(context.renamedSegment,nativeSegment);assert.equal(service.sendUserCascadeMessage,send);
   assert.equal(adapter.stageUpdates,false);assert.equal(context.sjc,undefined);assert.equal(context.Yyc,undefined);
   adapter.setEnabled(true);
   const config=context.renamedResolve();assert.equal(config.checkpointConfig.maxTokenLimit,1000000);
-  assert.deepEqual(Array.from(config.plannerConfig.promptSectionCustomizationConfig.appendPromptSections,p=>p.title),['powertools_stage_updates','powertools_efficient_io','powertools_pragmatic_coding']);
-  adapter.setPragmaticCoding(false);
-  assert.deepEqual(Array.from(context.renamedResolve().plannerConfig.promptSectionCustomizationConfig.appendPromptSections,p=>p.title),['powertools_stage_updates','powertools_efficient_io']);
+  assert.equal(config.plannerConfig.promptSectionCustomizationConfig,undefined,'stage/IO/coding rules ship as plugin rule files, not injected prompt sections');
   adapter.setGoalBar(true);
   adapter.setConversationGoal('conv-goal',{
     text:'Ship all tests green',
@@ -538,7 +536,7 @@ test('stage updates compose with context limits, show live updates and fold them
   const config=context.sjc({});
   assert.equal(config.plannerConfig.noToolExplanation,false);
   assert.equal(config.checkpointConfig.maxTokenLimit,1000000);
-  assert.deepEqual(Array.from(config.plannerConfig.promptSectionCustomizationConfig.appendPromptSections,p=>p.title),['existing','powertools_stage_updates']);
+  assert.deepEqual(Array.from(config.plannerConfig.promptSectionCustomizationConfig.appendPromptSections,p=>p.title),['existing']);
   assert.equal(base.plannerConfig.noToolExplanation,true);
   assert.equal(base.plannerConfig.promptSectionCustomizationConfig.appendPromptSections.length,1);
   const content=context.Yyc({groups:[modelText],running:true}).body;
@@ -549,19 +547,12 @@ test('stage updates compose with context limits, show live updates and fold them
   assert.equal(complete.tailSteps[0],final);assert.ok(!complete.body.content.groups.includes(final));
   const thinking={type:'thinkingIndicator',thinking:'not user-facing'};
   assert.equal(context.Yyc({groups:[thinking]}).body.type,'collapsible');
-  adapter.setEfficientIO(true);
-  let prompts=context.sjc({}).plannerConfig.promptSectionCustomizationConfig.appendPromptSections;
-  assert.deepEqual(Array.from(prompts,p=>p.title),['existing','powertools_stage_updates','powertools_efficient_io']);
-  assert.match(prompts.at(-1).content,/prefer rg/);
-  assert.match(prompts.at(-1).content,/operating system/);
   adapter.setStageUpdates(false);
   assert.equal(context.Yyc,render);
   assert.equal(context.sjc({}).checkpointConfig.maxTokenLimit,1000000);
   assert.equal(context.sjc({}).plannerConfig.noToolExplanation,true);
-  prompts=context.sjc({}).plannerConfig.promptSectionCustomizationConfig.appendPromptSections;
-  assert.deepEqual(Array.from(prompts,p=>p.title),['existing','powertools_efficient_io']);
-  adapter.setContextLimit(0);assert.notEqual(context.sjc,resolve);
-  adapter.setEfficientIO(false);assert.equal(context.sjc,resolve);
+  assert.deepEqual(Array.from(context.sjc({}).plannerConfig.promptSectionCustomizationConfig.appendPromptSections,p=>p.title),['existing']);
+  adapter.setContextLimit(0);assert.equal(context.sjc,resolve);
   adapter.dispose();assert.equal(context.Yyc,render);
   assert.equal(adapter.active,false);
   vm.runInContext(readFileSync(new URL('../lib/native-client.js',import.meta.url),'utf8'),context);
@@ -876,7 +867,6 @@ test('stable sendUserCascadeMessage wrapper preserves edit revert even when comp
   const adapter = context.__agyNativeAdapter;
   // All config overrides OFF when conversation mounts and destructures sendUserCascadeMessage (just like native useMemo)
   adapter.setStageUpdates(false);
-  adapter.setEfficientIO(false);
   adapter.setContextLimit(0);
   adapter.ensureRequestHook();
   const capturedSend = service.sendUserCascadeMessage;
@@ -1219,8 +1209,6 @@ test('installRequestOverrides fails soft when conversation service is unmounted 
   assert.doesNotThrow(() => {
     adapter.setEnabled(true);
     adapter.setStageUpdates(true);
-    adapter.setEfficientIO(true);
-    adapter.setPragmaticCoding(true);
     adapter.setGoalBar(true);
     adapter.setContextLimit(500000);
   });
@@ -1229,10 +1217,7 @@ test('installRequestOverrides fails soft when conversation service is unmounted 
   const cfg = context.sjc({});
   assert.equal(cfg.checkpointConfig.maxTokenLimit, 500000);
   assert.equal(cfg.plannerConfig.noToolExplanation, false);
-  assert.deepEqual(
-    Array.from(cfg.plannerConfig.promptSectionCustomizationConfig.appendPromptSections, p => p.title),
-    ['powertools_stage_updates', 'powertools_efficient_io', 'powertools_pragmatic_coding']
-  );
+  assert.equal(cfg.plannerConfig.promptSectionCustomizationConfig, undefined);
   assert.notEqual(context.Yyc, nativeSegment);
 
   // Later, when a conversation mounts and ensureRequestHook runs, sendUserCascadeMessage is patched with saved flags
@@ -1246,10 +1231,8 @@ test('installRequestOverrides fails soft when conversation service is unmounted 
   await mountedService.sendUserCascadeMessage({ cascadeId: 'conv-late', items: [{ chunk: { case: 'text', value: 'hi' } }] });
   assert.equal(sentPayloads.length, 1);
   assert.equal(sentPayloads[0].cascadeConfig.checkpointConfig.maxTokenLimit, 500000);
-  assert.deepEqual(
-    Array.from(sentPayloads[0].plannerConfig?.promptSectionCustomizationConfig?.appendPromptSections || sentPayloads[0].cascadeConfig.plannerConfig.promptSectionCustomizationConfig.appendPromptSections, p => p.title),
-    ['powertools_stage_updates', 'powertools_efficient_io', 'powertools_pragmatic_coding']
-  );
+  assert.equal(sentPayloads[0].cascadeConfig.plannerConfig.noToolExplanation, false);
+  assert.equal(sentPayloads[0].cascadeConfig.plannerConfig.promptSectionCustomizationConfig, undefined);
 
   // If React recreates the conversation service provider after cold-start auth hydration, ensureRequestHook rebinds cleanly
   const rebuiltPayloads = [];
