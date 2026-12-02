@@ -71,12 +71,24 @@ export async function registerModule(bus, ctx) {
   const importCoreLib = name => import(pathToFileURL(join(ctx.pluginRoot, 'lib', name)).href);
   const [
     { usageDashboard },
+    { buildModelCacheTtlMap },
+    {
+      ensureKeepAliveRelayDaemon,
+      inspectKeepAliveRelayRuntime,
+      readRelayRecord,
+      relayHttpRequest,
+      stopKeepAliveRelayDaemon
+    },
+    { isRemoteSshEnvironment },
     { createPricingStore, estimateCost },
     { createQuotaTracker },
     { estimateRequestsCost, summarizeSubagentSession },
     { computeSessionInputStamp, readConversationState }
   ] = await Promise.all([
     importCoreLib('analytics.mjs'),
+    importCoreLib('cache.mjs'),
+    importCoreLib('keepalive-relay.mjs'),
+    importCoreLib('launcher.mjs'),
     importCoreLib('pricing.mjs'),
     importCoreLib('quota.mjs'),
     importCoreLib('subagents.mjs'),
@@ -89,6 +101,117 @@ export async function registerModule(bus, ctx) {
   const SUBAGENT_CACHE_LIMIT = 64;
   const subagentSummaryCache = new Map();
   let lastDashboardCache = null;
+  let lastTtlMapCache = { stamp: '', map: {} };
+  let lastObservedQuotaByPool = {};
+  let lastRelaySync = { atMs: 0, configStamp: '', sessions: {}, spawnCooldownUntil: 0 };
+
+  const extractQuotaPoolsFromGroups = groups => {
+    const pools = {};
+    if (!Array.isArray(groups)) return pools;
+    for (const g of groups) {
+      const gName = String(g?.displayName || '');
+      for (const b of g?.buckets || []) {
+        const bId = String(b?.bucketId || '');
+        const combined = `${gName} ${bId}`;
+        const key = /argon/i.test(combined) ? 'argon' : (/claude|gpt|\b3p\b/i.test(combined) ? 'claude' : (/gemini/i.test(combined) ? 'gemini' : ''));
+        if (!key) continue;
+        const rawFrac = b?.remaining?.case === 'remainingFraction' ? b.remaining.value : b?.remainingFraction;
+        if (typeof rawFrac !== 'number' || !Number.isFinite(rawFrac)) continue;
+        const cur = pools[key] || {};
+        if (b?.window === '5h' || /5h/i.test(bId)) cur.fiveH = rawFrac;
+        else if (b?.window === 'weekly' || /weekly/i.test(bId)) cur.weekly = rawFrac;
+        else cur.fraction = rawFrac;
+        pools[key] = cur;
+      }
+    }
+    return pools;
+  };
+
+  const resolveRelayStatusForSession = async (conversationId, curSettings, modelCacheTtls, sshHost) => {
+    if (sshHost || isRemoteSshEnvironment()) {
+      return { supported: false, routed: false, daemonAlive: false, needsRelaunch: false, relaunching: false, relayOrigin: '', session: null };
+    }
+    const runtime = inspectKeepAliveRelayRuntime({ settings: curSettings, dataDir: ctx.dataDir, env: process.env });
+    const wantDaemon = Boolean(curSettings?.enabled !== false && (curSettings?.cacheKeepAlive === true || runtime.configuredInEnv));
+    const now = Date.now();
+    if (wantDaemon && !runtime.daemonAlive && now >= lastRelaySync.spawnCooldownUntil) {
+      lastRelaySync.spawnCooldownUntil = now + 5000;
+      void ensureKeepAliveRelayDaemon({ dataDir: ctx.dataDir, env: process.env }).catch(() => {});
+    } else if (!wantDaemon && runtime.daemonAlive && !runtime.configuredInEnv) {
+      void stopKeepAliveRelayDaemon(ctx.dataDir, { preserveRecord: true }).catch(() => {});
+    }
+
+    let session = null;
+    if (runtime.daemonAlive) {
+      const rec = readRelayRecord(ctx.dataDir);
+      if (rec?.alive) {
+        const cfgStamp = shortHash(JSON.stringify([
+          Boolean(curSettings?.enabled !== false),
+          Boolean(curSettings?.cacheKeepAlive),
+          curSettings?.cacheKeepAliveMinTokens,
+          curSettings?.cacheKeepAliveMaxPings,
+          curSettings?.proxyEnabled,
+          curSettings?.proxyUrl,
+          curSettings?.proxyBypass,
+          modelCacheTtls,
+          lastObservedQuotaByPool
+        ]));
+        if (cfgStamp !== lastRelaySync.configStamp || now - lastRelaySync.atMs >= 1500) {
+          try {
+            const resp = await relayHttpRequest({
+              port: rec.port,
+              path: '/__agy_keepalive/sync',
+              method: 'POST',
+              token: rec.token,
+              body: { settings: curSettings, modelTtls: modelCacheTtls, quotaByPool: lastObservedQuotaByPool },
+              timeoutMs: 800
+            });
+            if (resp.ok) {
+              const data = resp.json();
+              lastRelaySync = {
+                ...lastRelaySync,
+                atMs: now,
+                configStamp: cfgStamp,
+                sessions: data?.sessions || {}
+              };
+            }
+          } catch {}
+        }
+        session = conversationId ? (lastRelaySync.sessions[conversationId] || null) : null;
+      }
+    }
+
+    return {
+      supported: true,
+      routed: runtime.routed,
+      configuredInEnv: runtime.configuredInEnv,
+      daemonAlive: runtime.daemonAlive,
+      relayOrigin: runtime.relayOrigin,
+      needsRelaunch: runtime.needsRelaunch,
+      relaunching: Boolean(ctx.isRelaunchPending?.()),
+      session
+    };
+  };
+
+  const resolveLocalModelCacheTtls = () => {
+    try {
+      const dash = usageDashboard(ctx.appDir, { force: false, cacheDir: ctx.dataDir });
+      if (!dash || dash._degraded || !Array.isArray(dash.requests) || dash.requests.length < 2) {
+        return lastTtlMapCache.map;
+      }
+      const timeline = quota.timeline();
+      const stamp = shortHash(JSON.stringify([dash.dataStamp || dash.totalRequests || 0, timeline]));
+      if (stamp && lastTtlMapCache.stamp === stamp) return lastTtlMapCache.map;
+      const annotated = timeline?.length
+        ? dash.requests.map(r => ({ ...r, accountEmail: quota.emailAt(r.timestampMs) }))
+        : dash.requests;
+      const map = buildModelCacheTtlMap(annotated);
+      lastTtlMapCache = { stamp, map };
+      return map;
+    } catch {
+      return lastTtlMapCache.map;
+    }
+  };
 
   const ensureResolvedHost = async rpcCtx => {
     const sshHost = await rpcCtx.resolveHost();
@@ -113,10 +236,13 @@ export async function registerModule(bus, ctx) {
     const hasUndatedReq = Array.isArray(parsed?.requests) && parsed.requests.some(r => !Number.isFinite(r?.timestampMs));
     const hasScheduledRate = Array.isArray(rates) && rates.some(r => Boolean(r?.until));
     const pricingDateKey = hasUndatedReq && hasScheduledRate ? new Date().toISOString().slice(0, 10) : '';
+    const accountTimeline = sshHost ? [] : quota.timeline();
+    const modelCacheTtls = sshHost ? {} : resolveLocalModelCacheTtls();
+    const keepAliveRelay = await resolveRelayStatusForSession(parsed?.conversationId || '', curSettings, modelCacheTtls, sshHost);
     const stateStamp = parsed?._degraded
       ? ''
       : !sshHost && parsed?._inputStamp
-        ? shortHash(JSON.stringify([parsed._inputStamp, parsed.conversationId || '', goal, rates, curSettings, Boolean(request.compactWire), pricingDateKey]))
+        ? shortHash(JSON.stringify([parsed._inputStamp, parsed.conversationId || '', goal, rates, curSettings, Boolean(request.compactWire), pricingDateKey, accountTimeline, lastTtlMapCache.stamp, keepAliveRelay]))
         : sshHost
           ? computeRemoteStateStamp(parsed, goal, rates, curSettings, request.compactWire, pricingDateKey)
           : '';
@@ -124,8 +250,14 @@ export async function registerModule(bus, ctx) {
       return { unchanged: true, conversationId: parsed.conversationId, _stamp: stateStamp };
     }
     const { _inputStamp: _dropInputStamp, _degraded: _dropDegraded, ...cleanParsed } = parsed;
+    const annotatedRequests = !sshHost && Array.isArray(cleanParsed.requests) && accountTimeline?.length
+      ? cleanParsed.requests.map(r => (r?.accountEmail ? r : { ...r, accountEmail: quota.emailAt(r.timestampMs) }))
+      : cleanParsed.requests;
     return {
       ...cleanParsed,
+      requests: annotatedRequests,
+      modelCacheTtls,
+      keepAliveRelay,
       ...(request.compactWire ? { turns: compactTurnsForWire(cleanParsed.turns), _wireCompact: true } : {}),
       costUsd: estimateRequestsCost(parsed.requests, rates),
       ...(parsed?._degraded ? { _degraded: true } : {}),
@@ -254,14 +386,65 @@ export async function registerModule(bus, ctx) {
   bus.registerRpc('telemetry', 'pricing.refresh', () => pricing.refresh());
   bus.registerRpc('telemetry', 'pricing.fxRate', () => pricing.fxRate());
 
-  bus.registerRpc('telemetry', 'quota.observe', request =>
-    quota.observe(
+  bus.registerRpc('telemetry', 'keepalive.status', async () => {
+    const curSettings = ctx.settings.get();
+    const modelCacheTtls = resolveLocalModelCacheTtls();
+    return resolveRelayStatusForSession('', curSettings, modelCacheTtls, '');
+  });
+
+  bus.registerRpc('telemetry', 'keepalive.sessionAction', async request => {
+    const cid = typeof request?.conversationId === 'string' ? request.conversationId.trim() : '';
+    const action = typeof request?.action === 'string' ? request.action.trim() : '';
+    if (!cid || !['pause', 'resume', 'reset', 'disarm'].includes(action)) {
+      return { ok: false, error: '无效的保活会话操作' };
+    }
+    const rec = readRelayRecord(ctx.dataDir);
+    if (!rec?.alive) return { ok: false, error: '后台无痕通道尚未启动' };
+    const resp = await relayHttpRequest({
+      port: rec.port,
+      path: '/__agy_keepalive/session-action',
+      method: 'POST',
+      token: rec.token,
+      body: { conversationId: cid, action },
+      timeoutMs: 1200
+    });
+    lastRelaySync.atMs = 0;
+    if (!resp.ok) return { ok: false, error: '会话状态同步失败' };
+    const payload = resp.json();
+    if (payload?.session) {
+      lastRelaySync.sessions = { ...lastRelaySync.sessions, [cid]: payload.session };
+    } else {
+      const next = { ...lastRelaySync.sessions };
+      delete next[cid];
+      lastRelaySync.sessions = next;
+    }
+    return { ok: true, session: payload?.session || null };
+  });
+
+  bus.registerRpc('telemetry', 'keepalive.relaunch', async () => {
+    if (isRemoteSshEnvironment()) throw new Error('SSH 远端模式不支持重启本地客户端');
+    const cur = ctx.settings.get();
+    let relayOrigin = '';
+    if (cur.enabled !== false && cur.cacheKeepAlive === true) {
+      const rec = await ensureKeepAliveRelayDaemon({ dataDir: ctx.dataDir, env: process.env });
+      relayOrigin = rec.origin;
+    } else {
+      await stopKeepAliveRelayDaemon(ctx.dataDir, { preserveRecord: true }).catch(() => {});
+    }
+    const launched = ctx.triggerRelaunch({ relayOrigin });
+    return { ok: true, relaunching: Boolean(launched?.scheduled), relayActive: Boolean(relayOrigin), relayOrigin };
+  });
+
+  bus.registerRpc('telemetry', 'quota.observe', request => {
+    const pools = extractQuotaPoolsFromGroups(request?.groups);
+    if (Object.keys(pools).length > 0) lastObservedQuotaByPool = pools;
+    return quota.observe(
       request.groups,
       usageDashboard(ctx.appDir, { force: true, cacheDir: ctx.dataDir }).requests,
       pricing.get().rates,
       Date.now(),
       request.accountKey,
       { knownAccountCount: knownAccountCount() }
-    )
-  );
+    );
+  });
 }

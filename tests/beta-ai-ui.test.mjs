@@ -614,6 +614,15 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
       return [];
     }
   };
+  let mockRelayState = {
+    supported: true,
+    routed: false,
+    needsRelaunch: true,
+    relayOrigin: 'http://127.0.0.1:47892',
+    session: null
+  };
+  let uiPingCalls = 0;
+  let mockEvalAction = 'none';
   const uiCtx = vm.createContext({
     document: uiDoc,
     window: { addEventListener() {} },
@@ -624,8 +633,49 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
     setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
     React: { createElement: h, Fragment: R.Fragment, useState: v => [typeof v === 'function' ? v() : v, () => {}], useEffect() {}, useId: () => 'id-1', useSyncExternalStore: (_s, g) => g() },
     __agyDashboard: {
-      cacheObservation: () => ({ model: 'Gemini 4 Carbon', lastRequestAtMs: Date.now() - 40_000, ageMs: 40_000, totalInputTokens: 90_000, hitPercent: 96.5, assumedWindowMs: 300_000, remainingMs: 260_000, estimated: true }),
-      evaluateCacheKeepAliveState: () => ({ stage: 'warm', remainingMs: 260_000, percent: 86.7, hitPercent: 96.5, pingCount: 2, maxPings: 5, compactedDone: false, pausedForTurn: false, tripReason: '', eligible: true, action: 'none' }),
+      cacheObservation: () => ({
+        model: 'Gemini 4 Carbon',
+        lastRequestAtMs: Date.now() - 40_000,
+        ageMs: 40_000,
+        totalInputTokens: 90_000,
+        hitPercent: 96.5,
+        assumedWindowMs: 900_000,
+        remainingMs: 860_000,
+        ttlSource: 'learned',
+        ttlSamples: 4,
+        dropAttribution: {
+          cause: 'prefix_changed',
+          gapMs: 45_000,
+          prevHit: 95,
+          curHit: 0,
+          prevModel: 'Gemini 4 Carbon',
+          curModel: 'Gemini 4 Carbon'
+        },
+        estimated: true
+      }),
+      evaluateCacheKeepAliveState: () => ({
+        stage: 'warm',
+        windowMs: 900_000,
+        ttlSource: 'learned',
+        dropAttribution: {
+          cause: 'prefix_changed',
+          gapMs: 45_000,
+          prevHit: 95,
+          curHit: 0,
+          prevModel: 'Gemini 4 Carbon',
+          curModel: 'Gemini 4 Carbon'
+        },
+        remainingMs: 860_000,
+        percent: 95.6,
+        hitPercent: 96.5,
+        pingCount: 2,
+        maxPings: 5,
+        compactedDone: false,
+        pausedForTurn: false,
+        tripReason: '',
+        eligible: true,
+        action: mockEvalAction
+      }),
       verifyKeepAlivePingResult: () => ({ ok: true, tripReason: '', hitPercent: 96.5 })
     },
     ReactDOM: {
@@ -649,6 +699,7 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
       composerIndicatorCompact: true
     },
     __agyNativeAdapter: {
+      sendKeepAlivePing: async () => { uiPingCalls += 1; return { ok: true, inputTokens: 1000, cacheReadTokens: 89000 }; },
       wrap: el => el,
       installPage: () => true,
       composerCascadeId: () => 'conv-pin',
@@ -678,7 +729,8 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
       const req = JSON.parse(raw);
       queueMicrotask(() => uiCtx.__agyPowertoolsReceive(req.id, req.method === 'settings.get'
         ? uiCtx.__agyInitialSettings
-        : { conversationId: 'conv-pin', contextWindow: { usedPercent: 91, categories: [] }, telemetry: { latestTps: 88, tps: 60, totalTokens: 123456 }, costUsd: 1, turns: [],
+        : { conversationId: 'conv-pin', contextWindow: { usedPercent: 91, categories: [], usedTokens: 185000 }, telemetry: { latestTps: 88, tps: 60, totalTokens: 123456 }, costUsd: 1, turns: [],
+            keepAliveRelay: mockRelayState,
             requests: [{ tps: 40, model: 'Gemini 4 Carbon', timestampMs: 1 }, { tps: null }, { tps: 52 }, { tps: 88 }] }));
     }
   });
@@ -699,6 +751,13 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   assert.ok(findByTestId(stripTree, 'agy-cache-pill-trigger'), 'rendered composer thermal cache pill');
   assert.ok(findByTestId(stripTree, 'agy-cache-popover'), 'rendered cache warmth popover');
   assert.ok(findByTestId(stripTree, 'agy-cache-pop-desc'), 'rendered plain-language implicit cache explanation');
+  const ttlMeta = findByTestId(stripTree, 'agy-cache-ttl-meta');
+  assert.ok(ttlMeta, 'rendered calibrated TTL metadata row');
+  assert.equal(ttlMeta.props['data-ttl-source'], 'learned');
+  const dropCard = findByTestId(stripTree, 'agy-cache-drop-attribution');
+  assert.ok(dropCard, 'rendered cache-drop attribution notice');
+  assert.equal(dropCard.props['data-drop-cause'], 'prefix_changed');
+  assert.equal(findByTestId(stripTree, 'agy-cache-relay-prompt'), null, 'no relay prompt when cacheKeepAlive is disabled');
   assert.equal(findByTestId(stripTree, 'agy-cache-keepalive-toggle'), null, 'no settings toggle inside status popover');
   assert.equal(findByTestId(stripTree, 'agy-cache-pop-config'), null, 'no settings selects inside status popover');
   const ctxTrigger = findByTestId(stripTree, 'agy-context-ring-trigger');
@@ -720,10 +779,12 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   // Dual-ring window: one trigger shows 5h (outer) and weekly (inner) with both percentages.
   delete uiCtx.__agyPowertools;
   mounted.length = 0;
-  uiCtx.__agyInitialSettings = { ...uiCtx.__agyInitialSettings, composerQuotaWindow: 'both', composerIndicatorCompact: false, tokenUnit: 'zh', currency: 'CNY' };
+  uiCtx.__agyInitialSettings = { ...uiCtx.__agyInitialSettings, cacheKeepAlive: true, composerQuotaWindow: 'both', composerIndicatorCompact: false, tokenUnit: 'zh', currency: 'CNY' };
   vm.runInContext(nativeUiSource, uiCtx);
   await new Promise(r => setTimeout(r, 30));
   const dualStrip = expand(mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'ring').tree);
+  assert.ok(findByTestId(dualStrip, 'agy-cache-relay-prompt'), 'rendered silent relay relaunch prompt when cacheKeepAlive enabled and unrouted');
+  assert.ok(findByTestId(dualStrip, 'agy-cache-relay-relaunch-btn'), 'rendered silent relay relaunch button');
   const dualTrigger = findByTestId(dualStrip, 'agy-composer-quota-trigger');
   assert.equal(dualTrigger.props['data-window'], 'both');
   assert.equal(dualTrigger.props['data-percent'], '18', 'percent stays the lower window for compatibility');
@@ -733,6 +794,25 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   const statsText = allText(dualStrip);
   assert.match(statsText, /12\.3万/, 'Chinese token unit');
   assert.match(statsText, /¥6\.70/, 'CNY at the fallback rate until the live rate arrives');
+  uiCtx.__agyPowertools.dispose();
+
+  // Routed silent relay mode: hides relaunch prompt, shows silent relay status, and never calls UI sendKeepAlivePing even when action==='ping'
+  delete uiCtx.__agyPowertools;
+  mounted.length = 0;
+  mockEvalAction = 'ping';
+  mockRelayState = {
+    supported: true,
+    routed: true,
+    needsRelaunch: false,
+    relayOrigin: 'http://127.0.0.1:47892',
+    session: { pingCount: 2, maxPings: 5, lastTouchAtMs: Date.now() - 10_000, lastHitPercent: 97.5, pausedForTurn: false, tripReason: '', inFlight: false }
+  };
+  vm.runInContext(nativeUiSource, uiCtx);
+  await new Promise(r => setTimeout(r, 30));
+  const routedStrip = expand(mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'ring').tree);
+  assert.equal(findByTestId(routedStrip, 'agy-cache-relay-prompt'), null, 'no relaunch prompt once routed');
+  assert.equal(findByTestId(routedStrip, 'agy-cache-relay-status')?.props['data-routed'], 'true');
+  assert.equal(uiPingCalls, 0, 'routed silent relay mode must never call UI sendKeepAlivePing');
   uiCtx.__agyPowertools.dispose();
 });
 
