@@ -6,7 +6,7 @@ const AUTO_CONSOLE_CLEAN_INTERVAL_MS = 5 * 60 * 1000;
 export async function registerModule(bus, ctx) {
   const importCoreLib = name => import(pathToFileURL(join(ctx.pluginRoot, 'lib', name)).href);
   const [
-    { collectMemorySnapshot, restartLanguageServerSafely, runSafeMemoryBoost },
+    { collectMemorySnapshot, restartLanguageServerSafely, runSafeMemoryBoost, setLsCooldownFile },
     { pruneDatabaseCache },
     { isRemoteSshEnvironment }
   ] = await Promise.all([
@@ -14,6 +14,7 @@ export async function registerModule(bus, ctx) {
     importCoreLib('database.mjs'),
     importCoreLib('launcher.mjs')
   ]);
+  if (ctx.dataDir) setLsCooldownFile(join(ctx.dataDir, 'memory-guard-ls-restart.txt'));
 
   bus.registerRpc('memory-guard', 'memory.snapshot', async request => {
     const activeConversationId = typeof request?.conversationId === 'string' ? request.conversationId.trim() : '';

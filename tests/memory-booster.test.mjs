@@ -8,12 +8,14 @@ import { fileURLToPath } from 'node:url';
 import {
   analyzeProcessTable,
   checkpointIdleConversationWals,
+  collectMemorySnapshot,
   inspectConversationWals,
   parsePosixPsOutput,
   parseWindowsCimOutput,
   resetMemoryBoosterStateForTests,
   restartLanguageServerSafely,
-  runSafeMemoryBoost
+  runSafeMemoryBoost,
+  setLsCooldownFile
 } from '../lib/memory-booster.mjs';
 import { pruneDatabaseCache, readDatabase } from '../lib/database.mjs';
 import { createSettingsStore, DEFAULT_SETTINGS } from '../lib/settings.mjs';
@@ -98,6 +100,7 @@ test('parseWindowsCimOutput detects cmd.exe wrapped sidecar_sdk orphans when ori
   const procs = parseWindowsCimOutput(winJson);
   const report = analyzeProcessTable(procs, { platform: 'win32', selfPid: 1299 });
   assert.deepEqual(report.orphans.map(o => o.pid).sort((a, b) => a - b), [37016, 37088]);
+  assert.ok(report.topProcesses.some(p => p.pid === 1200), 'quoted Windows Antigravity.exe main must be counted');
 });
 
 test('runSafeMemoryBoost reaps verified orphans, checkpoints only idle WALs, and reports honest savings', async () => {
@@ -249,6 +252,31 @@ test('restartLanguageServerSafely enforces busy lock, SSH guard, and 10-minute c
     /冷却|分钟后再试/
   );
   resetMemoryBoosterStateForTests();
+});
+
+test('language_server restart cooldown survives a sidecar restart via the cooldown file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ls-cooldown-'));
+  try {
+    resetMemoryBoosterStateForTests();
+    setLsCooldownFile(join(dir, 'ls-restart.txt'));
+    const listProcesses = async () => [
+      { pid: 205, ppid: 1, rssMb: 2800, etime: '02:00', cmd: '/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --subclient_type hub' }
+    ];
+    const baseNow = 1_700_000_000_000;
+    await restartLanguageServerSafely({ platform: 'darwin', selfPid: 299, listProcesses, scheduleKill: () => {}, now: baseNow });
+    resetMemoryBoosterStateForTests(); // simulates the sidecar process restarting with the language_server
+    await assert.rejects(
+      () => restartLanguageServerSafely({ platform: 'darwin', selfPid: 299, listProcesses, scheduleKill: () => {}, now: baseNow + 60_000 }),
+      /分钟后再试/
+    );
+    const snap = await collectMemorySnapshot({ platform: 'darwin', selfPid: 299, listProcesses, now: baseNow + 60_000 });
+    assert.equal(snap.canRestartLs, false);
+    assert.equal(snap.lsCooldownRemainingMs, 9 * 60_000);
+  } finally {
+    setLsCooldownFile('');
+    resetMemoryBoosterStateForTests();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('pruneDatabaseCache keeps active conversation cached while freeing inactive entries', () => {
