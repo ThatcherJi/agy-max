@@ -406,6 +406,14 @@ export function createModuleRegistry({
       };
       saveManifest(manifest);
     } else {
+      // Auto-enroll newly introduced default modules on upgrade unless the user explicitly uninstalled them
+      let manifestDirty = false;
+      for (const defId of DEFAULT_MODULE_IDS) {
+        if (!manifest.installed.includes(defId) && !manifest.explicitlyUninstalled.includes(defId)) {
+          manifest.installed.push(defId);
+          manifestDirty = true;
+        }
+      }
       // Heal missing or outdated seed-backed module directories on version upgrade
       for (const id of manifest.installed) {
         const modDir = join(modulesRoot, id);
@@ -422,6 +430,7 @@ export function createModuleRegistry({
           } catch {}
         }
       }
+      if (manifestDirty) saveManifest(manifest);
     }
     initializingManifest = manifest;
     try {
