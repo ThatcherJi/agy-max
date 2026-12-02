@@ -8,9 +8,11 @@ export const OPTICS_DEFAULTS = Object.freeze({
   cornerStyle: 'balanced',
   codeFont: 'default',
   codeLigatures: false,
+  fontSmoothing: true,
   ambientIntensity: 70,
   sidebarCompact: false,
   sidebarNavFold: false,
+  sidebarTitleMarquee: false,
   composerRestyle: false,
   placeholderStyle: 'native',
   logoInk: 'accent',
@@ -22,6 +24,7 @@ export const OPTICS_DEFAULTS = Object.freeze({
   streamInk: false,
   convAura: false,
   prismRim: false,
+  composerBeamGlow: false,
   homeRipple: false,
   mascotMode: 'off'
 });

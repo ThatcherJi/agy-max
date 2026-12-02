@@ -7,9 +7,11 @@
     cornerStyle: 'balanced',
     codeFont: 'default',
     codeLigatures: false,
+    fontSmoothing: true,
     ambientIntensity: 70,
     sidebarCompact: false,
     sidebarNavFold: false,
+    sidebarTitleMarquee: false,
     composerRestyle: false,
     placeholderStyle: 'native',
     logoInk: 'accent',
@@ -23,9 +25,43 @@
     streamInk: false,
     convAura: false,
     prismRim: false,
+    composerBeamGlow: false,
     homeRipple: false,
     mascotMode: 'off',
     language: 'zh-CN'
+  };
+
+  const DUAL_PALETTES = {
+    codex: {
+      '--background': ['#FFFFFF', '#181818'],
+      '--sidebar': ['#F8F8F8', '#202020'],
+      '--card': ['#FFFFFF', '#343434'],
+      '--popover': ['#FFFFFF', '#2B2B2B'],
+      '--popover-foreground': ['#1A1D20', '#FFFFFF'],
+      '--border': ['#E7E7E7', '#393838'],
+      '--foreground': ['#1A1D20', '#FFFFFF'],
+      '--primary': ['#EE7B37', '#EE7B37'],
+      '--secondary': ['#EDEDED', '#383737'],
+      '--secondary-foreground': ['#46474B', '#D4D4D4'],
+      '--muted': ['#F0F0F0', '#303030'],
+      '--muted-foreground': ['#8A8B8C', '#929292'],
+      '--primary-foreground': ['#FFFFFF', '#FFFFFF']
+    },
+    claude: {
+      '--background': ['#F9F9F7', '#0B0B0B'],
+      '--sidebar': ['#FCFCFB', '#151515'],
+      '--card': ['#FFFFFF', '#1A1A19'],
+      '--popover': ['#FFFFFF', '#20201F'],
+      '--popover-foreground': ['#0B0B0B', '#F0EFEC'],
+      '--border': ['#E1E0D9', '#383835'],
+      '--foreground': ['#0B0B0B', '#F0EFEC'],
+      '--primary': ['#AD6348', '#D99578'],
+      '--secondary': ['#E7E6E1', '#2C2C2A'],
+      '--secondary-foreground': ['#52514E', '#C3C2B7'],
+      '--muted': ['#F0EFEC', '#20201F'],
+      '--muted-foreground': ['#6D6B67', '#A5A49A'],
+      '--primary-foreground': ['#FFFFFF', '#151515']
+    }
   };
 
   const PALETTES = {
@@ -163,6 +199,7 @@
 
   function resolvePaletteKey(opts, isDark) {
     if (!opts || opts.enabled === false) return 'native';
+    if (opts.themePalette === 'codex' || opts.themePalette === 'claude') return opts.themePalette;
     if (opts.themePalette !== 'obsidian' && opts.themePalette !== 'warm') return 'native';
     if (isDark) return opts.themePalette;
     if (opts.lightThemePreset === 'alabaster' || opts.themePalette === 'warm') return 'alabaster';
@@ -172,7 +209,10 @@
   function computeThemeVars(opts, isDark) {
     const paletteKey = resolvePaletteKey(opts, isDark);
     if (paletteKey === 'native') return {};
-    const vars = { ...PALETTES[paletteKey] };
+    const dual = DUAL_PALETTES[paletteKey];
+    const vars = dual
+      ? Object.fromEntries(Object.entries(dual).map(([k, pair]) => [k, Array.isArray(pair) ? pair[isDark ? 1 : 0] : pair]))
+      : { ...PALETTES[paletteKey] };
     const tone = ACCENT_TONES[opts.accentTone];
     if (tone) {
       const accent = isDark ? tone.dark : tone.light;
@@ -185,6 +225,25 @@
       vars['--agy-accent'] = vars['--primary'];
     }
     return vars;
+  }
+
+  function computeLightDarkCssDecls(paletteKey, opts) {
+    const dual = DUAL_PALETTES[paletteKey];
+    if (!dual) return '';
+    const decls = [`color-scheme:light dark`];
+    for (const [k, pair] of Object.entries(dual)) {
+      if (k === '--primary' && ACCENT_TONES[opts.accentTone]) continue;
+      decls.push(`${k}:${Array.isArray(pair) ? `light-dark(${pair[0]},${pair[1]})` : pair}`);
+    }
+    const tone = ACCENT_TONES[opts.accentTone];
+    if (tone) {
+      const ld = `light-dark(${tone.light},${tone.dark})`;
+      decls.push(`--primary:${ld}`, `--agy-accent:${ld}`);
+    } else {
+      const p = dual['--primary'];
+      decls.push(`--agy-accent:${Array.isArray(p) ? `light-dark(${p[0]},${p[1]})` : p}`);
+    }
+    return decls.join(';');
   }
 
   function createSvgEl(doc, tag, attrs = {}) {
@@ -985,18 +1044,30 @@
       const font = CODE_FONTS[opts.codeFont] || '';
 
       if (paletteKey !== 'native') {
-        const varDecl = Object.entries(themeVars).map(([k, v]) => `${k}:${v}`).join(';');
+        const dualDecl = computeLightDarkCssDecls(paletteKey, opts);
+        const varDecl = dualDecl || Object.entries(themeVars).map(([k, v]) => `${k}:${v}`).join(';');
         chunks.push(`:root{${varDecl};--agy-ambient:${ambient.toFixed(2)}}`);
         if (!opts.userBubbleTint) {
-          const glassBg = isDark
-            ? 'linear-gradient(135deg,color-mix(in srgb,var(--card) 82%,rgba(255,255,255,0.06)),color-mix(in srgb,var(--card) 92%,transparent))'
-            : 'color-mix(in srgb,var(--card) 92%,var(--primary) 4%)';
+          const glassBg = DUAL_PALETTES[paletteKey]
+            ? (paletteKey === 'codex'
+                ? 'light-dark(#fbe8db,#87401d)'
+                : 'light-dark(rgb(11 11 11 / 5%),rgb(255 255 255 / 5%))')
+            : (isDark
+                ? 'linear-gradient(135deg,color-mix(in srgb,var(--card) 82%,rgba(255,255,255,0.06)),color-mix(in srgb,var(--card) 92%,transparent))'
+                : 'color-mix(in srgb,var(--card) 92%,var(--primary) 4%)');
+          const msgInk = paletteKey === 'codex' ? ';color:light-dark(#45240d,#fef5f0)' : '';
           chunks.push(
-            `html[data-agy-optics-palette]:not([data-agy-optics-palette="native"]):not([data-agy-user-bubble]) [data-testid="user-input-step"] [data-testid="user-message-bubble"]{background:${glassBg};backdrop-filter:blur(10px);border:1px solid var(--border)}`
+            `html[data-agy-optics-palette]:not([data-agy-optics-palette="native"]):not([data-agy-user-bubble]) [data-testid="user-input-step"] [data-testid="user-message-bubble"]{background:${glassBg};backdrop-filter:blur(10px);border:1px solid var(--border)${msgInk}}`
           );
         }
       } else {
         chunks.push(`:root{--agy-ambient:${ambient.toFixed(2)}}`);
+      }
+
+      if (opts.fontSmoothing === false) {
+        chunks.push(`:root[data-agy-font-smoothing="off"],:root[data-agy-font-smoothing="off"] body{-webkit-font-smoothing:auto!important}`);
+      } else if (paletteKey !== 'native') {
+        chunks.push(`:root{-webkit-font-smoothing:antialiased}`);
       }
 
       if (radius) {
@@ -1098,6 +1169,24 @@
         `.surface-composer-card[data-agy-rim-active="1"]{background-image:radial-gradient(240px circle at var(--agy-rim-x,-999px) var(--agy-rim-y,-999px),color-mix(in srgb,var(--agy-accent,var(--primary,#669DF6)) ${Math.round(14 * ambient + 4)}%,transparent),transparent 70%)}`
       );
 
+      if (opts.composerBeamGlow) {
+        chunks.push(
+          `@property --agy-beam-angle{syntax:"<angle>";inherits:false;initial-value:0deg}`
+          + `@keyframes agy-composer-beam{to{--agy-beam-angle:1turn}}`
+          + `html[data-agy-composer-glow] :is(.surface-composer,.surface-composer-card){position:relative}`
+          + `html[data-agy-composer-glow] :is(.surface-composer[data-agy-processing],.surface-composer-card[data-agy-processing],.surface-composer-card:has([data-testid="input-cancel-button"])){border-color:transparent!important}`
+          + `html[data-agy-composer-glow] :is(.surface-composer[data-agy-processing],.surface-composer-card[data-agy-processing],.surface-composer-card:has([data-testid="input-cancel-button"]))::before{content:"";position:absolute;inset:-1px;z-index:2;border-radius:inherit;pointer-events:none;background:conic-gradient(from var(--agy-beam-angle) in oklab,#64c798 0deg,#56caca 65deg,#69b8ef 125deg,#a190eb 190deg,#cb97d8 240deg,#82b5e5 300deg,#64c798 360deg);opacity:.36;animation:agy-composer-beam 1.96s linear infinite;--agy-mist:#000,#0009 5px,#0003 12px,transparent 20px;mask:linear-gradient(to right,var(--agy-mist)),linear-gradient(to left,var(--agy-mist)),linear-gradient(to bottom,var(--agy-mist)),linear-gradient(to top,var(--agy-mist))}`
+          + `@media(prefers-reduced-motion:reduce){html[data-agy-composer-glow] :is(.surface-composer,.surface-composer-card)::before{animation:none!important}}`
+        );
+      }
+
+      if (opts.sidebarTitleMarquee) {
+        chunks.push(
+          `.agy-project-fold-exit{position:absolute;left:0;right:0;pointer-events:none;z-index:1}`
+          + `.agy-project-fold-exit>*{position:absolute;left:0;right:0}`
+        );
+      }
+
       chunks.push(
         `[data-testid="agy-mascot-stage"]{position:absolute;bottom:100%;left:14px;right:14px;height:52px;pointer-events:none;z-index:12;overflow:visible}`
         + `[data-testid="agy-mascot-stage"] [data-testid="agy-mascot-item"]{pointer-events:auto;position:absolute;bottom:0;cursor:grab;user-select:none;transition:transform 140ms ease}`
@@ -1123,8 +1212,21 @@
 
       setRootAttr('data-agy-optics-palette', currentOpts.enabled === false ? null : lastResolvedPalette);
       setRootAttr('data-agy-optics-mode', currentOpts.enabled === false ? null : (lastIsDark ? 'dark' : 'light'));
+      setRootAttr('data-agy-font-smoothing', currentOpts.enabled !== false && currentOpts.fontSmoothing === false ? 'off' : null);
+      setRootAttr('data-agy-composer-glow', currentOpts.enabled !== false && currentOpts.composerBeamGlow && effectiveMotionLevel() !== 'off' ? '1' : null);
       setRootAttr('data-agy-composer-restyle', currentOpts.enabled !== false && currentOpts.composerRestyle ? '1' : null);
       setRootAttr('data-agy-sidebar-compact', currentOpts.enabled !== false && currentOpts.sidebarCompact ? '1' : null);
+      if (currentOpts.enabled !== false && lastResolvedPalette !== 'native') {
+        const dualBg = DUAL_PALETTES[lastResolvedPalette]?.['--background'];
+        globalThis.__agyOpticsPaletteCanvas = dualBg
+          ? [...dualBg]
+          : [
+              PALETTES[currentOpts.lightThemePreset === 'alabaster' || currentOpts.themePalette === 'warm' ? 'alabaster' : 'crystal']['--background'],
+              PALETTES[currentOpts.themePalette === 'warm' ? 'warm' : 'obsidian']['--background']
+            ];
+      } else {
+        delete globalThis.__agyOpticsPaletteCanvas;
+      }
       setRootAttr(
         'data-agy-logo-ink',
         currentOpts.enabled !== false && (currentOpts.logoInk === 'foreground' || lastResolvedPalette !== 'native' || currentOpts.accentTone !== 'follow')
@@ -1244,6 +1346,135 @@
       if (navFoldBtn.textContent !== label) navFoldBtn.textContent = label;
       navFoldBtn.setAttribute?.('aria-expanded', String(navFoldExpanded));
     };
+
+    // 2b. Hovered sidebar title marquee & virtualized project fold clip transition
+    let activeMarqueeTitle = null;
+    let activeMarqueeAnim = null;
+    let marqueeMeasurement = '';
+    const activeProjectFolds = new Map();
+
+    const clearSidebarMarqueeAndFold = () => {
+      try { activeMarqueeAnim?.cancel?.(); } catch {}
+      activeMarqueeAnim = null;
+      activeMarqueeTitle = null;
+      marqueeMeasurement = '';
+      for (const fold of activeProjectFolds.values()) {
+        try { fold.stop(); } catch {}
+      }
+      activeProjectFolds.clear();
+    };
+
+    const handleSidebarPointerOver = event => {
+      if (disposed || currentOpts.enabled === false || !currentOpts.sidebarTitleMarquee || isReducedMotion()) return;
+      const row = event?.target?.closest?.('.agy-sidebar-row,[data-testid="conversation-row-sidebar"]');
+      const title = row?.querySelector?.('span.truncate');
+      if (title !== activeMarqueeTitle) {
+        try { activeMarqueeAnim?.cancel?.(); } catch {}
+        activeMarqueeAnim = null;
+        activeMarqueeTitle = title || null;
+        marqueeMeasurement = '';
+      }
+      if (!title || typeof doc?.createRange !== 'function' || typeof title.animate !== 'function') return;
+      try {
+        const range = doc.createRange();
+        range.selectNodeContents(title);
+        const overflow = Math.max(0, (range.getBoundingClientRect?.()?.width || 0) - (title.clientWidth || 0));
+        const key = `${row.getAttribute?.('data-cascade-id') || ''}/${title.textContent || ''}/${Math.round(overflow)}`;
+        if (key === marqueeMeasurement) return;
+        marqueeMeasurement = key;
+        activeMarqueeAnim?.cancel?.();
+        if (overflow < 1) return;
+        const fontPx = parseFloat(win?.getComputedStyle?.(title)?.fontSize || '14') || 14;
+        const speed = fontPx * 2;
+        activeMarqueeAnim = title.animate(
+          [{ textIndent: '0px' }, { textIndent: `${-overflow}px` }],
+          { delay: 350, duration: (overflow / speed) * 1000, easing: 'cubic-bezier(.49,.6,.7,1)', fill: 'forwards' }
+        );
+      } catch {}
+    };
+
+    const handleSidebarPointerOut = event => {
+      if (!activeMarqueeTitle) return;
+      const rel = event?.relatedTarget;
+      if (rel && activeMarqueeTitle.closest?.('.agy-sidebar-row,[data-testid="conversation-row-sidebar"]')?.contains?.(rel)) return;
+      try { activeMarqueeAnim?.cancel?.(); } catch {}
+      activeMarqueeAnim = null;
+      activeMarqueeTitle = null;
+      marqueeMeasurement = '';
+    };
+
+    const handleProjectFoldClick = event => {
+      if (disposed || currentOpts.enabled === false || !currentOpts.sidebarTitleMarquee || isReducedMotion()) return;
+      const header = event?.target?.closest?.('[data-testid="project-header"]');
+      if (!header || typeof win?.requestAnimationFrame !== 'function') return;
+      const headRow = header.closest?.('[data-index]');
+      const list = headRow?.parentElement;
+      if (!list) return;
+      const wasOpen = header.getAttribute?.('aria-expanded') === 'true';
+      const collectChildren = () => {
+        const out = [];
+        for (let row = headRow.nextElementSibling; row?.hasAttribute?.('data-index'); row = row.nextElementSibling) {
+          if (row.querySelector?.('[data-testid="project-header"]') || row.querySelector?.('[data-testid="section-header"]')) break;
+          out.push(row);
+        }
+        return out;
+      };
+      const before = collectChildren();
+      const anchorBottom = headRow.getBoundingClientRect?.()?.bottom || 0;
+      const oldTops = before.map(r => (r.getBoundingClientRect?.()?.top || 0) - anchorBottom);
+      win.requestAnimationFrame(() => {
+        if (disposed || !header.isConnected) return;
+        const nowOpen = header.getAttribute?.('aria-expanded') === 'true';
+        if (nowOpen === wasOpen) return;
+        const opening = !wasOpen;
+        activeProjectFolds.get(header)?.stop();
+        const rows = opening ? collectChildren().filter(r => !before.includes(r)) : before.filter(r => !r.isConnected);
+        if (!rows.length || typeof rows[0]?.animate !== 'function') return;
+        const topRef = opening ? (headRow.getBoundingClientRect?.()?.bottom || 0) : anchorBottom;
+        const offsets = rows.map(r => opening ? ((r.getBoundingClientRect?.()?.top || 0) - topRef) : oldTops[before.indexOf(r)]);
+        let exitLayer = null;
+        if (!opening && typeof doc?.createElement === 'function') {
+          exitLayer = doc.createElement('div');
+          exitLayer.className = 'agy-project-fold-exit';
+          exitLayer.setAttribute?.('aria-hidden', 'true');
+          exitLayer.setAttribute?.('data-agy-optics-el', 'fold-exit');
+          setInlineStyle(exitLayer, 'top', `${(headRow.getBoundingClientRect?.()?.bottom || 0) - (list.getBoundingClientRect?.()?.top || 0)}px`);
+          list.appendChild?.(exitLayer);
+        }
+        const targets = rows.map((r, idx) => {
+          if (opening) return r;
+          if (!exitLayer || typeof r.cloneNode !== 'function') return null;
+          const copy = r.cloneNode(true);
+          copy.removeAttribute?.('data-index');
+          setInlineStyle(copy, 'transform', 'none');
+          setInlineStyle(copy, 'top', `${offsets[idx]}px`);
+          exitLayer.appendChild?.(copy);
+          return copy;
+        }).filter(Boolean);
+        if (!targets.length) { exitLayer?.remove?.(); return; }
+        const bottoms = targets.map((r, idx) => offsets[idx] + (r.offsetHeight || 28));
+        const height = Math.max(1, ...bottoms);
+        const initial = Number(wasOpen), end = Number(opening);
+        const anims = targets.map((r, idx) => r.animate(
+          [initial, end].map(frac => ({ clipPath: `inset(0 0 ${bottoms[idx] - height * frac}px 0)`, opacity: frac })),
+          { duration: 280, easing: 'cubic-bezier(.19,1,.22,1)', fill: 'both' }
+        ));
+        const stop = () => {
+          if (anims[0]) anims[0].onfinish = null;
+          for (const a of anims) { try { a?.cancel?.(); } catch {} }
+          exitLayer?.remove?.();
+          activeProjectFolds.delete(header);
+        };
+        activeProjectFolds.set(header, { stop });
+        if (anims[0]) anims[0].onfinish = stop;
+      });
+    };
+
+    doc?.addEventListener?.('pointerover', handleSidebarPointerOver, listenerOpts);
+    doc?.addEventListener?.('pointerout', handleSidebarPointerOut, listenerOpts);
+    doc?.addEventListener?.('focusin', handleSidebarPointerOver, listenerOpts);
+    doc?.addEventListener?.('focusout', handleSidebarPointerOut, listenerOpts);
+    doc?.addEventListener?.('click', handleProjectFoldClick, { ...listenerOpts, capture: true });
 
     // 3. Studio Placeholder Style (restores originals cleanly)
     const originalPlaceholders = new Map();
@@ -2296,6 +2527,9 @@
       syncTriggerVial();
       syncMascots();
 
+      if (currentOpts.enabled === false || !currentOpts.sidebarTitleMarquee) {
+        clearSidebarMarqueeAndFold();
+      }
       if (currentOpts.enabled === false || !currentOpts.smoothCaret || effectiveMotionLevel() === 'off') {
         removeCaretEl();
       }
@@ -2330,6 +2564,8 @@
       unmountHomeRipple();
       unmountMascot();
       clearNavFold();
+      clearSidebarMarqueeAndFold();
+      delete globalThis.__agyOpticsPaletteCanvas;
       restorePlaceholders();
       restoreTriggerVials();
 
