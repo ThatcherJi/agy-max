@@ -71,7 +71,7 @@
     return new File([text], `pasted-${n}.txt`, { type: 'text/plain' });
   }
 
-  function recover(text, title, expand, extraAction, onEdit) {
+  function recover(text, title, expand, extraAction, save) {
     const el = (tag, css, content) => {
       const node = document.createElement(tag);
       node.style.cssText = css;
@@ -81,20 +81,33 @@
     const border = '1px solid var(--border,rgba(128,128,128,.3))';
     const muted = 'var(--muted-foreground,GrayText)';
     const meta = value => t(`${countLines(value)} 行，${value.length} 字`, `${countLines(value)} lines, ${value.length} chars`);
-    const dialog = el('dialog', `width:min(720px,92vw);padding:0;border:${border};border-radius:14px;background:var(--background,Canvas);color:var(--foreground,CanvasText);box-shadow:0 24px 64px rgba(0,0,0,.28)`);
+    const dialog = el('dialog', `position:fixed;inset:0;margin:auto;width:min(720px,92vw);height:fit-content;max-height:94vh;overflow:auto;padding:0;border:${border};border-radius:14px;background:var(--background,Canvas);color:var(--foreground,CanvasText);box-shadow:0 24px 64px rgba(0,0,0,.28)`);
     dialog.setAttribute('aria-label', title);
     const counter = el('span', `font-size:12px;color:${muted};white-space:nowrap`, meta(text));
-    const head = el('div', 'display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:16px 18px 10px');
+    const head = el('div', 'display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:16px 18px 10px;cursor:move;touch-action:none;user-select:none');
     head.append(el('span', 'font-size:14px;font-weight:600', title), counter);
+    head.onpointerdown = event => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      const rect = dialog.getBoundingClientRect();
+      const dx = event.clientX - rect.left, dy = event.clientY - rect.top;
+      head.setPointerCapture(event.pointerId);
+      head.onpointermove = move => {
+        if (move.pointerId !== event.pointerId) return;
+        const left = Math.max(0, Math.min(innerWidth - rect.width, move.clientX - dx));
+        const top = Math.max(0, Math.min(innerHeight - rect.height, move.clientY - dy));
+        Object.assign(dialog.style, { inset: 'auto', margin: '0', left: left + 'px', top: top + 'px' });
+      };
+    };
+    head.onlostpointercapture = () => { head.onpointermove = null; };
     const input = el('textarea', `display:block;box-sizing:border-box;width:calc(100% - 36px);height:52vh;margin:0 18px;padding:10px 12px;border:${border};border-radius:10px;background:var(--card,transparent);color:inherit;font:inherit;font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;resize:vertical`);
     let current = text;
     input.value = text;
     input.spellcheck = false;
-    input.readOnly = !onEdit && !extraAction?.edit;
+    input.readOnly = !save;
     input.setAttribute('aria-label', t('粘贴文本内容', 'Pasted text content'));
-    const status = el('div', `min-height:18px;padding:8px 18px 0;font-size:12px;color:${muted}`, extraAction?.hint || (onEdit ? t('修改会保留在当前草稿中。', 'Changes are kept in this draft.') : ''));
+    const status = el('div', `min-height:18px;padding:8px 18px 0;font-size:12px;color:${muted}`, save?.hint || '');
     status.setAttribute('role', 'status');
-    input.oninput = () => { current = input.value; counter.textContent = meta(current); onEdit?.(current); };
+    input.oninput = () => { current = input.value; counter.textContent = meta(current); };
     const footer = el('div', 'display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 18px 16px');
     const button = (label, click, primary = false) => {
       const node = el('button', `height:30px;padding:0 14px;border-radius:8px;font:inherit;font-size:13px;cursor:pointer;border:${primary ? '1px solid transparent' : border};background:${primary ? 'var(--primary,#2563eb)' : 'transparent'};color:${primary ? 'var(--primary-foreground,#fff)' : 'inherit'}`, label);
@@ -110,24 +123,26 @@
     });
     copy.style.marginRight = 'auto';
     footer.append(copy);
-    if (extraAction?.label && typeof extraAction.onClick === 'function') {
-      const apply = button(extraAction.label, async () => {
+    const addAction = (action, primary = false) => {
+      const apply = button(action.label, async () => {
         apply.disabled = true;
         try {
-          if (await extraAction.onClick(current)) dialog.close();
+          if (await action.onClick(current)) dialog.close();
           else status.textContent = t('无法修改此消息，请复制全文。', 'Could not edit this message. Copy the text instead.');
         } catch (error) {
           status.textContent = error.message || String(error);
         } finally { apply.disabled = false; }
-      }, extraAction.edit);
+      }, primary);
       footer.append(apply);
-    }
-    footer.append(button(t('关闭', 'Close'), () => dialog.close()));
+    };
+    if (extraAction) addAction(extraAction);
     if (expand) footer.append(button(t('展开回输入框', 'Expand into input'), () => {
-      if (expand()) { dialog.close(); return; }
+      if (expand(current)) { dialog.close(); return; }
       status.textContent = t('输入框里找不到这段粘贴，请复制全文后手动粘贴。', 'This paste is no longer in the input; copy all and paste it manually.');
       status.style.color = 'var(--error,#dc2626)';
-    }, true));
+    }));
+    footer.append(button(save ? t('取消', 'Cancel') : t('关闭', 'Close'), () => dialog.close()));
+    if (save) addAction(save, true);
     dialog.append(head, input, status, footer);
     dialog.addEventListener('close', () => dialog.remove(), { once: true });
     document.body.append(dialog); dialog.showModal();
@@ -194,18 +209,19 @@
     const entry = pool.get(id);
     if (!entry) return React.createElement('span', null, t('粘贴文本已失效，请重新粘贴', 'Pasted text expired; paste it again'));
     const props = { entry, React, id };
-    return React.useId ? React.createElement(PasteChip, props) : PasteChip(props);
+    return React.useState || React.useId ? React.createElement(PasteChip, props) : PasteChip(props);
   }
 
   function PasteChip({ entry, React, id, sentRef }) {
+    const refresh = React.useState?.(0)[1];
     return pasteButton(entry, React, target => {
       const adapter = globalThis.__agyNativeAdapter;
       if (sentRef) {
         const step = target?.closest?.('[data-testid="user-input-step"]');
         const handler = step && adapter?.providers?.(step)?.find(p => p.value?.stepHandler)?.value.stepHandler;
         const canEdit = messageEdit && handler?.revertToIndex && !handler.isViewOnlyMode?.();
-        recover(entry.text, chipTitle(entry), null, canEdit ? {
-          label: t('应用到消息草稿', 'Apply to message draft'), edit: true,
+        recover(entry.text, chipTitle(entry), null, null, canEdit ? {
+          label: t('保存到编辑草稿', 'Save to message draft'),
           hint: t('修改后可回到消息草稿，确认后再发送。', 'Apply your changes to the draft, then send when ready.'),
           onClick: async text => Boolean(await adapter.beginEdit(step, { pastedText: { ref: sentRef, text } }))
         } : null);
@@ -223,9 +239,14 @@
             }
           }
         : null;
-      recover(entry.text, chipTitle(entry), () => replaceChip(entry, id, entry.text, liveEditor), fallbackNative, value => {
-        entry.text = value;
-        entry.lines = countLines(value);
+      recover(entry.text, chipTitle(entry), value => replaceChip(entry, id, value, liveEditor), fallbackNative, {
+        label: t('保存', 'Save'),
+        onClick(value) {
+          entry.text = value;
+          entry.lines = countLines(value);
+          refresh?.(n => n + 1);
+          return true;
+        }
       });
     });
   }

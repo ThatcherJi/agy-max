@@ -205,14 +205,26 @@ test('pill expands into the remounted composer when the original editor is stale
   assert.deepEqual(json(h.nodes()), [{ type: 'text', text: 'x'.repeat(1000) }]);
 });
 
-test('edits in the pill dialog are sent instead of the original paste', async () => {
+test('cancel discards changes and save updates the chip in place until explicitly sent', async () => {
   const h = harness();
   h.paste(multi(21));
-  h.ctx.pill({ item: h.payload().items[0].chunk.value }).props.onClick({ preventDefault() {}, stopPropagation() {} });
-  const input = h.dialogs[0].children[1];
+  const open = () => {
+    h.ctx.pill({ item: h.payload().items[0].chunk.value }).props.onClick({ preventDefault() {}, stopPropagation() {} });
+    return h.dialogs.at(-1);
+  };
+  const cancelled = open();
+  cancelled.children[1].value = 'unsaved';
+  cancelled.children[1].oninput();
+  findText(cancelled, 'Cancel').onclick();
+  const dialog = open(), input = dialog.children[1];
+  assert.equal(input.value, multi(21));
   input.value = 'fixed\ntext';
   input.oninput();
-  assert.ok(findText(h.dialogs[0], '2 lines, 10 chars'), 'counter follows edits');
+  assert.ok(findText(dialog, '2 lines, 10 chars'), 'counter follows edits');
+  await findText(dialog, 'Save').onclick();
+  assert.equal(h.calls.length, 0);
+  assert.equal(h.nodes()[0].type, 'contextScopeItemMention');
+  assert.equal(open().children[1].value, 'fixed\ntext');
   const sent = await h.sendDraft();
   assert.deepEqual(json(sent.items.map(i => i.chunk.value)), ['[Pasted text #1 +2 lines]', appendix('[Pasted text #1 +2 lines]', 'fixed\ntext')]);
 });
@@ -251,9 +263,10 @@ test('editing a sent chip creates a draft with the new text without changing his
   const bridge = h.ctx.__agyLongPaste;
   const chipItem = bridge.renderMessageItems(sent.items)[0];
   const composer = h.editor.getRootElement().__reactFiber$fixture;
+  let rewinds = 0;
   const step = { __reactFiber$fixture: {
     tag: 0, memoizedProps: { cascadeId: 'conv', metadata: { index: 1 }, step: sent },
-    return: { tag: 10, type: {}, memoizedProps: { value: { stepHandler: { revertToIndex() { assert.fail('must not revert while opening draft'); } } } }, return: composer }
+    return: { tag: 10, type: {}, memoizedProps: { value: { stepHandler: { revertToIndex() { rewinds++; } } } }, return: composer }
   } };
   Object.assign(h.ctx, {
     HU: metadata => metadata.index,
@@ -262,17 +275,32 @@ test('editing a sent chip creates a draft with the new text without changing his
   });
   bridge.setOptions({ language: 'en', messageEdit: true });
   const chip = h.ctx.pill({ item: chipItem.chunk.value });
-  chip.type(chip.props).props.onClick({ currentTarget: { closest: () => step }, preventDefault() {}, stopPropagation() {} });
+  const openSent = () => chip.type(chip.props).props.onClick({ currentTarget: { closest: () => step }, preventDefault() {}, stopPropagation() {} });
+  openSent();
   const dialog = h.dialogs[0], input = dialog.children[1];
   assert.equal(input.readOnly, false);
   assert.equal(input.value, pasted);
   input.value = 'updated\ntext'; input.oninput();
-  await findText(dialog, 'Apply to message draft').onclick();
+  await findText(dialog, 'Save to message draft').onclick();
   assert.equal(h.calls.length, 1, 'applying an edit must not resend');
   assert.ok(sent.items.at(-1).chunk.value.endsWith(pasted));
   assert.equal(h.ctx.__agyNativeAdapter.pendingEdit?.element, step);
   const rebuilt = await bridge.prepareOutgoingPayload({ items: bridge.editorItems(h.editor), media: [] }).build();
   assert.deepEqual(json(rebuilt.items.map(item => item.chunk.value)), ['[Pasted text #2 +2 lines]', ' question', appendix('[Pasted text #2 +2 lines]', 'updated\ntext')]);
+  assert.equal(h.ctx.__agyNativeAdapter.cancelEdit(), true);
+  openSent();
+  const next = h.dialogs.at(-1);
+  assert.equal(next.children[1].value, pasted);
+  next.children[1].value = 'explicit resend';
+  next.children[1].oninput();
+  await findText(next, 'Save to message draft').onclick();
+  assert.equal(rewinds, 0);
+  assert.equal(h.calls.length, 1);
+  const resent = await h.sendDraft();
+  assert.equal(rewinds, 1);
+  assert.equal(h.calls.length, 2);
+  assert.ok(resent.items.at(-1).chunk.value.endsWith('\nexplicit resend'));
+  assert.ok(!resent.items.at(-1).chunk.value.includes(pasted));
   const unmatched = [plain('A literal [Pasted text #1]\n\n---\n[Pasted text #1]\nnot\na match')];
   assert.equal(bridge.renderMessageItems(unmatched), unmatched);
 });
@@ -379,7 +407,7 @@ test('legacy attachment mode uses the next filename and offers recovery on no-op
   assert.equal(h.paste(text).prevented, undefined);
 });
 
-test('attachment mode saves 1-32 MiB plain text to private local file via chunked RPC and cleans up on attach failure', async () => {
+test('attachment mode handles exact UTF-8 limits, native bypass and file recovery', async () => {
   const { mkdtempSync, rmSync, existsSync, readFileSync: readFs } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
@@ -403,13 +431,37 @@ test('attachment mode saves 1-32 MiB plain text to private local file via chunke
     h.ctx.__agyNativeAdapter.attachFileToComposer = async ref => { attachedRefs.push(ref); return { ok: true, mode: 'mention' }; };
     h.ctx.__agyLongPaste.setOptions({ mode: 'attachment', threshold: 1000, language: 'zh-CN', request: routeRpc });
 
-    const bigText = '日志行-oversized-\n'.repeat(80000); // ~1.7 MiB (> 1 MiB, multi-chunk)
-    assert.equal(h.paste(bigText).prevented, true);
-    await new Promise(r => setTimeout(r, 30));
-    assert.equal(attachedRefs.length, 1);
-    const savedPath = fileURLToPath(attachedRefs[0].uri);
-    assert.equal(existsSync(savedPath), true);
-    assert.equal(readFs(savedPath, 'utf8'), bigText);
+    const MiB = 1024 * 1024;
+    const tail = '\nTAIL-' + randomUUID();
+    const sample = size => {
+      const room = size - Buffer.byteLength(tail);
+      return '中'.repeat(Math.floor(room / 3)) + 'x'.repeat(room % 3) + tail;
+    };
+    const nativeText = sample(MiB);
+    assert.equal(h.paste(nativeText).prevented, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(await h.getMedia()[0].file.text(), nativeText);
+    assert.equal(attachedRefs.length, 0);
+    const bigText = sample(MiB + 1);
+    for (const text of [bigText, sample(32 * MiB)]) {
+      assert.equal(h.paste(text).prevented, true);
+      await new Promise(resolve => setImmediate(resolve));
+      const ref = attachedRefs.at(-1);
+      assert.equal(ref.mode, 'mention');
+      const savedPath = fileURLToPath(ref.uri);
+      assert.ok(savedPath.endsWith('.txt'));
+      assert.equal(readFs(savedPath, 'utf8'), text);
+    }
+    assert.equal(attachedRefs.length, 2);
+    assert.equal(h.paste(sample(32 * MiB + 1)).prevented, undefined);
+    h.doc.title = 'Test (SSH: host)';
+    assert.equal(h.paste(bigText).prevented, undefined);
+    h.doc.title = '';
+    for (const mod of ['metaKey', 'ctrlKey']) {
+      h.key({key: 'V', [mod]: true, shiftKey: true});
+      assert.equal(h.paste(bigText).prevented, undefined);
+    }
+    assert.equal(attachedRefs.length, 2);
 
     // Failed attach rolls back saved file and opens recovery dialog
     const failH = harness({ mode: 'attachment' });
@@ -418,9 +470,11 @@ test('attachment mode saves 1-32 MiB plain text to private local file via chunke
     failH.ctx.__agyNativeAdapter.attachFileToComposer = async ref => { failedUri = ref.uri; return { ok: false }; };
     failH.ctx.__agyLongPaste.setOptions({ mode: 'attachment', threshold: 1000, language: 'zh-CN', request: routeRpc });
     assert.equal(failH.paste(bigText).prevented, true);
-    await new Promise(r => setTimeout(r, 30));
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(existsSync(fileURLToPath(failedUri)), false);
     assert.equal(failH.dialogs.length, 1);
+    await findText(failH.dialogs[0], '复制全文').onclick();
+    assert.deepEqual(failH.copied, [bigText]);
   } finally {
     store.dispose();
     rmSync(dataDir, { recursive: true, force: true });
