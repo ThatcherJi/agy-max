@@ -126,8 +126,9 @@
       --agy-row-sel-bg: #eff6ff;
       --agy-row-sel-fg: #1d4ed8;
     }
-    html.dark[${ROOT_ATTR}="1"],
-    html[data-theme="dark"][${ROOT_ATTR}="1"] {
+    /* Dark mode: Antigravity may mark dark on <html> or on an ancestor (Windows 2.37 puts it below <html>), issue #72 */
+    html:is(.dark,[data-theme="dark"],[data-agy-optics-mode="dark"])[${ROOT_ATTR}="1"],
+    html[${ROOT_ATTR}="1"] :is(.dark,.theme-dark) {
       --agy-sb-canvas: var(--sidebar, #0c0d11);
       --agy-drawer-bg: color-mix(in srgb, var(--card, #181a20) 92%, #ffffff 8%);
       --agy-drawer-hdr-bg: color-mix(in srgb, var(--card, #181a20) 96%, #ffffff 11%);
