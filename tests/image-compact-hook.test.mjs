@@ -128,9 +128,6 @@ test('text, partial, remote, unsupported and unsafe paths retain native behavior
   assert.equal(f.send('PreToolUse', 3).decision, 'deny');
   f.opts.settings = { ...DEFAULT_SETTINGS, imageCompactDedupRead: false };
   assert.deepEqual(f.send('PreToolUse', 3), allow);
-  f.opts.settings = DEFAULT_SETTINGS;
-  writeFileSync(join(f.cwd, '.agy-ssh-project.json'), 'unreadable marker');
-  assert.deepEqual(f.send('PreToolUse', 3), allow);
 });
 
 test('Context settings defaults, validation and telemetry ownership', t => {

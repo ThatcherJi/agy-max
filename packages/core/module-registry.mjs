@@ -20,16 +20,6 @@ import {
   writeModuleBundle
 } from './module-bundle.mjs';
 
-const SSH_MCP_SERVER_CONFIG = Object.freeze({
-  'agy-ssh-projects': {
-    command: 'node',
-    args: [
-      '-e',
-      "var f=require('fs'),p=require('path'),o=require('os'),u=require('url'),e=process.env,h='';try{h=o.homedir()}catch(x){}for(var d of[e.PLUGIN_ROOT,e.AGY_PLUGIN_ROOT,h?p.join(h,'.gemini','config','plugins','agy-max'):'']){if(d){var s=p.resolve(d,'scripts','ssh-mcp-server.mjs');if(f.existsSync(s)&&f.existsSync(p.resolve(d,'plugin.json'))){import(u.pathToFileURL(s).href);break;}}}"
-    ]
-  }
-});
-
 function writeAtomicJson(filePath, value, mode = 0o600) {
   mkdirSync(dirname(filePath), { recursive: true });
   const tmp = join(dirname(filePath), `.agy-mod-${randomUUID()}.tmp`);
@@ -167,12 +157,12 @@ export function isSshModuleInstalled({ home = homedir() } = {}) {
     && existsSync(join(root, 'antigravity', 'plugin_data', 'agy-max', 'modules', 'ssh-remote', 'module.json'));
 }
 
-export function syncRuntimeModuleIntegrations({ installedPluginDir, sshActive, boundaryActive = sshActive, keepAliveHookActive = false, imageCompactHookActive = false }) {
+export function syncRuntimeModuleIntegrations({ installedPluginDir, keepAliveHookActive = false, imageCompactHookActive = false }) {
   if (!installedPluginDir || !existsSync(join(installedPluginDir, 'plugin.json'))) return;
   try {
     const mcpPath = join(installedPluginDir, 'mcp_config.json');
     if (existsSync(mcpPath) && !lstatSync(mcpPath).isSymbolicLink()) {
-      const want = { mcpServers: sshActive ? SSH_MCP_SERVER_CONFIG : {} };
+      const want = { mcpServers: {} };
       const cur = readJsonSafe(mcpPath, null);
       if (JSON.stringify(cur) !== JSON.stringify(want)) {
         writeAtomicJson(mcpPath, want, 0o644);
@@ -183,11 +173,10 @@ export function syncRuntimeModuleIntegrations({ installedPluginDir, sshActive, b
       const cur = readJsonSafe(hooksPath, null);
       if (cur && typeof cur === 'object') {
         let nextHooks = null;
-        if (cur['agy-max-ssh-boundary']) {
-          const nextBoundary = Boolean(boundaryActive);
-          if (cur['agy-max-ssh-boundary'].enabled !== nextBoundary) {
-            nextHooks = { ...(nextHooks || cur), 'agy-max-ssh-boundary': { ...cur['agy-max-ssh-boundary'], enabled: nextBoundary } };
-          }
+        if ('agy-max-ssh-boundary' in cur) {
+          const copy = { ...(nextHooks || cur) };
+          delete copy['agy-max-ssh-boundary'];
+          nextHooks = copy;
         }
         if (cur['agy-max/cache-keepalive']) {
           const nextKeepAlive = Boolean(keepAliveHookActive);
@@ -352,9 +341,6 @@ export function createModuleRegistry({
     const telemetryActive = Boolean(resolveModuleState('telemetry', manifest)?.active);
     syncRuntimeModuleIntegrations({
       installedPluginDir: targetDir,
-      sshActive: Boolean(resolveModuleState('ssh-remote', manifest)?.active),
-      // Keep the local-execution guard while saved SSH projects exist, even with the module uninstalled.
-      boundaryActive: Boolean(resolveModuleState('ssh-remote', manifest)?.active) || hasSavedSshProjects(),
       keepAliveHookActive: Boolean(curOpts.enabled !== false && curOpts.cacheKeepAlive === true && telemetryActive),
       imageCompactHookActive: telemetryActive && curOpts.enabled !== false && curOpts.imageCompactDedupRead !== false
     });
@@ -406,6 +392,14 @@ export function createModuleRegistry({
       };
       saveManifest(manifest);
     } else {
+      let manifestChanged = false;
+      for (const defId of DEFAULT_MODULE_IDS) {
+        if (!manifest.installed.includes(defId) && !manifest.explicitlyUninstalled.includes(defId)) {
+          manifest.installed.push(defId);
+          manifestChanged = true;
+        }
+      }
+      if (manifestChanged) saveManifest(manifest);
       // Heal missing or outdated seed-backed module directories on version upgrade
       for (const id of manifest.installed) {
         const modDir = join(modulesRoot, id);
@@ -492,7 +486,9 @@ export function createModuleRegistry({
 
   function hasSavedSshProjects() {
     const sshDir = join(resolvedDataDir, 'ssh-projects');
-    return hasNonEmptyArrayInJson(join(sshDir, 'projects.json'), 'projects') || hasNonEmptyArrayInJson(join(sshDir, 'hosts.json'), 'hosts');
+    return hasNonEmptyArrayInJson(join(resolvedDataDir, 'ssh-tabs.json'), 'tabs')
+      || hasNonEmptyArrayInJson(join(sshDir, 'projects.json'), 'projects')
+      || hasNonEmptyArrayInJson(join(sshDir, 'hosts.json'), 'hosts');
   }
 
   function listModules() {

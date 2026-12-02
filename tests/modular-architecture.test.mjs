@@ -42,7 +42,7 @@ test('fresh install pre-installs only the 4 core modules and excludes optional m
     });
 
     assert.deepEqual(registry.activeIds(), DEFAULT_MODULE_IDS);
-    for (const optId of ['optics', 'accounts', 'proxy', 'ssh-remote']) {
+    for (const optId of ['optics', 'accounts', 'proxy']) {
       assert.equal(registry.isActive(optId), false);
       assert.equal(existsSync(join(s.dataDir, 'modules', optId)), false);
     }
@@ -53,8 +53,8 @@ test('fresh install pre-installs only the 4 core modules and excludes optional m
       resolveModuleDir: id => registry.moduleDir(id)
     });
     assert.equal(leanSrc.includes('function createOptics'), false);
-    assert.equal(leanSrc.includes('globalThis.__agyCreateSshProjects ='), false);
-    assert.equal(leanSrc.includes('function installSshCommandPaste'), false);
+    assert.equal(leanSrc.includes('globalThis.__agyCreateSshProjects ='), true);
+    assert.equal(leanSrc.includes('function installSshCommandPaste'), true);
     assert.equal(leanSrc.includes('__agyInlineImages'), true);
     assert.equal(leanSrc.includes('__agyCreateAuxFileTree'), true);
 
@@ -386,7 +386,7 @@ test('all unpacked module bundles load service.mjs cleanly outside repo tree wit
       defaultSettings: DEFAULT_SETTINGS,
       version: PKG_VERSION
     });
-    for (const optId of ['optics', 'accounts', 'proxy', 'ssh-remote']) {
+    for (const optId of ['optics', 'accounts', 'proxy']) {
       await registry.installModule(optId, { preferSeed: true });
     }
     const bus = createHookBus();
@@ -445,30 +445,22 @@ test('syncIntegrations: true initializes without recursion and toggles SSH MCP +
 
     assert.deepEqual(registry.activeIds(), DEFAULT_MODULE_IDS);
     assert.equal(registry.isActive('i18n'), true);
-    assert.equal(registry.isActive('ssh-remote'), false);
+    assert.equal(registry.isActive('ssh-remote'), true);
 
     const mcpInitial = JSON.parse(readFileSync(join(installedDir, 'mcp_config.json'), 'utf8'));
     const hooksInitial = JSON.parse(readFileSync(join(installedDir, 'hooks.json'), 'utf8'));
     assert.deepEqual(mcpInitial, { mcpServers: {} });
-    assert.equal(hooksInitial['agy-max-ssh-boundary'].enabled, false);
+    assert.equal('agy-max-ssh-boundary' in hooksInitial, false);
     assert.equal(hooksInitial['agy-max/image-compact'].enabled, false);
     settingsStore.set({ imageCompact: false, imageCompactDedupRead: true });
     registry.syncIntegrations();
     assert.equal(JSON.parse(readFileSync(join(installedDir, 'hooks.json'), 'utf8'))['agy-max/image-compact'].enabled, true);
 
-    await registry.installModule('ssh-remote', { preferSeed: true });
-    assert.equal(registry.isActive('ssh-remote'), true);
-    const mcpWithSsh = JSON.parse(readFileSync(join(installedDir, 'mcp_config.json'), 'utf8'));
-    const hooksWithSsh = JSON.parse(readFileSync(join(installedDir, 'hooks.json'), 'utf8'));
-    assert.ok(mcpWithSsh.mcpServers['agy-ssh-projects']);
-    assert.equal(hooksWithSsh['agy-max-ssh-boundary'].enabled, true);
-
     await registry.uninstallModule('ssh-remote');
     assert.equal(registry.isActive('ssh-remote'), false);
-    const mcpAfterUninstall = JSON.parse(readFileSync(join(installedDir, 'mcp_config.json'), 'utf8'));
-    const hooksAfterUninstall = JSON.parse(readFileSync(join(installedDir, 'hooks.json'), 'utf8'));
-    assert.deepEqual(mcpAfterUninstall, { mcpServers: {} });
-    assert.equal(hooksAfterUninstall['agy-max-ssh-boundary'].enabled, false);
+    await registry.installModule('ssh-remote', { preferSeed: true });
+    assert.equal(registry.isActive('ssh-remote'), true);
+    assert.deepEqual(JSON.parse(readFileSync(join(installedDir, 'mcp_config.json'), 'utf8')), { mcpServers: {} });
   } finally {
     s.clean();
   }
@@ -524,11 +516,10 @@ test('concurrent installs keep both modules, online modules refresh on core upgr
     writeFileSync(join(s.dataDir, 'ssh-projects', 'hosts.json'), JSON.stringify({ format: 1, hosts: { 'host-1': { id: 'host-1' } } }));
     make(PKG_VERSION).ensureInitialized();
     const hooksWithData = JSON.parse(readFileSync(join(installedDir, 'hooks.json'), 'utf8'));
-    assert.equal(hooksWithData['agy-max-ssh-boundary'].enabled, true);
+    assert.equal('agy-max-ssh-boundary' in hooksWithData, false);
     assert.deepEqual(JSON.parse(readFileSync(join(installedDir, 'mcp_config.json'), 'utf8')), { mcpServers: {} });
     await make(PKG_VERSION).uninstallModule('ssh-remote', { purgeData: true });
     assert.deepEqual(removed.ssh, ['host-1']);
-    assert.equal(JSON.parse(readFileSync(join(installedDir, 'hooks.json'), 'utf8'))['agy-max-ssh-boundary'].enabled, false);
   } finally {
     s.clean();
   }
