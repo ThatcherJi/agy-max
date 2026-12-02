@@ -281,3 +281,51 @@ test('legacy attachment mode uses the next filename and offers recovery on no-op
   h.ctx.__agyLongPaste.dispose();
   assert.equal(h.paste(text).prevented, undefined);
 });
+
+test('attachment mode saves 1-32 MiB plain text to private local file via chunked RPC and cleans up on attach failure', async () => {
+  const { mkdtempSync, rmSync, existsSync, readFileSync: readFs } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const { createOversizedPasteStore } = await import('../packages/chat-flow/oversized-paste-store.mjs');
+
+  const dataDir = mkdtempSync(join(tmpdir(), 'agy-oversized-paste-'));
+  const store = createOversizedPasteStore(dataDir);
+  const owner = { clientId: 'c1', clientSignal: new AbortController().signal };
+  const routeRpc = async (method, req) => {
+    if (method === 'chatFlow.beginPasteText') return store.begin(req, owner);
+    if (method === 'chatFlow.appendPasteTextChunk') return store.append(req, owner);
+    if (method === 'chatFlow.savePasteText') return store.save(req, owner);
+    if (method === 'chatFlow.releasePasteText') return store.release(req, owner);
+    throw new Error(`unexpected ${method}`);
+  };
+  try {
+    const attachedRefs = [];
+    const h = harness({ mode: 'attachment' });
+    h.ctx.btoa = str => Buffer.from(str, 'binary').toString('base64');
+    h.ctx.__agyNativeAdapter.attachFileToComposer = async ref => { attachedRefs.push(ref); return { ok: true, mode: 'mention' }; };
+    h.ctx.__agyLongPaste.setOptions({ mode: 'attachment', threshold: 1000, language: 'zh-CN', request: routeRpc });
+
+    const bigText = '日志行-oversized-\n'.repeat(80000); // ~1.7 MiB (> 1 MiB, multi-chunk)
+    assert.equal(h.paste(bigText).prevented, true);
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(attachedRefs.length, 1);
+    const savedPath = fileURLToPath(attachedRefs[0].uri);
+    assert.equal(existsSync(savedPath), true);
+    assert.equal(readFs(savedPath, 'utf8'), bigText);
+
+    // Failed attach rolls back saved file and opens recovery dialog
+    const failH = harness({ mode: 'attachment' });
+    failH.ctx.btoa = str => Buffer.from(str, 'binary').toString('base64');
+    let failedUri = '';
+    failH.ctx.__agyNativeAdapter.attachFileToComposer = async ref => { failedUri = ref.uri; return { ok: false }; };
+    failH.ctx.__agyLongPaste.setOptions({ mode: 'attachment', threshold: 1000, language: 'zh-CN', request: routeRpc });
+    assert.equal(failH.paste(bigText).prevented, true);
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(existsSync(fileURLToPath(failedUri)), false);
+    assert.equal(failH.dialogs.length, 1);
+  } finally {
+    store.dispose();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

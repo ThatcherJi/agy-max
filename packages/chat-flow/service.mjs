@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { createChatTreeStore, OUTSIDE_OF_PROJECT } from './conversation-tree-store.mjs';
 import { compactDocumentBytes, createDocUploadStore, readValidatedLocalDocFile } from './doc-compactor.mjs';
 import { createHdImagePasteStore } from './hd-image-paste-store.mjs';
+import { createOversizedPasteStore } from './oversized-paste-store.mjs';
 
 export async function registerModule(bus, ctx) {
   const importCoreLib = name => import(pathToFileURL(join(ctx.pluginRoot, 'lib', name)).href);
@@ -35,6 +36,7 @@ export async function registerModule(bus, ctx) {
   const chatTree = createChatTreeStore(ctx.dataDir, { appDir: ctx.appDir, proto });
   const docUploads = createDocUploadStore(ctx.dataDir);
   const hdImages = createHdImagePasteStore(ctx.dataDir);
+  const oversizedPastes = createOversizedPasteStore(ctx.dataDir);
   const prism = createPrismService({
     settings: ctx.settings,
     dataDir: ctx.dataDir,
@@ -186,6 +188,7 @@ export async function registerModule(bus, ctx) {
     abortAllInOuter(predictAbortsByClient);
     docUploads.dispose();
     hdImages.dispose();
+    oversizedPastes.dispose();
   });
 
   bus.on('state.enrich', 'chat-flow', (acc, { parsed, conversationId, execution, curSettings }) => {
@@ -294,6 +297,21 @@ export async function registerModule(bus, ctx) {
     if (request.method === 'chatFlow.beginHdImage') return hdImages.begin(request, rpcCtx);
     if (request.method === 'chatFlow.appendHdImageChunk') return hdImages.append(request, rpcCtx);
     return hdImages.save(request, rpcCtx);
+  });
+
+  bus.registerRpc('chat-flow', new Set([
+    'chatFlow.beginPasteText', 'chatFlow.appendPasteTextChunk', 'chatFlow.savePasteText', 'chatFlow.releasePasteText'
+  ]), async (request, rpcCtx) => {
+    if (rpcCtx.sshKind === 'ssh' || (await rpcCtx.resolveHost?.())) {
+      throw new Error('SSH 窗口不支持保存本地粘贴文本');
+    }
+    rpcCtx.clientSignal?.throwIfAborted?.();
+    if (request.method === 'chatFlow.releasePasteText') return oversizedPastes.release(request, rpcCtx);
+    const settings = ctx.settings.get();
+    if (settings.enabled === false || settings.longPasteMode === 'off') throw new Error('长文本粘贴已关闭');
+    if (request.method === 'chatFlow.beginPasteText') return oversizedPastes.begin(request, rpcCtx);
+    if (request.method === 'chatFlow.appendPasteTextChunk') return oversizedPastes.append(request, rpcCtx);
+    return oversizedPastes.save(request, rpcCtx);
   });
 
   bus.registerRpc('chat-flow', 'beta.', async (request, rpcCtx = {}) => {

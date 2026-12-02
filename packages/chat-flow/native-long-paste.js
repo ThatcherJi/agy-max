@@ -10,6 +10,8 @@
   let mode = 'off', threshold = 1000, language = 'zh-CN', disposed = false, verbatim = 0;
   let docCompact = false, hostRequest = null, hostNotify = null, lastDropTarget = null;
   const DOC_MAX_BYTES = 128 * 1024 * 1024;
+  const PASTE_INLINE_ATTACH_MAX_BYTES = 1024 * 1024;
+  const PASTE_FILE_REF_MAX_BYTES = 32 * 1024 * 1024;
   const DOC_PDF_MIN_BYTES = 512 * 1024;
   const DOC_CSV_MIN_BYTES = 128 * 1024;
   const DOC_UPLOAD_CHUNK = 960 * 1024;
@@ -249,7 +251,15 @@
     const { editor, box } = adapter?.findComposer?.(editable, { exact: true }) || {};
     const consume = () => { event.preventDefault(); event.stopPropagation(); };
     if (mode === 'attachment') {
-      if (!text || text.length > 1024 * 1024 || new TextEncoder().encode(text).length > 1024 * 1024 || (text.length < threshold && countLines(text) <= 20)) return;
+      if (!text || (text.length < threshold && countLines(text) <= 20)) return;
+      const encoded = text.length > PASTE_INLINE_ATTACH_MAX_BYTES / 4 ? new TextEncoder().encode(text) : null;
+      const byteLen = encoded ? encoded.byteLength : text.length;
+      if (byteLen > PASTE_INLINE_ATTACH_MAX_BYTES) {
+        if (byteLen > PASTE_FILE_REF_MAX_BYTES || isSsh() || typeof hostRequest !== 'function' || typeof adapter?.attachFileToComposer !== 'function') return;
+        consume();
+        void attachOversizedPaste(encoded || new TextEncoder().encode(text), text, editable, adapter);
+        return;
+      }
       const before = mediaList(box);
       const file = before.length < 5 && attachmentFile(text, new Set(before.map(m => mediaName(m).toLowerCase())), box);
       if (!file) return;
@@ -398,6 +408,32 @@
       parts.push(String.fromCharCode(...u8.subarray(i, i + 0x8000)));
     }
     return btoa(parts.join(''));
+  }
+
+  async function attachOversizedPaste(bytes, rawText, editable, adapter) {
+    let uploadId = '', attached = false;
+    try {
+      const conversationId = adapter?.composerCascadeId?.(editable) || '';
+      const started = await hostRequest('chatFlow.beginPasteText', { conversationId, totalSize: bytes.byteLength }, 15000);
+      uploadId = started?.uploadId || '';
+      if (!uploadId) throw new Error('upload-init-failed');
+      for (let offset = 0; offset < bytes.byteLength; offset += DOC_UPLOAD_CHUNK) {
+        if (disposed || mode === 'off') return;
+        const slice = bytes.subarray(offset, Math.min(bytes.byteLength, offset + DOC_UPLOAD_CHUNK));
+        const chunk = await hostRequest('chatFlow.appendPasteTextChunk', { uploadId, offset, base64: bytesToBase64(slice) }, 20000);
+        if (chunk?.ok !== true) throw new Error('chunk-failed');
+      }
+      const saved = await hostRequest('chatFlow.savePasteText', { uploadId }, 20000);
+      if (saved?.ok === true && saved.uri) {
+        const res = await adapter.attachFileToComposer({ mode: 'mention', kind: 'file', uri: saved.uri, name: saved.name }, editable, { exact: true });
+        attached = Boolean(res?.ok);
+      }
+    } catch {} finally {
+      if (uploadId) void hostRequest('chatFlow.releasePasteText', { uploadId, keep: attached }, 5000).catch(() => {});
+    }
+    if (!attached) {
+      recover(rawText, t('超大粘贴文本未添加为本地文件，原文仍可复制', 'Oversized pasted text could not be attached; copy the original here'));
+    }
   }
 
   function isCompactableDocument(file) {
