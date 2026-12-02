@@ -531,7 +531,7 @@ test('composer end-to-end: chunked XLSX drop becomes index chip even at 0 slots,
     const pdfPill = ctx.pill({ item: { scopeItem: { case: 'dynamicContext', value: JSON.parse(nodes()[1].data.data).dynamicContext } } });
     pdfPill.props.onClick({ preventDefault() {}, stopPropagation() {} });
     assert.equal(dialogs.length, 1);
-    const attachOrigBtn = dialogs[0].children.find(el => el.textContent === '改用原文件上传');
+    const attachOrigBtn = dialogs[0].children.at(-1).children.find(el => el.textContent === '改用原文件上传');
     assert.ok(attachOrigBtn, 'Supported MIME types expose fallback native upload button');
     await attachOrigBtn.onclick();
     assert.equal(nativeAttached.some(f => f.name === 'annual.pdf'), true);

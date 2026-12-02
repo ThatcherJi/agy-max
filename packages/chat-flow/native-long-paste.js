@@ -34,6 +34,7 @@
   const isSsh = () => globalThis.sshRemote?.kind === 'ssh' || /\(SSH:\s*[^)]+\)/i.test(document.title || '');
   const mediaName = media => String(media?.description || media?.name || media?.fileName || '').trim();
   const countLines = text => 1 + (text.match(/\r\n|[\r\n]/g)?.length || 0);
+  const previewOf = text => text.slice(0, Math.min(/^(?:[^\r\n]*(?:\r\n|\r|\n)){8}/.exec(text)?.[0].length ?? text.length, 800));
   const anchor = entry => entry.kind === 'doc'
     ? `[Document #${entry.number}: ${entry.fileName}]`
     : `[Pasted text #${entry.number}${entry.lines > 1 ? ` +${entry.lines} lines` : ''}]`;
@@ -67,32 +68,56 @@
     return new File([text], `pasted-${n}.txt`, { type: 'text/plain' });
   }
 
-  function recover(text, title, expand, extraAction) {
-    const dialog = document.createElement('dialog');
-    dialog.setAttribute('aria-label', title);
-    dialog.style.cssText = 'width:min(640px,90vw);padding:16px;border-radius:12px;background:var(--vscode-editorWidget-background,Canvas);color:var(--vscode-foreground,CanvasText)';
-    const heading = document.createElement('p'); heading.textContent = title;
-    const input = document.createElement('textarea'); input.readOnly = true; input.value = text;
-    input.style.cssText = 'width:100%;height:45vh;white-space:pre;resize:vertical';
-    const button = (text, click) => {
-      const el = document.createElement('button'); el.textContent = text; el.onclick = click; return el;
+  function recover(text, title, expand, extraAction, onEdit) {
+    const el = (tag, css, content) => {
+      const node = document.createElement(tag);
+      node.style.cssText = css;
+      if (content != null) node.textContent = content;
+      return node;
     };
-    dialog.append(heading, input, button(t('复制原文', 'Copy original'), async () => {
+    const border = '1px solid var(--border,rgba(128,128,128,.3))';
+    const muted = 'var(--muted-foreground,GrayText)';
+    const meta = value => t(`${countLines(value)} 行，${value.length} 字`, `${countLines(value)} lines, ${value.length} chars`);
+    const dialog = el('dialog', `width:min(720px,92vw);padding:0;border:${border};border-radius:14px;background:var(--background,Canvas);color:var(--foreground,CanvasText);box-shadow:0 24px 64px rgba(0,0,0,.28)`);
+    dialog.setAttribute('aria-label', title);
+    const counter = el('span', `font-size:12px;color:${muted};white-space:nowrap`, meta(text));
+    const head = el('div', 'display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:16px 18px 10px');
+    head.append(el('span', 'font-size:14px;font-weight:600', title), counter);
+    const input = el('textarea', `display:block;box-sizing:border-box;width:calc(100% - 36px);height:52vh;margin:0 18px;padding:10px 12px;border:${border};border-radius:10px;background:var(--card,transparent);color:inherit;font:inherit;font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;resize:vertical;outline:none`);
+    input.value = text;
+    input.spellcheck = false;
+    const status = el('div', `min-height:18px;padding:8px 18px 0;font-size:12px;color:${muted}`, onEdit ? t('可直接修改，改动会自动保存并用于发送。', 'Edit freely; changes are saved and used when sending.') : '');
+    input.oninput = () => { counter.textContent = meta(input.value); onEdit?.(input.value); };
+    const footer = el('div', 'display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 18px 16px');
+    const button = (label, click, primary = false) => {
+      const node = el('button', `height:30px;padding:0 14px;border-radius:8px;font:inherit;font-size:13px;cursor:pointer;border:${primary ? '1px solid transparent' : border};background:${primary ? 'var(--primary,#2563eb)' : 'transparent'};color:${primary ? 'var(--primary-foreground,#fff)' : 'inherit'}`, label);
+      node.type = 'button'; node.onclick = click;
+      return node;
+    };
+    const copy = button(t('复制全文', 'Copy all'), async () => {
       input.select();
-      try { await navigator.clipboard.writeText(text); } catch { document.execCommand?.('copy'); }
-    }));
-    if (expand) dialog.append(button(t('展开回输入框', 'Expand into input'), () => {
-      if (expand()) dialog.close();
-      else heading.textContent = t('无法展开，请复制原文', 'Could not expand; copy the original instead');
-    }));
+      try { await navigator.clipboard.writeText(input.value); } catch { document.execCommand?.('copy'); }
+      copy.textContent = t('已复制', 'Copied');
+    });
+    copy.style.marginRight = 'auto';
+    footer.append(copy);
     if (extraAction?.label && typeof extraAction.onClick === 'function') {
-      dialog.append(button(extraAction.label, async () => {
+      footer.append(button(extraAction.label, async () => {
         if (await extraAction.onClick()) dialog.close();
       }));
     }
-    dialog.append(button(t('关闭', 'Close'), () => dialog.close()));
+    footer.append(button(t('关闭', 'Close'), () => dialog.close()));
+    if (expand) footer.append(button(t('展开回输入框', 'Expand into input'), () => {
+      if (expand()) { dialog.close(); return; }
+      status.textContent = t('输入框里找不到这段粘贴，请复制全文后手动粘贴。', 'This paste is no longer in the input; copy all and paste it manually.');
+      status.style.color = 'var(--error,#dc2626)';
+    }, true));
+    dialog.append(head, input, status, footer);
     dialog.addEventListener('close', () => dialog.remove(), { once: true });
     document.body.append(dialog); dialog.showModal();
+    input.focus?.();
+    input.setSelectionRange?.(0, 0);
+    input.scrollTop = 0;
   }
 
   function reinsertText(editable, text, editor) {
@@ -100,43 +125,24 @@
     try { return typeof document.execCommand === 'function' && document.execCommand('insertText', false, text); } catch { return false; }
   }
 
-  function hasChip(editor, id) {
-    try { let found = false; walk(editor.getEditorState().toJSON().root.children, node => { if (nodeId(node) === id) found = true; }); return found; } catch { return false; }
-  }
-
-  function expandChip(entry, id) {
-    const editor = entry.editor;
-    let inserted = false;
-    try {
-      editor.update(() => {
-        const state = editor._pendingEditorState;
-        const node = [...(state?._nodeMap?.values() || [])].find(n => nodeId({ data: n.getData?.() }) === id);
-        if (!node) return;
-        const index = node.getIndexWithinParent();
-        const selection = node.getParent().select(index, index + 1);
-        selection.insertRawText(entry.text);
-        inserted = true;
-      }, { discrete: true });
-      return inserted;
-    } catch { return false; }
-  }
-
-  function removeChip(entry, id) {
-    const editor = entry.editor;
-    let removed = false;
-    try {
-      editor.update(() => {
-        const state = editor._pendingEditorState;
-        const node = [...(state?._nodeMap?.values() || [])].find(n => nodeId({ data: n.getData?.() }) === id);
-        if (!node) return;
-        const index = node.getIndexWithinParent();
-        const selection = node.getParent().select(index, index + 1);
-        selection.insertRawText('');
-        removed = true;
-      }, { discrete: true });
-      if (removed) pool.delete(id);
-      return removed;
-    } catch { return false; }
+  // The composer remounts (and restores its draft) on conversation switches, so the chip may live in a newer editor than entry.editor.
+  function replaceChip(entry, id, text, liveEditor) {
+    for (const editor of new Set([liveEditor, entry.editor])) {
+      if (typeof editor?.update !== 'function') continue;
+      let replaced = false;
+      try {
+        editor.update(() => {
+          const state = editor._pendingEditorState;
+          const node = [...(state?._nodeMap?.values() || [])].find(n => nodeId({ data: n.getData?.() }) === id);
+          if (!node) return;
+          const index = node.getIndexWithinParent();
+          node.getParent().select(index, index + 1).insertRawText(text);
+          replaced = true;
+        }, { discrete: true });
+      } catch {}
+      if (replaced) { entry.editor = editor; return true; }
+    }
+    return false;
   }
 
   function renderMention(dc, React) {
@@ -144,21 +150,32 @@
     if (!id) return null;
     const entry = pool.get(id);
     if (!entry) return React.createElement('span', null, t('粘贴文本已失效，请重新粘贴', 'Pasted text expired; paste it again'));
-    const fallbackNative = entry.kind === 'doc' && entry.originalFile && typeof entry.nativeAttach === 'function'
-      ? {
-          label: t('改用原文件上传', 'Attach original file'),
-          onClick: async () => {
-            const raw = entry.originalFile;
-            const attach = entry.nativeAttach;
-            removeChip(entry, id);
-            try { await attach(raw); return true; } catch { return false; }
+    const open = liveEditor => {
+      const fallbackNative = entry.kind === 'doc' && entry.originalFile && typeof entry.nativeAttach === 'function'
+        ? {
+            label: t('改用原文件上传', 'Attach original file'),
+            onClick: async () => {
+              const raw = entry.originalFile;
+              const attach = entry.nativeAttach;
+              if (replaceChip(entry, id, '', liveEditor)) pool.delete(id);
+              try { await attach(raw); return true; } catch { return false; }
+            }
           }
-        }
-      : null;
+        : null;
+      const title = entry.kind === 'doc' ? label(entry) : t(`粘贴的文本 #${entry.number}`, `Pasted text #${entry.number}`);
+      recover(entry.text, title, () => replaceChip(entry, id, entry.text, liveEditor), fallbackNative, value => {
+        entry.text = value;
+        entry.lines = countLines(value);
+        entry.preview = previewOf(value);
+      });
+    };
     return React.createElement('button', {
       type: 'button', contentEditable: false, className: 'inline-flex items-center rounded-full bg-muted px-2 text-xs align-baseline',
       title: entry.preview, onMouseDown: event => event.preventDefault(),
-      onClick: event => { event.preventDefault(); event.stopPropagation(); recover(entry.text, label(entry), () => expandChip(entry, id), fallbackNative); }
+      onClick: event => {
+        event.preventDefault(); event.stopPropagation();
+        open(globalThis.__agyNativeAdapter?.findComposer?.(event.currentTarget)?.editor);
+      }
     }, label(entry));
   }
 
@@ -166,15 +183,13 @@
     const number = (numbers.get(editor) || 0) + 1;
     numbers.set(editor, number);
     const id = crypto.randomUUID();
-    const lines = countLines(text);
-    const previewEnd = /^(?:[^\r\n]*(?:\r\n|\r|\n)){8}/.exec(text)?.[0].length ?? text.length;
     const entry = {
       text,
-      lines,
+      lines: countLines(text),
       number,
       editor,
       box,
-      preview: text.slice(0, Math.min(previewEnd, 800)),
+      preview: previewOf(text),
       ...(extra && typeof extra === 'object' ? extra : {})
     };
     pool.set(id, entry);
@@ -351,9 +366,21 @@
     return items;
   }
 
+  // Antigravity sends a mention flagged resolving as plain text of its itemValue, so a chip can arrive as its bare id.
+  function splitChipIds(items) {
+    if (!pool.size) return items;
+    const re = new RegExp(`(${[...pool.keys()].join('|')})`);
+    return items.flatMap(item => {
+      const value = item?.chunk?.case === 'text' ? item.chunk.value : null;
+      if (typeof value !== 'string' || !re.test(value)) return [item];
+      return value.split(re).filter(Boolean).map(part => pool.has(part) ? { chipId: part } : textChunk(part));
+    });
+  }
+
   function prepareOutgoingPayload(payload, composer) {
     if (!Array.isArray(payload?.items)) return null;
-    const ids = payload.items.map(item => item?.chunk?.case === 'item' ? idOf(dcOf(item.chunk.value)) : null);
+    const parts = splitChipIds(payload.items);
+    const ids = parts.map(item => item.chipId || (item?.chunk?.case === 'item' ? idOf(dcOf(item.chunk.value)) : null));
     const current = new Set(ids.filter(Boolean));
     const live = new Set(), seenEditors = new Set();
     const retain = root => walk(root?.children, node => { const id = nodeId(node); if (id) live.add(id); });
@@ -368,7 +395,7 @@
     for (const id of pool.keys()) if (!current.has(id) && !live.has(id)) pool.delete(id);
     if (!ids.some(Boolean)) return null;
     const entries = new Map(ids.filter(Boolean).map(id => [id, pool.get(id)]));
-    const draft = () => payload.items.map(({ chunk } = {}, i) => ids[i]
+    const draft = () => parts.map(({ chunk } = {}, i) => ids[i]
       ? (entries.get(ids[i])?.text ?? t('[原文已失效]', '[Original unavailable]'))
       : chunk?.case === 'text' ? chunk.value : chunk?.value?.scopeItem?.value?.itemLabel || '').join('');
     if ([...entries.values()].includes(undefined)) {
@@ -390,7 +417,7 @@
             appendix.push(entry.kind === 'doc' ? `\n\n---\n${entry.text}` : `\n\n---\n${ref}\n${entry.text}`);
           }
         }
-        const items = payload.items.map((item, i) => ids[i] ? textChunk(refs.get(ids[i])) : item);
+        const items = parts.map((item, i) => ids[i] ? textChunk(refs.get(ids[i])) : item);
         if (appendix.length) items.push(textChunk(appendix.join('')));
         return { ...payload, items, media };
       },

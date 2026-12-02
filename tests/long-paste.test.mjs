@@ -129,6 +129,17 @@ test('mixed native mention nodes send ordered anchors and exact appendices; dele
   assert.equal(h.ctx.__agyLongPaste.hasDrafts, false);
 });
 
+test('chips serialized as their bare id (Antigravity 2.37 resolving mentions) still send the original text', async () => {
+  const h = harness();
+  const text = multi(21);
+  h.paste(text); h.type('  can you see it?');
+  // 2.37 turns a mention flagged resolving into a text chunk of uri || itemValue.
+  const asSent = node => node.data?.resolving === 'true' ? plain(JSON.parse(node.data.data).dynamicContext.itemValue) : toItem(node);
+  const sent = await h.service.sendUserCascadeMessage({ cascadeId: 'conv', items: h.nodes().map(asSent), media: [] });
+  assert.equal(h.nodes()[0].data.resolving, 'true');
+  assert.deepEqual(json(sent.items.map(i => i.chunk.value)), ['[Pasted text #1 +21 lines]', '  can you see it?', appendix('[Pasted text #1 +21 lines]', text)]);
+});
+
 test('native clipboard round-trip renumbers each copied chip and preserves surrounding nodes', async () => {
   const h = harness();
   const text = 'y'.repeat(1000);
@@ -165,6 +176,8 @@ test('direct edit-send adapter preserves chip order, whitespace and other native
   assert.ok(sent.items.at(-1).chunk.value.endsWith(appendix('[Pasted text #1]', pasted)));
 });
 
+const findText = (node, text) => node?.textContent === text ? node : (node?.children || []).map(child => findText(child, text)).find(Boolean);
+
 test('pill previews the first eight lines, copies and expands the exact input', async () => {
   const h = harness({ language: 'zh-CN' });
   const text = Array.from({ length: 21 }, (_, i) => `line${i}`).join('\n');
@@ -173,11 +186,35 @@ test('pill previews the first eight lines, copies and expands the exact input', 
   assert.deepEqual(pill.children, ['≡ 粘贴的文本 #1 +21 行']);
   assert.equal(pill.props.title.trimEnd(), text.split('\n').slice(0, 8).join('\n'));
   pill.props.onClick({ preventDefault() {}, stopPropagation() {} });
-  assert.equal(h.dialogs[0].children[1].value, text);
-  await h.dialogs[0].children[2].onclick();
+  const input = h.dialogs[0].children[1];
+  assert.equal(input.value, text);
+  assert.notEqual(input.readOnly, true);
+  await findText(h.dialogs[0], '复制全文').onclick();
   assert.deepEqual(h.copied, [text]);
-  h.dialogs[0].children[3].onclick();
+  findText(h.dialogs[0], '展开回输入框').onclick();
   assert.deepEqual(json(h.nodes()), [ { type: 'text', text: 'before' }, { type: 'text', text }, { type: 'text', text: 'after' } ]);
+});
+
+test('pill expands into the remounted composer when the original editor is stale', () => {
+  const h = harness();
+  h.paste('x'.repeat(1000));
+  const [entry] = h.ctx.__agyLongPasteDrafts.pool.values();
+  entry.editor = { update(fn) { fn(); } };
+  h.ctx.pill({ item: h.payload().items[0].chunk.value }).props.onClick({ preventDefault() {}, stopPropagation() {} });
+  findText(h.dialogs[0], 'Expand into input').onclick();
+  assert.deepEqual(json(h.nodes()), [{ type: 'text', text: 'x'.repeat(1000) }]);
+});
+
+test('edits in the pill dialog are sent instead of the original paste', async () => {
+  const h = harness();
+  h.paste(multi(21));
+  h.ctx.pill({ item: h.payload().items[0].chunk.value }).props.onClick({ preventDefault() {}, stopPropagation() {} });
+  const input = h.dialogs[0].children[1];
+  input.value = 'fixed\ntext';
+  input.oninput();
+  assert.ok(findText(h.dialogs[0], '2 lines, 10 chars'), 'counter follows edits');
+  const sent = await h.sendDraft();
+  assert.deepEqual(json(sent.items.map(i => i.chunk.value)), ['[Pasted text #1 +2 lines]', appendix('[Pasted text #1 +2 lines]', 'fixed\ntext')]);
 });
 
 test('40k/1000-line boundaries do not attach; 3500-line paste defers native attachment until send', async t => {
