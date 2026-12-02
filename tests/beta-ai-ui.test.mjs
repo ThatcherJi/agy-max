@@ -1137,6 +1137,206 @@ test('Inline Codex-style quota ring mounts beside model-selector-trigger with pu
   uiCtx.__agyPowertools.dispose();
 });
 
+test('composer quota popover automatically force-refreshes each time it opens and deduplicates in-flight refreshes', async () => {
+  const h = (type, props, ...children) => {
+    const flat = children.flat(Infinity).filter(x => x !== false && x !== null && x !== undefined);
+    return { type, props: { ...(props || {}), children: flat }, children: flat };
+  };
+  const Fragment = Symbol('Fragment');
+  const SimpleWrap = ({ children }) => children;
+  const hookStore = new Map();
+  let curHooks = [];
+  let hookIdx = 0;
+  let capturedHcProps = [];
+  const expandStateful = (node, pathKey = 'root') => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map((c, idx) => expandStateful(c, `${pathKey}[${idx}]`));
+    if (typeof node.type === 'function') {
+      const key = `${pathKey}:${node.type.name || 'anon'}`;
+      if (!hookStore.has(key)) hookStore.set(key, []);
+      curHooks = hookStore.get(key);
+      hookIdx = 0;
+      return expandStateful(node.type(node.props || {}), key);
+    }
+    return { ...node, children: (node.children || []).map((c, idx) => expandStateful(c, `${pathKey}.${idx}`)) };
+  };
+  const findByTestId = (n, id) => {
+    if (!n || typeof n !== 'object') return null;
+    if (Array.isArray(n)) return n.map(c => findByTestId(c, id)).find(Boolean) || null;
+    if (n.props?.['data-testid'] === id) return n;
+    return (n.children || []).map(c => findByTestId(c, id)).find(Boolean) || null;
+  };
+
+  const quotaCalls = [];
+  let quotaFraction = 0.86;
+  let holdNext = false;
+  let releasePending = null;
+  const mounted = [];
+  const leftControls = {
+    isConnected: true,
+    children: [],
+    insertBefore(m) { m.isConnected = true; this.children.push(m); },
+    contains: el => el === modelTrigger
+  };
+  const composerCard = {
+    isConnected: true,
+    parentElement: { insertBefore(m) { m.isConnected = true; } },
+    nextSibling: null,
+    querySelector: () => null
+  };
+  leftControls.parentElement = composerCard;
+  const modelTrigger = {
+    isConnected: true,
+    textContent: 'Gemini 4 Neon',
+    parentElement: leftControls,
+    nextSibling: null,
+    closest: s => (s === '.surface-composer-card' ? composerCard : null)
+  };
+  const uiDoc = {
+    readyState: 'complete',
+    title: 'Antigravity',
+    head: { append() {} },
+    body: {},
+    documentElement: {
+      style: { setProperty() {}, removeProperty() {} },
+      toggleAttribute() {},
+      removeAttribute() {}
+    },
+    createElement: () => ({ dataset: {}, style: {}, remove() {} }),
+    addEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: sel => (sel === '[data-testid="model-selector-trigger"]' ? [modelTrigger] : [])
+  };
+  const uiCtx = vm.createContext({
+    document: uiDoc,
+    window: { addEventListener() {}, removeEventListener() {} },
+    getComputedStyle: el => (el === leftControls ? { display: 'flex', flexDirection: 'row' } : { display: 'block', flexDirection: 'column' }),
+    location: { pathname: '/c/conv-quota-auto', search: '' },
+    navigator: { userAgent: 'Antigravity/2.36.0' },
+    MutationObserver: class { observe() {} disconnect() {} },
+    AbortController, URL, URLSearchParams, queueMicrotask, console,
+    setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
+    React: {
+      createElement: h,
+      Fragment,
+      useState(init) {
+        const i = hookIdx++;
+        if (!(i in curHooks)) curHooks[i] = typeof init === 'function' ? init() : init;
+        const hooks = curHooks;
+        return [hooks[i], v => { hooks[i] = typeof v === 'function' ? v(hooks[i]) : v; }];
+      },
+      useRef(init) {
+        const i = hookIdx++;
+        if (!(i in curHooks)) curHooks[i] = { current: init };
+        return curHooks[i];
+      },
+      useEffect(fn) {
+        const i = hookIdx++;
+        if (!(i in curHooks)) { curHooks[i] = true; fn(); }
+      },
+      useId: () => 'qauto',
+      useSyncExternalStore: (_s, g) => g()
+    },
+    __agyDashboard: { cacheObservation: () => null },
+    ReactDOM: {
+      createRoot(mount) {
+        const rec = { mount, tree: null };
+        mounted.push(rec);
+        return { render(el) { rec.tree = el; }, unmount() {} };
+      }
+    },
+    HC: props => { capturedHcProps.push(props); return props.children; },
+    IC: SimpleWrap, JC: SimpleWrap, KC: SimpleWrap, GC: SimpleWrap,
+    Uy: ({ children, ...p }) => h('button', p, ...(Array.isArray(children) ? children : [children])),
+    dq: ({ name, className }) => h('span', { className }, name),
+    k0: SimpleWrap, Sy: SimpleWrap,
+    __agyNativeDefaults: DEFAULT_SETTINGS,
+    __agyInitialSettings: { enabled: true, composerQuota: true, composerQuotaWindow: 'auto', composerIndicatorTone: 'semantic' },
+    __agyNativeAdapter: {
+      wrap: el => el,
+      installPage: () => true,
+      composerCascadeId: () => 'conv-quota-auto',
+      service: () => ({
+        retrieveUserQuotaSummary: arg => {
+          quotaCalls.push({ forceRefresh: Boolean(arg?.forceRefresh) });
+          const buildReply = () => ({
+            response: {
+              groups: [{
+                displayName: 'Gemini Models',
+                buckets: [{ bucketId: 'gemini-5h', window: '5h', remaining: { case: 'remainingFraction', value: quotaFraction } }]
+              }]
+            }
+          });
+          if (holdNext) {
+            holdNext = false;
+            return new Promise(resolve => { releasePending = () => resolve(buildReply()); });
+          }
+          return Promise.resolve(buildReply());
+        }
+      })
+    },
+    __agyPowertoolsHost(raw) {
+      const req = JSON.parse(raw);
+      queueMicrotask(() => uiCtx.__agyPowertoolsReceive?.(req.id, req.method === 'settings.get'
+        ? uiCtx.__agyInitialSettings
+        : { conversationId: 'conv-quota-auto', contextWindow: { usedPercent: 20, categories: [] }, telemetry: {}, turns: [] }));
+    }
+  });
+
+  vm.runInContext(nativeUiSource, uiCtx);
+  await new Promise(r => setTimeout(r, 30));
+  const inlineMount = mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'composer-quota');
+  assert.ok(inlineMount);
+
+  capturedHcProps = [];
+  let tree = expandStateful(inlineMount.tree);
+  const baseCalls = quotaCalls.length;
+  assert.equal(quotaCalls.filter(c => c.forceRefresh).length, 0, 'closed popover must not force-refresh');
+  assert.equal(capturedHcProps[0].open, false);
+
+  // Opening the popover immediately force-refreshes, spins icon, and deduplicates overlapping opens
+  quotaFraction = 0.72;
+  holdNext = true;
+  capturedHcProps[0].onOpenChange(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(quotaCalls.length, baseCalls + 1);
+  assert.equal(quotaCalls.at(-1).forceRefresh, true);
+
+  capturedHcProps = [];
+  tree = expandStateful(inlineMount.tree);
+  const busyBtn = findByTestId(tree, 'agy-composer-quota-refresh');
+  assert.equal(busyBtn.props.disabled, true);
+  assert.equal(busyBtn.children[0].props.className, 'animate-spin');
+  capturedHcProps[0].onOpenChange(true);
+  await Promise.resolve();
+  assert.equal(quotaCalls.length, baseCalls + 1, 'in-flight refresh must deduplicate');
+
+  releasePending();
+  await new Promise(r => setTimeout(r, 30));
+  capturedHcProps = [];
+  tree = expandStateful(inlineMount.tree);
+  assert.equal(findByTestId(tree, 'agy-composer-quota-refresh').props.disabled, false);
+  assert.equal(findByTestId(tree, 'agy-composer-quota-trigger').props['data-percent'], '72');
+
+  // Closing does not refresh; reopening triggers another fresh forceRefresh
+  capturedHcProps[0].onOpenChange(false);
+  await Promise.resolve();
+  assert.equal(quotaCalls.length, baseCalls + 1);
+
+  quotaFraction = 0.64;
+  capturedHcProps = [];
+  expandStateful(inlineMount.tree);
+  capturedHcProps[0].onOpenChange(true);
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(quotaCalls.length, baseCalls + 2);
+  assert.equal(quotaCalls.at(-1).forceRefresh, true);
+  tree = expandStateful(inlineMount.tree);
+  assert.equal(findByTestId(tree, 'agy-composer-quota-trigger').props['data-percent'], '64');
+
+  uiCtx.__agyPowertools.dispose();
+});
+
 test('native-beta-ai pauses doc.body MutationObserver when betaThinkingTranslate is off and gates wasRunningByConv on betaComposerPredict', () => {
   const { doc } = createMiniDom();
   let observeCount = 0;
