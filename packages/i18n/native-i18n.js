@@ -46,7 +46,57 @@
     ['Outside of Project', '不属于任何项目'],
     ['Hide breakdown', '隐藏明细'],
     ['Notification settings', '通知设置'],
-    ['Automatic check for updates', '自动检查更新']
+    ['Automatic check for updates', '自动检查更新'],
+    ['View Split Diff', '并排查看差异'],
+    ['View Stacked Diff', '单栏查看差异'],
+    ['Hide Whitespace Changes', '忽略空白字符差异'],
+    ['Show Whitespace Changes', '显示空白字符差异'],
+    ['Collapse All', '全部折叠'],
+    ['Expand All', '全部展开'],
+    ['Copy Project Name', '复制项目名称'],
+    ['Copy Image', '复制图片'],
+    ['Copy Image Address', '复制图片地址'],
+    ['Copy Link Address', '复制链接地址'],
+    ['Copy Relative Path', '复制相对路径'],
+    ['Open Image in New Tab', '在新标签页打开图片'],
+    ['Open Link in External Browser', '在系统浏览器中打开链接'],
+    ['Open Link in New Tab', '在新标签页打开链接'],
+    ['Open in Tab', '在标签页中打开'],
+    ['Open In', '打开方式'],
+    ['Link Settings', '链接设置'],
+    ['Interrupt Agent', '中断智能体'],
+    ['Move to Group', '移至分组'],
+    ['New Project...', '新建项目…'],
+    ['New Workspace...', '新建工作区…'],
+    ['View Debug', '查看调试信息'],
+    ['Conversation Telemetry', '会话遥测'],
+    ['Worktree Name', '工作树名称'],
+    ['Workspace Name', '工作区名称'],
+    ['Remove from Split', '移出分屏'],
+    ['Fork conversation in this folder', '在此文件夹中创建分支会话'],
+    ['Maximize Width', '将表格展开至整行'],
+    ['Minimize Width', '恢复正文宽度'],
+    ['Uncommitted', '未提交的更改'],
+    ['Staged index changes and working tree changes', '暂存区和工作区中的更改'],
+    ['All changes since the branch point', '自分支分叉以来的所有更改'],
+    ['No changes to review', '暂无需要审查的更改'],
+    ['Staged Changes', '已暂存的更改'],
+    ['Sends after agent finishes working', '当前任务完成后自动发送'],
+    ['Collapse queued messages', '收起待发送消息'],
+    ['Expand queued messages', '展开待发送消息'],
+    ['Waiting on background work', '等待后台任务完成'],
+    ['Permission decision', '选择授权范围'],
+    ['Yes, allow for this task', '在本次任务中允许'],
+    ['Yes, allow in this conversation', '在当前会话中允许'],
+    ['Yes, always allow in this project', '在当前项目中始终允许'],
+    ['Allowed in this conversation', '已在当前会话中允许'],
+    ['Always allowed in this project', '已在当前项目中设为始终允许'],
+    ['Always allowed', '已设为全局始终允许'],
+    ['Requires manual confirmation.', '需要你手动确认。'],
+    ['Requires manual confirmation:', '需要你手动确认：'],
+    ['Allow the browser agent to download a file?', '允许浏览器智能体下载文件吗？'],
+    ['Redirected from', '重定向来源'],
+    ['Manage permissions', '管理权限']
   ]);
   pairs.push(...[
     ['Featured', '精选推荐'],
@@ -263,7 +313,68 @@
   const tw=text=>typeof globalThis.__agyToZhTw==='function'?globalThis.__agyToZhTw(text):text;
   const isTraditional=language=>language==='zh-TW'||language==='yue';
   const hasJaPack=()=>globalThis.__agyJaLocale?.lang==='ja'&&globalThis.__agyJaLocale.entries;
-  const isPassThrough=language=>language==='en'||(language==='ja'&&!hasJaPack());
+  const hasKoPack=()=>globalThis.__agyKoLocale?.lang==='ko'&&globalThis.__agyKoLocale.entries;
+  const isPassThrough=language=>language==='en'||(language==='ja'&&!hasJaPack())||(language==='ko'&&!hasKoPack());
+  const normKey=s=>String(s||'').trim().toLowerCase().replace(/…/g,'...').replace(/’/g,"'").replace(/\s+/g,' ');
+  const zhNorm=new Map();
+  for(const [a,b] of pairs){const k=normKey(a);if(k&&!zhNorm.has(k))zhNorm.set(k,b);}
+  zhNorm.set('cut','剪切');zhNorm.set('paste','粘贴');zhNorm.set('undo','撤销');zhNorm.set('redo','重做');zhNorm.set('reply','回复');zhNorm.set('unread','标为未读');
+  const MENU_ACTION_IDS=new Set((
+    'copy cut paste select-all undo undo-to-here redo rename delete restore remove archive mark-read pin pin-workspace ' +
+    'inbox-resolve group-new group-remove project-new project-remove move-to-group move-to-project move-up move-down ' +
+    'settings reveal view-debug reply-agent-message feedback-good feedback-bad quote comment share stop telemetry fork split ' +
+    'interruptAgent proceedWithPlan reset edit add open-image-in-new-tab'
+  ).split(' '));
+  const MENU_DYNAMIC_ID_RE=/^(?:copy-[a-z-]+|(?:copy|split|fork)-\d+|open-(?:link-)?in-[a-z-]+|link-context-menu-[a-z-]+)$/;
+  const SYS_CMD_ZH={
+    btw:'发起侧边对话，不打断主对话。',
+    goal:'持续执行，直到完成指定目标。',
+    compact:'将会话历史压缩为摘要，腾出上下文空间。',
+    schedule:'安排一条指令定期执行，或在指定时间执行一次。',
+    browser:'调用浏览器智能体处理网页任务。',
+    plan:'先制订计划，再执行任务。',
+    'grill-me':'通过一系列追问，和你一起明确计划。',
+    teamwork:'让多个智能体分工协作，自主完成大型项目。',
+    learn:'回顾近期成功经验与修正，沉淀为可复用的技能或规则。',
+    boost:'调用 Boost 协调多个智能体，处理复杂任务。'
+  };
+  function koTranslation(source,includeUi=false){
+    const pack=globalThis.__agyKoLocale;
+    if(!pack||pack.lang!=='ko'||typeof source!=='string'||!source)return null;
+    if(Object.hasOwn(pack.entries,source))return pack.entries[source];
+    if(includeUi&&pack.uiEntries&&Object.hasOwn(pack.uiEntries,source))return pack.uiEntries[source];
+    let m;
+    if((m=source.match(/^(\d+(?:\.\d+)?)%\s+left$/i)))return `${m[1]}% 남음`;
+    if((m=source.match(/^Thought for (\d+)s$/)))return `${m[1]}초 동안 생각함`;
+    if((m=source.match(/^Thinking for (\d+)s$/)))return `${m[1]}초째 생각하는 중`;
+    if((m=source.match(/^(\d+)\s+files?\s+changed$/i)))return `파일 ${m[1]}개 변경됨`;
+    if((m=source.match(/^Show (\d+) earlier steps?$/i)))return `이전 단계 ${m[1]}개 표시`;
+    if((m=source.match(/^See all \((\d+)\)$/i)))return `모두 보기 (${m[1]})`;
+    return null;
+  }
+  function formatRelativeAge(raw,language){
+    const w=normKey(raw);
+    if(w==='just now'){
+      if(language==='ja')return 'たった今';
+      if(language==='ko')return '방금';
+      return isTraditional(language)?tw('刚刚'):'刚刚';
+    }
+    const m=/^(\d+)(?:\s+(second|minute|hour|day|week|month|year)s?|(mo|[smhdwy])) ago$/.exec(w);
+    if(!m)return null;
+    const n=m[1],u=m[2]||({s:'second',m:'minute',h:'hour',d:'day',w:'week',mo:'month',y:'year'})[m[3]];
+    if(language==='ja'){
+      const jaU={second:'秒',minute:'分',hour:'時間',day:'日',week:'週間',month:'か月',year:'年'}[u];
+      return jaU?`${n}${jaU}前`:null;
+    }
+    if(language==='ko'){
+      const koU={second:'초',minute:'분',hour:'시간',day:'일',week:'주',month:'개월',year:'년'}[u];
+      return koU?`${n}${koU} 전`:null;
+    }
+    const zhU={second:'秒',minute:'分钟',hour:'小时',day:'天',week:'周',month:'个月',year:'年'}[u];
+    if(!zhU)return null;
+    const out=`${n} ${zhU}前`;
+    return isTraditional(language)?tw(out):out;
+  }
   let compiledJaPack=null,compiledJaPatterns=[];
   function formatJaDuration(raw,compact=false){
     return String(raw||'').trim()
@@ -306,6 +417,7 @@
   function translateTextForLocale(source,language,includeUi=false){
     if(!source||language==='en')return null;
     if(language==='ja')return hasJaPack()?jaTranslation(source,includeUi):null;
+    if(language==='ko')return hasKoPack()?koTranslation(source,includeUi):null;
     const hit=nativeTranslation(source);
     if(hit==null)return null;
     return isTraditional(language)?tw(hit):hit;
@@ -316,12 +428,17 @@
       const src=en.get(text)||text;
       return jaTranslation(src,true)||src;
     }
+    if(language==='ko'){
+      const src=en.get(text)||text;
+      return koTranslation(src,true)||src;
+    }
     const translated=nativeTranslation(text)||text;
     return isTraditional(language)?tw(translated):translated;
   };
   const uiText=(zhText,enText,language)=>{
     if(language==='en')return enText;
     if(language==='ja')return (hasJaPack()?jaTranslation(enText,true):null)||enText;
+    if(language==='ko')return (hasKoPack()?koTranslation(enText,true):null)||enText;
     if(isTraditional(language))return tw(zhText);
     return zhText;
   };
@@ -333,7 +450,7 @@
     const TITLE_CONNECTORS=new Set(['and','or','of','for','in','on','to','with','by','the','&','-','/']);
     const originals=new Map(),attrs=new Map(),dynCache=new Map(),pendingNodes=new Map(),inFlightTexts=new Set(),failedTexts=new Map();
     let language=globalThis.__agyInitialSettings?.language||'zh-CN',marketplaceEnabled=globalThis.__agyInitialSettings?.marketplaceTranslate!==false,translateBatch=null,disposed=false,flushTimer=null,persistTimer=null;
-    try{const saved=localStorage.getItem('agy-powertools-language');if(['zh-CN','zh-TW','yue','en','ja'].includes(saved))language=saved;}catch{}
+    try{const saved=localStorage.getItem('agy-powertools-language');if(['zh-CN','zh-TW','yue','en','ja','ko'].includes(saved))language=saved;}catch{}
     try{
       localStorage.removeItem?.('agy-marketplace-i18n-v1');
       const rawCache=localStorage.getItem(MP_STORAGE_KEY);
@@ -411,7 +528,7 @@
     }
     function flushPending(){
       flushTimer=null;
-      if(disposed||!translateBatch||!marketplaceEnabled||language==='en'||language==='ja'||!onMarketplaceRoute())return;
+      if(disposed||!translateBatch||!marketplaceEnabled||language==='en'||language==='ja'||language==='ko'||!onMarketplaceRoute())return;
       const now=Date.now(),batch=[],batchNodes=new Map();
       for(const [txt,nodeSet]of pendingNodes){
         for(const n of nodeSet)if(n.isConnected===false)nodeSet.delete(n);
@@ -464,9 +581,63 @@
       set.add(node);
       scheduleFlush();
     }
+    const PICKER_DESC_SEL='[data-mention-menu] [data-testid="menu-option-description"]';
+    let cmdStyleEl=null;
+    if(document?.head?.appendChild&&typeof document.createElement==='function'){
+      cmdStyleEl=document.createElement('style');
+      cmdStyleEl.setAttribute?.('data-agy-i18n-cmd-style','1');
+      cmdStyleEl.textContent='[data-agy-command-description]{direction:ltr}[data-agy-command-description]>span{display:none}[data-agy-command-description]::before{content:attr(data-agy-command-description)}';
+      document.head.appendChild(cmdStyleEl);
+    }
+    function pickerOptionFromEl(el){
+      const row=el?.closest?.('[role="option"]');
+      const key=row&&Object.keys(row).find(k=>k.startsWith('__reactFiber$'));
+      if(!key)return null;
+      for(let fiber=el.parentElement?.[key];fiber&&fiber.stateNode!==row;fiber=fiber.return){
+        const option=fiber.memoizedProps?.item;
+        if(option?.item?.scopeItem)return option;
+      }
+      return null;
+    }
+    function localizePickerDescription(el){
+      if(!el?.setAttribute)return;
+      if(isPassThrough(language)){el.removeAttribute?.('data-agy-command-description');return;}
+      const option=pickerOptionFromEl(el);
+      const scope=option?.item?.scopeItem;
+      const info=scope?.value?.info;
+      let name='',source='';
+      if(scope?.case==='slashCommand'&&info?.type===1&&!info.plugin&&!info.definitionPath){
+        name=info.name||'';source=option.customDescription||'';
+      }else if(scope?.case==='recipe'&&scope.value?.recipeId==='btw'&&scope.value?.title==='btw'){
+        name='btw';source=scope.value?.description||'';
+      }
+      let desc=null;
+      if(name){
+        if(language==='ko')desc=globalThis.__agyKoLocale?.systemCommandDescriptions?.[name]?.[source]||koTranslation(source,false);
+        else if(language==='ja')desc=jaTranslation(source,false);
+        else{const base=SYS_CMD_ZH[name]||nativeTranslation(source);desc=base?(isTraditional(language)?tw(base):base):null;}
+      }
+      if(desc)el.setAttribute('data-agy-command-description',desc);
+      else el.removeAttribute?.('data-agy-command-description');
+    }
+    function menuLabel(id,label){
+      if(disposed||isPassThrough(language)||typeof label!=='string'||!label.trim())return label;
+      const trimmed=label.trim();
+      if(id==='message-timestamp')return formatRelativeAge(trimmed,language)||label;
+      const actionId=String(id||'');
+      if(!MENU_ACTION_IDS.has(actionId)&&!MENU_DYNAMIC_ID_RE.test(actionId))return label;
+      const direct=translateTextForLocale(trimmed,language,false);
+      if(direct)return direct;
+      if(language!=='ja'&&language!=='ko'){
+        const hit=zhNorm.get(normKey(trimmed));
+        if(hit)return isTraditional(language)?tw(hit):hit;
+      }
+      return label;
+    }
     function textNode(node){
       const el=node.parentElement;
       if(!el||el.closest?.(baseExcluded))return;
+      if(el.closest?.('[role="menu"],[role="menuitem"],[data-testid="context-menu-popup"],[data-testid="context-menu-submenu-popup"]')&&el.closest?.('[data-testid^="conversation-group-"],[data-testid^="conversation-project-"]'))return;
       const entry=originals.get(node),current=node.nodeValue;
       const original=entry&&current===entry.last?entry.original:current;
       const trimmed=original.trim();
@@ -484,7 +655,7 @@
       if(entry&&!entry.dynamic&&current===entry.last&&current!==original){
         node.nodeValue=original;
       }
-      const mpActive=marketplaceEnabled&&language!=='en'&&language!=='ja'&&onMarketplaceRoute();
+      const mpActive=marketplaceEnabled&&language!=='en'&&language!=='ja'&&language!=='ko'&&onMarketplaceRoute();
       if(!mpActive||!isMarketplaceDescription(node,trimmed)){
         if(entry?.dynamic){
           if(current!==original)node.nodeValue=original;
@@ -525,7 +696,7 @@
         }
         const entry=rec?.[name];
         const original=(entry&&current===entry.last?entry.original:null)||(entry==null&&el.getAttribute(key))||current;
-        const knownSource=nativeTranslation(original)!=null||(hasJaPack()&&jaTranslation(original,false)!=null);
+        const knownSource=nativeTranslation(original)!=null||(hasJaPack()&&jaTranslation(original,false)!=null)||(hasKoPack()&&koTranslation(original,false)!=null);
         if(!knownSource){
           if(rec&&name in rec)delete rec[name];
           if(el.hasAttribute(key))el.removeAttribute(key);
@@ -549,10 +720,15 @@
       const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let node;
       while((node=walker.nextNode()))textNode(node);
       for(const el of root.querySelectorAll?.('[placeholder],[title],[aria-label]')||[])attributes(el);
+      for(const el of root.querySelectorAll?.(PICKER_DESC_SEL)||[])localizePickerDescription(el);
     }
     const observer=new MutationObserver(records=>{
       for(const record of records){
-        if(record.type==='characterData')textNode(record.target);
+        if(record.type==='characterData'){
+          const descEl=record.target?.parentElement?.closest?.(PICKER_DESC_SEL);
+          if(descEl)localizePickerDescription(descEl);
+          textNode(record.target);
+        }
         else if(record.type==='attributes')attributes(record.target);
         else for(const node of record.addedNodes)scan(node);
       }
@@ -570,8 +746,8 @@
       else if(!hadFn&&translateBatch&&pendingNodes.size)scheduleFlush();
     }
     function apply(next,persist=true){const changed=language!==next;language=next;if(changed&&persist){try{localStorage.setItem('agy-powertools-language',language);}catch{}}if(changed||(!originals.size&&!attrs.size))scan(document.body||document);}
-    function dispose(){disposed=true;if(flushTimer){clearTimeout(flushTimer);flushTimer=null;}if(persistTimer){clearTimeout(persistTimer);persistTimer=null;}pendingNodes.clear();inFlightTexts.clear();observer.disconnect();for(const [node,v]of originals){if(node.isConnected!==false&&node.nodeValue===v.last)node.nodeValue=v.original;if(v.dynamic)clearMpTitle(node.parentElement);}for(const [el,rec]of attrs)for(const name of LOCALIZED_ATTRS){const entry=rec?.[name];const attr='data-agy-original-'+name;if(entry&&el.isConnected!==false&&el.getAttribute(name)===entry.last)el.setAttribute(name,entry.original);if(el.hasAttribute(attr))el.removeAttribute(attr);}originals.clear();attrs.clear();}
-    scan(document.body||document);return{apply,configureMarketplace,dispose,get language(){return language;}};
+    function dispose(){disposed=true;if(flushTimer){clearTimeout(flushTimer);flushTimer=null;}if(persistTimer){clearTimeout(persistTimer);persistTimer=null;}pendingNodes.clear();inFlightTexts.clear();observer.disconnect();cmdStyleEl?.remove?.();for(const el of document.querySelectorAll?.('[data-agy-command-description]')||[])el.removeAttribute?.('data-agy-command-description');for(const [node,v]of originals){if(node.isConnected!==false&&node.nodeValue===v.last)node.nodeValue=v.original;if(v.dynamic)clearMpTitle(node.parentElement);}for(const [el,rec]of attrs)for(const name of LOCALIZED_ATTRS){const entry=rec?.[name];const attr='data-agy-original-'+name;if(entry&&el.isConnected!==false&&el.getAttribute(name)===entry.last)el.setAttribute(name,entry.original);if(el.hasAttribute(attr))el.removeAttribute(attr);}originals.clear();attrs.clear();}
+    scan(document.body||document);return{apply,configureMarketplace,menuLabel,dispose,get language(){return language;}};
   }
   globalThis.__agyLocalization?.dispose();
   globalThis.__agyI18n={t,uiText,localizer};

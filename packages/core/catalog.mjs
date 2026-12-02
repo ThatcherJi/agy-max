@@ -84,7 +84,7 @@ export const MODULE_CATALOG = Object.freeze([
     }),
     settingsKeys: Object.freeze(['language', 'marketplaceTranslate']),
     clientHelpers: Object.freeze(['zh-tw.mjs']),
-    clientScripts: Object.freeze(['ja-locale.js', 'native-i18n.js']),
+    clientScripts: Object.freeze(['ja-locale.js', 'ko-locale.js', 'native-i18n.js']),
     dataFiles: Object.freeze(['marketplace-i18n-cache.json'])
   }),
   Object.freeze({
@@ -118,10 +118,10 @@ export const MODULE_CATALOG = Object.freeze([
     settingsKeys: Object.freeze([
       'userBubbleTint', 'userBubblePreset', 'userBubbleColor',
       'themePalette', 'lightThemePreset', 'accentTone', 'cornerStyle',
-      'codeFont', 'codeLigatures', 'ambientIntensity', 'sidebarCompact',
-      'sidebarNavFold', 'composerRestyle', 'placeholderStyle', 'logoInk',
+      'codeFont', 'codeLigatures', 'fontSmoothing', 'ambientIntensity', 'sidebarCompact',
+      'sidebarNavFold', 'sidebarTitleMarquee', 'composerRestyle', 'placeholderStyle', 'logoInk',
       'motionLevel', 'targetFps', 'contextStyle', 'smoothCaret',
-      'scrollBottomMotion', 'streamInk', 'convAura', 'prismRim',
+      'scrollBottomMotion', 'streamInk', 'convAura', 'prismRim', 'composerBeamGlow',
       'homeRipple', 'mascotMode'
     ]),
     clientHelpers: Object.freeze([]),
