@@ -15,12 +15,10 @@
     let popoverOpen = false;
     let popoverAnchorRect = null;
     let contextMenu = null; // { x, y, tab }
-    let barLayout = { left: env.isMac ? 220 : 160, maxWidth: 560, visible: true };
+    let upgradeHost = '';
 
     let overlayRoot = null;
     let overlayMount = null;
-    let layoutRaf = 0;
-    let resizeObs = null;
     const listeners = new Set();
     const emit = () => { for (const fn of listeners) { try { fn(); } catch {} } };
 
@@ -29,38 +27,45 @@
       styleEl.setAttribute('data-agy-ssh-tabs-style', '1');
       styleEl.textContent = `
         @keyframes agy-ssh-tab-spin { to { transform: rotate(360deg); } }
+        [data-agy-powertools-root="ssh-tabs-overlay"] { flex: 0 1 auto; min-width: 0; }
+        [data-agy-ssh-titlebar-tools] { flex-shrink: 1 !important; min-width: 0; }
+        [data-agy-ssh-titlebar-tools] > :not([data-agy-powertools-root="ssh-tabs-overlay"]) { flex: none; }
         .agy-ssh-tabbar-wrap {
-          position: fixed;
-          top: 6px;
-          z-index: 60;
-          display: inline-flex;
+          display: flex;
           align-items: center;
-          max-width: 60vw;
+          min-width: 0;
+          max-width: min(46cqw, 460px);
+          margin: 0 8px 0 6px;
+          padding: 2px;
+          gap: 2px;
+          border: 1px solid var(--border);
+          border-radius: 8px;
+          background: color-mix(in srgb, var(--secondary) 65%, var(--background));
           pointer-events: auto;
           -webkit-app-region: no-drag;
           app-region: no-drag;
           user-select: none;
         }
         .agy-ssh-tabbar {
-          display: inline-flex;
+          display: flex;
           align-items: center;
           gap: 2px;
-          height: 27px;
-          padding: 2px;
-          border-radius: 9px;
-          border: 1px solid var(--border);
-          background: color-mix(in srgb, var(--secondary) 72%, var(--background));
-          box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+          min-width: 0;
+        }
+        .agy-ssh-tab-scroll {
+          display: flex;
+          align-items: center;
+          gap: 2px;
+          min-width: 0;
           overflow-x: auto;
           scrollbar-width: none;
-          max-width: 100%;
         }
-        .agy-ssh-tabbar::-webkit-scrollbar { display: none; }
+        .agy-ssh-tab-scroll::-webkit-scrollbar { display: none; }
         .agy-ssh-tab {
           display: inline-flex;
           align-items: center;
           gap: 5px;
-          height: 21px;
+          height: 22px;
           padding: 0 8px;
           border: 0;
           border-radius: 6.5px;
@@ -82,8 +87,14 @@
         .agy-ssh-tab[data-active="true"] {
           background: var(--background);
           color: var(--foreground);
-          box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+          font-weight: 650;
+          box-shadow: inset 0 -2px color-mix(in srgb, var(--primary) 68%, transparent);
         }
+        .agy-ssh-tab:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+        .agy-ssh-tab-add { min-width: 25px; justify-content: center; padding-inline: 5px; }
+        .agy-ssh-tab-group { display: inline-flex; align-items: center; flex: none; }
+        .agy-ssh-tab-group > .agy-ssh-tab { padding-right: 4px; }
+        .agy-ssh-tab-name { max-width: 106px; overflow: hidden; text-overflow: ellipsis; }
         .agy-ssh-tab:disabled { opacity: 0.65; cursor: default; }
         .agy-ssh-tab-dot {
           width: 6.5px;
@@ -110,15 +121,21 @@
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          width: 15px;
-          height: 15px;
-          margin-left: 1px;
-          margin-right: -3px;
+          width: 17px;
+          height: 20px;
+          padding: 0;
+          border: 0;
+          background: transparent;
+          cursor: pointer;
           border-radius: 4px;
           color: var(--muted-foreground);
           opacity: 0.55;
           font-size: 11px;
           line-height: 1;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .agy-ssh-tab { transition: none; }
+          .agy-ssh-tab-spinner { animation: none; }
         }
         .agy-ssh-tab:hover .agy-ssh-tab-close,
         .agy-ssh-tab[data-active="true"] .agy-ssh-tab-close { opacity: 0.85; }
@@ -250,68 +267,6 @@
       return m ? m[1].trim() : '';
     }
 
-    function measureHeaderGap() {
-      if (!doc || !win) return;
-      const vw = win.innerWidth || 1280;
-      if (vw < 520) {
-        barLayout = { left: 160, maxWidth: 200, visible: false };
-        return;
-      }
-      let leftBound = env.isMac ? 204 : 148;
-      const sidebar = doc.querySelector('[data-testid="sidebar-split"] > div:first-child, aside:has([data-testid="conversation-list-sidebar"]), [role="navigation"][aria-label="Sidebar"]');
-      if (sidebar) {
-        const sbRect = sidebar.getBoundingClientRect();
-        if (sbRect.width > 40 && sbRect.right > 0 && sbRect.right < vw * 0.55) {
-          leftBound = Math.max(leftBound, Math.round(sbRect.right) + 12);
-        }
-      }
-
-      let rightBound = vw - (env.isMac ? 118 : 230);
-      // Scan top header strip elements to avoid covering left breadcrumb or right toolbar buttons.
-      const topEls = doc.querySelectorAll('header *, [data-testid*="header"] *, button, a');
-      for (const el of topEls) {
-        if (!el.isConnected || el.closest('[data-agy-powertools-root="ssh-tabs-overlay"]')) continue;
-        const r = el.getBoundingClientRect();
-        if (r.bottom <= 0 || r.top > 38 || r.height <= 4 || r.width <= 4 || r.width > vw * 0.5) continue;
-        const midX = (r.left + r.right) / 2;
-        if (r.left >= leftBound - 8 && midX < vw * 0.46 && r.right < vw * 0.52) {
-          // Breadcrumb or back/forward control on the left of center header
-          const tag = el.tagName;
-          if (tag === 'BUTTON' || tag === 'A' || tag === 'SPAN' || el.childElementCount === 0) {
-            leftBound = Math.max(leftBound, Math.round(r.right) + 12);
-          }
-        } else if (midX > vw * 0.65 && r.left > leftBound + 120) {
-          if (tagIsAction(el)) {
-            rightBound = Math.min(rightBound, Math.round(r.left) - 10);
-          }
-        }
-      }
-
-      const avail = rightBound - leftBound;
-      barLayout = {
-        left: leftBound,
-        maxWidth: Math.max(150, avail),
-        visible: avail >= 145
-      };
-    }
-
-    function tagIsAction(el) {
-      const tag = el.tagName;
-      return tag === 'BUTTON' || tag === 'A' || el.getAttribute('role') === 'button';
-    }
-
-    function scheduleMeasure() {
-      if (disposed || !win) return;
-      if (layoutRaf) return;
-      layoutRaf = win.requestAnimationFrame(() => {
-        layoutRaf = 0;
-        const prev = `${barLayout.left}|${barLayout.maxWidth}|${barLayout.visible}`;
-        measureHeaderGap();
-        const next = `${barLayout.left}|${barLayout.maxWidth}|${barLayout.visible}`;
-        if (prev !== next) emit();
-      });
-    }
-
     async function refreshData() {
       if (loading || disposed || !enabled) return data;
       loading = true;
@@ -325,7 +280,6 @@
             availableHosts: Array.isArray(res.availableHosts) ? res.availableHosts : []
           };
           hydrated = true;
-          scheduleMeasure();
           emit();
         }
       } catch {
@@ -394,12 +348,6 @@
       const [rawInput, setRawInput] = R.useState('');
       const [submitting, setSubmitting] = R.useState(false);
       const [errMsg, setErrMsg] = R.useState('');
-      const inputRef = R.useRef(null);
-
-      R.useEffect(() => {
-        const t = setTimeout(() => inputRef.current?.focus?.(), 20);
-        return () => clearTimeout(t);
-      }, []);
 
       const parsedCmd = R.useMemo(() => {
         if (typeof parseSshCommand !== 'function') return null;
@@ -408,11 +356,14 @@
 
       const query = rawInput.trim().toLowerCase();
       const filteredHosts = R.useMemo(() => {
-        if (!query || parsedCmd) return data.availableHosts;
-        return data.availableHosts.filter(item =>
+        const known = new Map(data.availableHosts.map(item => [item.host, item]));
+        for (const item of data.tabs) if (!known.has(item.host)) known.set(item.host, item);
+        const hosts = [...known.values()];
+        if (!query || parsedCmd) return hosts;
+        return hosts.filter(item =>
           item.host.toLowerCase().includes(query) || (item.detail && item.detail.toLowerCase().includes(query))
         );
-      }, [query, parsedCmd]);
+      }, [query, parsedCmd, data]);
 
       const submitConnect = async () => {
         const trimmed = rawInput.trim();
@@ -471,7 +422,7 @@
             onSubmit: ev => { ev.preventDefault(); void submitConnect(); }
           },
             h('input', {
-              ref: inputRef,
+              autoFocus: true,
               className: 'agy-ssh-pop-input',
               value: rawInput,
               onChange: ev => { setRawInput(ev.target.value); setErrMsg(''); },
@@ -539,6 +490,11 @@
             className: 'agy-ssh-ctx-item',
             onClick: () => void handleTogglePin(tab)
           }, h('span', null, tab.pinned ? uiText('取消固定标签', 'Unpin tab') : uiText('固定到顶栏（关窗后保留入口）', 'Pin tab to bar'))),
+          tab.open && h('button', {
+            type: 'button',
+            className: 'agy-ssh-ctx-item',
+            onClick: () => { upgradeHost = tab.host; onClose(); }
+          }, uiText('升级远端…', 'Upgrade remote…')),
           tab.open && tab.pinned && h('button', {
             type: 'button',
             className: 'agy-ssh-ctx-item',
@@ -566,7 +522,7 @@
         return () => listeners.delete(fn);
       }, []);
 
-      if (!enabled || !barLayout.visible) return null;
+      if (!enabled) return null;
 
       const uiText = env.uiText;
       const curHost = data.currentHost || currentSshHostFromWindow();
@@ -575,8 +531,7 @@
       return h(R.Fragment, null,
         h('div', {
           className: 'agy-ssh-tabbar-wrap',
-          'data-testid': 'agy-ssh-server-tabbar',
-          style: { left: `${barLayout.left}px`, maxWidth: `${barLayout.maxWidth}px` }
+          'data-testid': 'agy-ssh-server-tabbar'
         },
           h('div', { className: 'agy-ssh-tabbar', role: 'tablist', 'aria-label': uiText('服务器窗口标签栏', 'SSH Server Tabs') },
             h('button', {
@@ -592,14 +547,13 @@
             },
               switchingHost === ''
                 ? h('span', { className: 'agy-ssh-tab-spinner' })
-                : h('span', { style: { fontSize: 11.5 } }, '💻'),
+                : h('span', { className: 'agy-ssh-tab-dot', 'data-state': 'closed', 'aria-hidden': true }),
               h('span', null, uiText('本机', 'Local'))
             ),
-            data.tabs.map(tab => {
+            h('div', { className: 'agy-ssh-tab-scroll', role: 'presentation' }, data.tabs.map(tab => {
               const active = curHost === tab.host;
               const busy = Boolean(tab.connecting || switchingHost === tab.host);
-              return h('button', {
-                key: tab.host,
+              return h('div', { className: 'agy-ssh-tab-group', key: tab.host }, h('button', {
                 type: 'button',
                 role: 'tab',
                 className: 'agy-ssh-tab',
@@ -630,10 +584,10 @@
                 busy
                   ? h('span', { className: 'agy-ssh-tab-spinner' })
                   : h('span', { className: 'agy-ssh-tab-dot', 'data-state': tab.open ? 'open' : 'closed' }),
-                h('span', { style: { maxWidth: 132, overflow: 'hidden', textOverflow: 'ellipsis' } }, tab.host),
-                h('span', {
+                h('span', { className: 'agy-ssh-tab-name' }, tab.host)),
+                tab.open && h('button', {
+                  type: 'button',
                   className: 'agy-ssh-tab-close',
-                  role: 'button',
                   'aria-label': uiText(`关闭 ${tab.host} 本地窗口`, `Close ${tab.host} window`),
                   title: uiText('仅关闭本地窗口（远端对话照常继续跑）', 'Close local window (remote keeps running)'),
                   onClick: ev => {
@@ -643,10 +597,11 @@
                   }
                 }, '×')
               );
-            }),
+            }))
+          ),
             h('button', {
               type: 'button',
-              className: 'agy-ssh-tab',
+              className: 'agy-ssh-tab agy-ssh-tab-add',
               'data-testid': 'agy-ssh-tab-add',
               title: uiText('连接新 SSH 服务器（同位置打开）', 'Connect to SSH host'),
               onClick: ev => {
@@ -657,8 +612,8 @@
                 emit();
               }
             }, data.tabs.length === 0 ? '+ SSH' : '＋')
-          )
         ),
+        globalThis.ReactDOM.createPortal(h(R.Fragment, null,
         popoverOpen && h(AddHostPopover, {
           anchorRect: popoverAnchorRect,
           onClose: () => { popoverOpen = false; emit(); }
@@ -666,33 +621,71 @@
         contextMenu && h(TabContextMenu, {
           menu: contextMenu,
           onClose: () => { contextMenu = null; emit(); }
-        })
+        }),
+        upgradeHost && h(UpgradeDialog, { host: upgradeHost })
+        ), doc.body)
+      );
+    }
+
+    function UpgradeDialog({ host }) {
+      const [working, setWorking] = R.useState(false);
+      const [error, setError] = R.useState('');
+      const close = () => { upgradeHost = ''; emit(); };
+      const { uiText } = env;
+      async function upgrade() {
+        setError('');
+        setWorking(true);
+        try {
+          const result = await env.request('sshTabs.upgrade', { host }, 480000);
+          if (!result?.ok) throw new Error(result?.error || uiText('未能确认远端已升级', 'Could not verify the remote upgrade'));
+          close();
+        } catch (err) {
+          setError(err.message);
+        } finally {
+          setWorking(false);
+        }
+      }
+      return h(R.Fragment, null,
+        h('div', { className: 'agy-ssh-popover-mask', onClick: working ? undefined : close }),
+        h('div', { className: 'agy-ssh-popover', role: 'dialog', 'aria-modal': true,
+          'aria-label': uiText('升级远端', 'Upgrade remote'), style: { top: 50, right: 12 },
+          onKeyDown: event => { if (event.key === 'Escape' && !working) close(); }
+        },
+          h('strong', null, uiText(`升级 ${host}`, `Upgrade ${host}`)),
+          h('div', null, uiText('先同步 Antigravity Max，再在系统弹窗确认重启。远端服务会更新到本机支持的版本，运行中的任务会停止。', 'Sync Antigravity Max, then confirm the restart in Antigravity. The server updates to the version supported by this desktop. Running remote tasks stop.')),
+          error && h('div', { role: 'alert' }, error),
+          h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 6 } },
+            h('button', { type: 'button', className: 'agy-ssh-tab', autoFocus: true, disabled: working, onClick: close }, uiText('稍后', 'Later')),
+            h('button', { type: 'button', className: 'agy-ssh-pop-btn', disabled: working, onClick: upgrade }, working ? uiText('正在升级…', 'Upgrading…') : uiText('升级', 'Upgrade'))
+          )
+        )
       );
     }
 
     function ensureOverlay() {
-      if (!doc || !doc.body || !globalThis.ReactDOM?.createRoot) return;
-      if (!overlayMount || !overlayMount.isConnected) {
+      if (overlayMount?.isConnected) return;
+      const toolbar = doc?.querySelector('[data-testid="pane-titlebar-toolbar"]');
+      if (!toolbar || !globalThis.ReactDOM?.createRoot || !globalThis.ReactDOM?.createPortal) return;
+      if (!overlayMount) {
         overlayMount = doc.createElement('div');
         overlayMount.setAttribute('data-agy-powertools-root', 'ssh-tabs-overlay');
-        doc.body.appendChild(overlayMount);
         overlayRoot = globalThis.ReactDOM.createRoot(overlayMount);
         overlayRoot.render(h(TopBarHost));
       }
+      overlayMount.parentElement?.removeAttribute('data-agy-ssh-titlebar-tools');
+      toolbar.setAttribute('data-agy-ssh-titlebar-tools', '1');
+      toolbar.prepend(overlayMount);
     }
 
-    const onWindowFocus = () => { void refreshData(); scheduleMeasure(); };
-    const onWindowResize = () => scheduleMeasure();
-
-    if (win) {
-      win.addEventListener('focus', onWindowFocus);
-      win.addEventListener('resize', onWindowResize);
-      if (typeof ResizeObserver === 'function' && doc?.body) {
-        resizeObs = new ResizeObserver(() => scheduleMeasure());
-        try { resizeObs.observe(doc.body); } catch {}
-      }
-    }
+    const onWindowFocus = () => { if (enabled) ensureOverlay(); void refreshData(); };
+    win?.addEventListener('focus', onWindowFocus);
     globalThis.__agySshTabsRefresh = () => { void refreshData(); };
+    globalThis.__agySshTabsUpgradeResult = result => env.notify?.({
+      title: result.error
+        ? env.uiText('远端安装或升级未完成', 'Remote installation or upgrade did not finish')
+        : env.uiText('远端已重新连接', 'Reconnected to the SSH server'),
+      message: result.error || `Antigravity Max ${result.version}`
+    });
 
     function sync(nextOpts = {}) {
       if (disposed) return;
@@ -702,11 +695,13 @@
       if (!enabled) {
         popoverOpen = false;
         contextMenu = null;
+        upgradeHost = '';
+        overlayMount?.parentElement?.removeAttribute('data-agy-ssh-titlebar-tools');
+        overlayMount?.remove();
         emit();
         return;
       }
       ensureOverlay();
-      measureHeaderGap();
       if (!hydrated && !loading) void refreshData();
       emit();
     }
@@ -715,14 +710,10 @@
       disposed = true;
       enabled = false;
       if (globalThis.__agySshTabsRefresh) delete globalThis.__agySshTabsRefresh;
-      if (win) {
-        win.removeEventListener('focus', onWindowFocus);
-        win.removeEventListener('resize', onWindowResize);
-        if (layoutRaf) win.cancelAnimationFrame(layoutRaf);
-      }
-      try { resizeObs?.disconnect?.(); } catch {}
-      resizeObs = null;
+      delete globalThis.__agySshTabsUpgradeResult;
+      win?.removeEventListener('focus', onWindowFocus);
       try { overlayRoot?.unmount?.(); } catch {}
+      overlayMount?.parentElement?.removeAttribute('data-agy-ssh-titlebar-tools');
       overlayMount?.remove?.();
       overlayRoot = null;
       overlayMount = null;
