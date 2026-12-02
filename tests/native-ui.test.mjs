@@ -107,15 +107,15 @@ test('new-document injection waits for head and body and initializes exactly onc
   assert.equal(p.nodes.length, 1);
 });
 
-test('already-loaded injection initializes with only the 4 default modules and disposes cleanly', () => {
+test('already-loaded injection initializes with only the 5 default modules and disposes cleanly', () => {
   const p = page(true);
   let panelEnv = null;
   p.context.__agyPanels = env => { panelEnv = env; };
   vm.runInContext(source, p.context);
   assert.equal(p.callbacks.has('DOMContentLoaded'), false);
   assert.equal(p.context.__agyPowertools.status.healthy, true);
-  assert.equal(panelEnv.activeModuleCount(), 4);
-  for (const coreId of ['telemetry', 'chat-flow', 'workspace-nav', 'i18n']) assert.equal(panelEnv.hasModule(coreId), true);
+  assert.equal(panelEnv.activeModuleCount(), 5);
+  for (const coreId of ['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard']) assert.equal(panelEnv.hasModule(coreId), true);
   for (const optId of ['optics', 'accounts', 'proxy', 'ssh-remote']) assert.equal(panelEnv.hasModule(optId), false);
   assert.equal(p.document.documentElement.hasAttribute('data-agy-keep-outline'), true);
   p.context.__agyPowertools.dispose();
