@@ -1431,6 +1431,61 @@ test('relaunch scripts sync ToS keys after Antigravity exits, preserving other a
     });
     const clashPs = readFileSync(clashSpawned[0].opts.env.AGY_RELAUNCH_SCRIPT, 'utf8');
     assert.ok(clashPs.includes('--proxy-server=http=http://127.0.0.1:7890;https=http://127.0.0.1:7890;socks=socks5://127.0.0.1:7890'));
+
+    // Silent keep-alive relay injection across Windows, macOS, and Linux, plus clean teardown when disabled
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, cacheKeepAlive: true, proxyEnabled: false }));
+    writeFileSync(join(dataDir, 'keepalive-relay.json'), JSON.stringify({ port: 47892, pid: process.pid, token: 'tok' }));
+
+    const relayWinSpawned = [];
+    const relayWinRes = scheduleRelaunchWithDebugPort({
+      dataDir, home: root, platform: 'win32',
+      env: { LOCALAPPDATA: join(root, 'AppData', 'Local') },
+      spawnProcess(cmd, args, opts) { relayWinSpawned.push({ cmd, args, opts }); return { unref() {} }; }
+    });
+    assert.equal(relayWinRes.relayActive, true);
+    assert.equal(relayWinRes.relayOrigin, 'http://127.0.0.1:47892');
+    const relayWinPs = readFileSync(relayWinSpawned[0].opts.env.AGY_RELAUNCH_SCRIPT, 'utf8');
+    assert.ok(relayWinPs.includes("$env:CLOUD_CODE_URL = 'http://127.0.0.1:47892'"));
+    assert.ok(relayWinPs.includes("$env:AGY_KEEPALIVE_RELAY_URL = 'http://127.0.0.1:47892'"));
+
+    const relayMacSpawned = [];
+    // Fake bundle so the darwin target resolves on CI runners without /Applications/Antigravity.app.
+    const relayMacLs = join(root, 'Antigravity.app', 'Contents', 'Resources', 'bin', 'language_server');
+    mkdirSync(dirname(relayMacLs), { recursive: true });
+    writeFileSync(relayMacLs, '');
+    const relayMacRes = scheduleRelaunchWithDebugPort({
+      dataDir, home: root, platform: 'darwin',
+      env: { ANTIGRAVITY_AGENTAPI_EXE: relayMacLs },
+      spawnProcess(cmd, args, opts) { relayMacSpawned.push({ cmd, args, opts }); return { unref() {} }; }
+    });
+    assert.equal(relayMacRes.relayActive, true);
+    assert.equal(relayMacSpawned[0].opts.env.AGY_RELAY_ORIGIN, 'http://127.0.0.1:47892');
+    assert.ok(relayMacSpawned[0].args[1].includes('--env "CLOUD_CODE_URL=$r_url"'));
+
+    const relayLinSpawned = [];
+    const relayLinRes = scheduleRelaunchWithDebugPort({
+      dataDir, home: root, platform: 'linux',
+      execPath: join(root, 'antigravity'),
+      env: {},
+      spawnProcess(cmd, args, opts) { relayLinSpawned.push({ cmd, args, opts }); return { unref() {} }; }
+    });
+    assert.equal(relayLinRes.relayActive, true);
+    assert.ok(relayLinSpawned[0].args[1].includes('export CLOUD_CODE_URL="$r_url" AGY_KEEPALIVE_RELAY_URL="$r_url"'));
+
+    // Disabling cacheKeepAlive unsets managed CLOUD_CODE_URL & AGY_KEEPALIVE_RELAY_URL
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ enabled: true, cacheKeepAlive: false }));
+    const relayOffWin = [];
+    scheduleRelaunchWithDebugPort({
+      dataDir, home: root, platform: 'win32',
+      env: {
+        LOCALAPPDATA: join(root, 'AppData', 'Local'),
+        CLOUD_CODE_URL: 'http://127.0.0.1:47892',
+        AGY_KEEPALIVE_RELAY_URL: 'http://127.0.0.1:47892'
+      },
+      spawnProcess(cmd, args, opts) { relayOffWin.push({ cmd, args, opts }); return { unref() {} }; }
+    });
+    const relayOffPs = readFileSync(relayOffWin[0].opts.env.AGY_RELAUNCH_SCRIPT, 'utf8');
+    assert.ok(relayOffPs.includes('Remove-Item Env:CLOUD_CODE_URL,Env:AGY_KEEPALIVE_RELAY_URL'));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

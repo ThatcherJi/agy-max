@@ -614,6 +614,15 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
       return [];
     }
   };
+  let mockRelayState = {
+    supported: true,
+    routed: false,
+    needsRelaunch: true,
+    relayOrigin: 'http://127.0.0.1:47892',
+    session: null
+  };
+  let uiPingCalls = 0;
+  let mockEvalAction = 'none';
   const uiCtx = vm.createContext({
     document: uiDoc,
     window: { addEventListener() {} },
@@ -624,8 +633,49 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
     setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
     React: { createElement: h, Fragment: R.Fragment, useState: v => [typeof v === 'function' ? v() : v, () => {}], useEffect() {}, useId: () => 'id-1', useSyncExternalStore: (_s, g) => g() },
     __agyDashboard: {
-      cacheObservation: () => ({ model: 'Gemini 4 Carbon', lastRequestAtMs: Date.now() - 40_000, ageMs: 40_000, totalInputTokens: 90_000, hitPercent: 96.5, assumedWindowMs: 300_000, remainingMs: 260_000, estimated: true }),
-      evaluateCacheKeepAliveState: () => ({ stage: 'warm', remainingMs: 260_000, percent: 86.7, hitPercent: 96.5, pingCount: 2, maxPings: 5, compactedDone: false, pausedForTurn: false, tripReason: '', eligible: true, action: 'none' }),
+      cacheObservation: () => ({
+        model: 'Gemini 4 Carbon',
+        lastRequestAtMs: Date.now() - 40_000,
+        ageMs: 40_000,
+        totalInputTokens: 90_000,
+        hitPercent: 96.5,
+        assumedWindowMs: 900_000,
+        remainingMs: 860_000,
+        ttlSource: 'learned',
+        ttlSamples: 4,
+        dropAttribution: {
+          cause: 'prefix_changed',
+          gapMs: 45_000,
+          prevHit: 95,
+          curHit: 0,
+          prevModel: 'Gemini 4 Carbon',
+          curModel: 'Gemini 4 Carbon'
+        },
+        estimated: true
+      }),
+      evaluateCacheKeepAliveState: () => ({
+        stage: 'warm',
+        windowMs: 900_000,
+        ttlSource: 'learned',
+        dropAttribution: {
+          cause: 'prefix_changed',
+          gapMs: 45_000,
+          prevHit: 95,
+          curHit: 0,
+          prevModel: 'Gemini 4 Carbon',
+          curModel: 'Gemini 4 Carbon'
+        },
+        remainingMs: 860_000,
+        percent: 95.6,
+        hitPercent: 96.5,
+        pingCount: 2,
+        maxPings: 5,
+        compactedDone: false,
+        pausedForTurn: false,
+        tripReason: '',
+        eligible: true,
+        action: mockEvalAction
+      }),
       verifyKeepAlivePingResult: () => ({ ok: true, tripReason: '', hitPercent: 96.5 })
     },
     ReactDOM: {
@@ -649,6 +699,7 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
       composerIndicatorCompact: true
     },
     __agyNativeAdapter: {
+      sendKeepAlivePing: async () => { uiPingCalls += 1; return { ok: true, inputTokens: 1000, cacheReadTokens: 89000 }; },
       wrap: el => el,
       installPage: () => true,
       composerCascadeId: () => 'conv-pin',
@@ -678,7 +729,8 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
       const req = JSON.parse(raw);
       queueMicrotask(() => uiCtx.__agyPowertoolsReceive(req.id, req.method === 'settings.get'
         ? uiCtx.__agyInitialSettings
-        : { conversationId: 'conv-pin', contextWindow: { usedPercent: 91, categories: [] }, telemetry: { latestTps: 88, tps: 60, totalTokens: 123456 }, costUsd: 1, turns: [],
+        : { conversationId: 'conv-pin', contextWindow: { usedPercent: 91, categories: [], usedTokens: 185000 }, telemetry: { latestTps: 88, tps: 60, totalTokens: 123456 }, costUsd: 1, turns: [],
+            keepAliveRelay: mockRelayState,
             requests: [{ tps: 40, model: 'Gemini 4 Carbon', timestampMs: 1 }, { tps: null }, { tps: 52 }, { tps: 88 }] }));
     }
   });
@@ -699,6 +751,13 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   assert.ok(findByTestId(stripTree, 'agy-cache-pill-trigger'), 'rendered composer thermal cache pill');
   assert.ok(findByTestId(stripTree, 'agy-cache-popover'), 'rendered cache warmth popover');
   assert.ok(findByTestId(stripTree, 'agy-cache-pop-desc'), 'rendered plain-language implicit cache explanation');
+  const ttlMeta = findByTestId(stripTree, 'agy-cache-ttl-meta');
+  assert.ok(ttlMeta, 'rendered calibrated TTL metadata row');
+  assert.equal(ttlMeta.props['data-ttl-source'], 'learned');
+  const dropCard = findByTestId(stripTree, 'agy-cache-drop-attribution');
+  assert.ok(dropCard, 'rendered cache-drop attribution notice');
+  assert.equal(dropCard.props['data-drop-cause'], 'prefix_changed');
+  assert.equal(findByTestId(stripTree, 'agy-cache-relay-prompt'), null, 'no relay prompt when cacheKeepAlive is disabled');
   assert.equal(findByTestId(stripTree, 'agy-cache-keepalive-toggle'), null, 'no settings toggle inside status popover');
   assert.equal(findByTestId(stripTree, 'agy-cache-pop-config'), null, 'no settings selects inside status popover');
   const ctxTrigger = findByTestId(stripTree, 'agy-context-ring-trigger');
@@ -720,10 +779,12 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   // Dual-ring window: one trigger shows 5h (outer) and weekly (inner) with both percentages.
   delete uiCtx.__agyPowertools;
   mounted.length = 0;
-  uiCtx.__agyInitialSettings = { ...uiCtx.__agyInitialSettings, composerQuotaWindow: 'both', composerIndicatorCompact: false, tokenUnit: 'zh', currency: 'CNY' };
+  uiCtx.__agyInitialSettings = { ...uiCtx.__agyInitialSettings, cacheKeepAlive: true, composerQuotaWindow: 'both', composerIndicatorCompact: false, tokenUnit: 'zh', currency: 'CNY' };
   vm.runInContext(nativeUiSource, uiCtx);
   await new Promise(r => setTimeout(r, 30));
   const dualStrip = expand(mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'ring').tree);
+  assert.ok(findByTestId(dualStrip, 'agy-cache-relay-prompt'), 'rendered silent relay relaunch prompt when cacheKeepAlive enabled and unrouted');
+  assert.ok(findByTestId(dualStrip, 'agy-cache-relay-relaunch-btn'), 'rendered silent relay relaunch button');
   const dualTrigger = findByTestId(dualStrip, 'agy-composer-quota-trigger');
   assert.equal(dualTrigger.props['data-window'], 'both');
   assert.equal(dualTrigger.props['data-percent'], '18', 'percent stays the lower window for compatibility');
@@ -733,6 +794,25 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   const statsText = allText(dualStrip);
   assert.match(statsText, /12\.3万/, 'Chinese token unit');
   assert.match(statsText, /¥6\.70/, 'CNY at the fallback rate until the live rate arrives');
+  uiCtx.__agyPowertools.dispose();
+
+  // Routed silent relay mode: hides relaunch prompt, shows silent relay status, and never calls UI sendKeepAlivePing even when action==='ping'
+  delete uiCtx.__agyPowertools;
+  mounted.length = 0;
+  mockEvalAction = 'ping';
+  mockRelayState = {
+    supported: true,
+    routed: true,
+    needsRelaunch: false,
+    relayOrigin: 'http://127.0.0.1:47892',
+    session: { pingCount: 2, maxPings: 5, lastTouchAtMs: Date.now() - 10_000, lastHitPercent: 97.5, pausedForTurn: false, tripReason: '', inFlight: false }
+  };
+  vm.runInContext(nativeUiSource, uiCtx);
+  await new Promise(r => setTimeout(r, 30));
+  const routedStrip = expand(mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'ring').tree);
+  assert.equal(findByTestId(routedStrip, 'agy-cache-relay-prompt'), null, 'no relaunch prompt once routed');
+  assert.equal(findByTestId(routedStrip, 'agy-cache-relay-status')?.props['data-routed'], 'true');
+  assert.equal(uiPingCalls, 0, 'routed silent relay mode must never call UI sendKeepAlivePing');
   uiCtx.__agyPowertools.dispose();
 });
 
@@ -1134,6 +1214,206 @@ test('Inline Codex-style quota ring mounts beside model-selector-trigger with pu
   assert.equal(dualInlineTrigger.props['data-window'], 'both');
   assert.ok(findByTestId(dualInline, 'agy-dual-quota-ring'), 'inline dual ring');
   assert.match(String(dualInlineTrigger.props['data-tip']), /5h 78% · /);
+  uiCtx.__agyPowertools.dispose();
+});
+
+test('composer quota popover automatically force-refreshes each time it opens and deduplicates in-flight refreshes', async () => {
+  const h = (type, props, ...children) => {
+    const flat = children.flat(Infinity).filter(x => x !== false && x !== null && x !== undefined);
+    return { type, props: { ...(props || {}), children: flat }, children: flat };
+  };
+  const Fragment = Symbol('Fragment');
+  const SimpleWrap = ({ children }) => children;
+  const hookStore = new Map();
+  let curHooks = [];
+  let hookIdx = 0;
+  let capturedHcProps = [];
+  const expandStateful = (node, pathKey = 'root') => {
+    if (!node || typeof node !== 'object') return node;
+    if (Array.isArray(node)) return node.map((c, idx) => expandStateful(c, `${pathKey}[${idx}]`));
+    if (typeof node.type === 'function') {
+      const key = `${pathKey}:${node.type.name || 'anon'}`;
+      if (!hookStore.has(key)) hookStore.set(key, []);
+      curHooks = hookStore.get(key);
+      hookIdx = 0;
+      return expandStateful(node.type(node.props || {}), key);
+    }
+    return { ...node, children: (node.children || []).map((c, idx) => expandStateful(c, `${pathKey}.${idx}`)) };
+  };
+  const findByTestId = (n, id) => {
+    if (!n || typeof n !== 'object') return null;
+    if (Array.isArray(n)) return n.map(c => findByTestId(c, id)).find(Boolean) || null;
+    if (n.props?.['data-testid'] === id) return n;
+    return (n.children || []).map(c => findByTestId(c, id)).find(Boolean) || null;
+  };
+
+  const quotaCalls = [];
+  let quotaFraction = 0.86;
+  let holdNext = false;
+  let releasePending = null;
+  const mounted = [];
+  const leftControls = {
+    isConnected: true,
+    children: [],
+    insertBefore(m) { m.isConnected = true; this.children.push(m); },
+    contains: el => el === modelTrigger
+  };
+  const composerCard = {
+    isConnected: true,
+    parentElement: { insertBefore(m) { m.isConnected = true; } },
+    nextSibling: null,
+    querySelector: () => null
+  };
+  leftControls.parentElement = composerCard;
+  const modelTrigger = {
+    isConnected: true,
+    textContent: 'Gemini 4 Neon',
+    parentElement: leftControls,
+    nextSibling: null,
+    closest: s => (s === '.surface-composer-card' ? composerCard : null)
+  };
+  const uiDoc = {
+    readyState: 'complete',
+    title: 'Antigravity',
+    head: { append() {} },
+    body: {},
+    documentElement: {
+      style: { setProperty() {}, removeProperty() {} },
+      toggleAttribute() {},
+      removeAttribute() {}
+    },
+    createElement: () => ({ dataset: {}, style: {}, remove() {} }),
+    addEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: sel => (sel === '[data-testid="model-selector-trigger"]' ? [modelTrigger] : [])
+  };
+  const uiCtx = vm.createContext({
+    document: uiDoc,
+    window: { addEventListener() {}, removeEventListener() {} },
+    getComputedStyle: el => (el === leftControls ? { display: 'flex', flexDirection: 'row' } : { display: 'block', flexDirection: 'column' }),
+    location: { pathname: '/c/conv-quota-auto', search: '' },
+    navigator: { userAgent: 'Antigravity/2.36.0' },
+    MutationObserver: class { observe() {} disconnect() {} },
+    AbortController, URL, URLSearchParams, queueMicrotask, console,
+    setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
+    React: {
+      createElement: h,
+      Fragment,
+      useState(init) {
+        const i = hookIdx++;
+        if (!(i in curHooks)) curHooks[i] = typeof init === 'function' ? init() : init;
+        const hooks = curHooks;
+        return [hooks[i], v => { hooks[i] = typeof v === 'function' ? v(hooks[i]) : v; }];
+      },
+      useRef(init) {
+        const i = hookIdx++;
+        if (!(i in curHooks)) curHooks[i] = { current: init };
+        return curHooks[i];
+      },
+      useEffect(fn) {
+        const i = hookIdx++;
+        if (!(i in curHooks)) { curHooks[i] = true; fn(); }
+      },
+      useId: () => 'qauto',
+      useSyncExternalStore: (_s, g) => g()
+    },
+    __agyDashboard: { cacheObservation: () => null },
+    ReactDOM: {
+      createRoot(mount) {
+        const rec = { mount, tree: null };
+        mounted.push(rec);
+        return { render(el) { rec.tree = el; }, unmount() {} };
+      }
+    },
+    HC: props => { capturedHcProps.push(props); return props.children; },
+    IC: SimpleWrap, JC: SimpleWrap, KC: SimpleWrap, GC: SimpleWrap,
+    Uy: ({ children, ...p }) => h('button', p, ...(Array.isArray(children) ? children : [children])),
+    dq: ({ name, className }) => h('span', { className }, name),
+    k0: SimpleWrap, Sy: SimpleWrap,
+    __agyNativeDefaults: DEFAULT_SETTINGS,
+    __agyInitialSettings: { enabled: true, composerQuota: true, composerQuotaWindow: 'auto', composerIndicatorTone: 'semantic' },
+    __agyNativeAdapter: {
+      wrap: el => el,
+      installPage: () => true,
+      composerCascadeId: () => 'conv-quota-auto',
+      service: () => ({
+        retrieveUserQuotaSummary: arg => {
+          quotaCalls.push({ forceRefresh: Boolean(arg?.forceRefresh) });
+          const buildReply = () => ({
+            response: {
+              groups: [{
+                displayName: 'Gemini Models',
+                buckets: [{ bucketId: 'gemini-5h', window: '5h', remaining: { case: 'remainingFraction', value: quotaFraction } }]
+              }]
+            }
+          });
+          if (holdNext) {
+            holdNext = false;
+            return new Promise(resolve => { releasePending = () => resolve(buildReply()); });
+          }
+          return Promise.resolve(buildReply());
+        }
+      })
+    },
+    __agyPowertoolsHost(raw) {
+      const req = JSON.parse(raw);
+      queueMicrotask(() => uiCtx.__agyPowertoolsReceive?.(req.id, req.method === 'settings.get'
+        ? uiCtx.__agyInitialSettings
+        : { conversationId: 'conv-quota-auto', contextWindow: { usedPercent: 20, categories: [] }, telemetry: {}, turns: [] }));
+    }
+  });
+
+  vm.runInContext(nativeUiSource, uiCtx);
+  await new Promise(r => setTimeout(r, 30));
+  const inlineMount = mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'composer-quota');
+  assert.ok(inlineMount);
+
+  capturedHcProps = [];
+  let tree = expandStateful(inlineMount.tree);
+  const baseCalls = quotaCalls.length;
+  assert.equal(quotaCalls.filter(c => c.forceRefresh).length, 0, 'closed popover must not force-refresh');
+  assert.equal(capturedHcProps[0].open, false);
+
+  // Opening the popover immediately force-refreshes, spins icon, and deduplicates overlapping opens
+  quotaFraction = 0.72;
+  holdNext = true;
+  capturedHcProps[0].onOpenChange(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(quotaCalls.length, baseCalls + 1);
+  assert.equal(quotaCalls.at(-1).forceRefresh, true);
+
+  capturedHcProps = [];
+  tree = expandStateful(inlineMount.tree);
+  const busyBtn = findByTestId(tree, 'agy-composer-quota-refresh');
+  assert.equal(busyBtn.props.disabled, true);
+  assert.equal(busyBtn.children[0].props.className, 'animate-spin');
+  capturedHcProps[0].onOpenChange(true);
+  await Promise.resolve();
+  assert.equal(quotaCalls.length, baseCalls + 1, 'in-flight refresh must deduplicate');
+
+  releasePending();
+  await new Promise(r => setTimeout(r, 30));
+  capturedHcProps = [];
+  tree = expandStateful(inlineMount.tree);
+  assert.equal(findByTestId(tree, 'agy-composer-quota-refresh').props.disabled, false);
+  assert.equal(findByTestId(tree, 'agy-composer-quota-trigger').props['data-percent'], '72');
+
+  // Closing does not refresh; reopening triggers another fresh forceRefresh
+  capturedHcProps[0].onOpenChange(false);
+  await Promise.resolve();
+  assert.equal(quotaCalls.length, baseCalls + 1);
+
+  quotaFraction = 0.64;
+  capturedHcProps = [];
+  expandStateful(inlineMount.tree);
+  capturedHcProps[0].onOpenChange(true);
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(quotaCalls.length, baseCalls + 2);
+  assert.equal(quotaCalls.at(-1).forceRefresh, true);
+  tree = expandStateful(inlineMount.tree);
+  assert.equal(findByTestId(tree, 'agy-composer-quota-trigger').props['data-percent'], '64');
+
   uiCtx.__agyPowertools.dispose();
 });
 
