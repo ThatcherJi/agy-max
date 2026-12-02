@@ -263,7 +263,18 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
       names: { resolve: 'sjc', segment: 'Yyc', menu: 'lHc', contextScopePill: 'pillSym' },
       commonSchemas: {
         DynamicContextScopeItemSchema: {},
-        ContextScopeItemSchema: {},
+        SlashCommandInfoSchema: {},
+        SlashCommandScopeItemSchema: { field: { info: { message: { $kind: 'info-nested' } } } },
+        ContextScopeItemSchema: {
+          field: {
+            slashCommand: {
+              message: {
+                $kind: 'slash-nested',
+                field: { info: { message: { $kind: 'info-nested' } } }
+              }
+            }
+          }
+        },
         TextOrScopeItemSchema: {}
       }
     },
@@ -273,8 +284,7 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
       CascadePlannerConfigSchema: {},
       PromptSectionCustomizationConfigSchema: {},
       PromptSectionSchema: {},
-      TextOrScopeItemSchema: {},
-      SlashCommandSchema: {}
+      TextOrScopeItemSchema: {}
     },
     tc: (_, v) => structuredClone(v || {}),
     Wb: (_, v) => v
@@ -330,11 +340,53 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
   assert.equal(pingRes.cacheReadTokens, 88500);
   assert.deepEqual(JSON.parse(JSON.stringify(reverted)), [{ cid: 'conv-lock', idx: 1, opts: { conversationOnly: true } }]);
 
-  // Background hot compact sends slashCommand compact without touching composer
+  // Background hot compact sends native ContextScopeItem(slashCommand -> SlashCommandScopeItem) without touching composer
   const compactRes = await adapter.sendBackgroundCompact('conv-lock');
   assert.equal(compactRes.ok, true);
-  assert.equal(sentPayloads.at(-1).items[0].chunk.case, 'slashCommand');
-  assert.equal(sentPayloads.at(-1).items[0].chunk.value.name, 'compact');
+  assert.equal(compactRes.method, 'slashCommand');
+  const compactItem = sentPayloads.at(-1).items[0];
+  assert.equal(compactItem.chunk.case, 'item');
+  assert.equal(compactItem.chunk.value.scopeItem.case, 'slashCommand');
+  assert.equal(compactItem.chunk.value.scopeItem.value.info.name, 'compact');
+  assert.equal(compactItem.chunk.value.scopeItem.value.info.type, 1);
+  assert.equal(compactItem.chunk.value.scopeItem.value.info.icon, 'collapse_all');
+
+  // Prefer live SlashCommandInfo from getSlashCommands when available, and work even if top-level schema exports are absent
+  const savedTopSlash = context.__agyNativeBindings.commonSchemas.SlashCommandScopeItemSchema;
+  const savedTopInfo = context.__agyNativeBindings.commonSchemas.SlashCommandInfoSchema;
+  delete context.__agyNativeBindings.commonSchemas.SlashCommandScopeItemSchema;
+  delete context.__agyNativeBindings.commonSchemas.SlashCommandInfoSchema;
+  service.getSlashCommands = async () => ({
+    commands: [{ info: { name: 'compact', type: 1, icon: 'collapse_all', displayName: 'Compact' } }]
+  });
+  const liveCompactRes = await adapter.sendBackgroundCompact('conv-lock');
+  assert.equal(liveCompactRes.ok, true);
+  assert.equal(sentPayloads.at(-1).items[0].chunk.value.scopeItem.value.info.displayName, 'Compact');
+  delete service.getSlashCommands;
+  context.__agyNativeBindings.commonSchemas.SlashCommandScopeItemSchema = savedTopSlash;
+  context.__agyNativeBindings.commonSchemas.SlashCommandInfoSchema = savedTopInfo;
+
+  // Manual native /compact slash command must not receive __agy_tail_ctx__
+  await service.sendUserCascadeMessage({
+    cascadeId: 'conv-lock',
+    items: [
+      { chunk: { case: 'item', value: { scopeItem: { case: 'slashCommand', value: { info: { name: 'compact', type: 1, icon: 'collapse_all' } } } } } },
+      { chunk: { case: 'text', value: ' ' } }
+    ]
+  });
+  assert.equal(sentPayloads.at(-1).items.length, 2, 'native /compact slash command must not append hidden tail context');
+
+  // Missing slashCommand schema must abort safely instead of sending plain text "/compact" to the LLM
+  const savedCsi = context.__agyNativeBindings.commonSchemas.ContextScopeItemSchema;
+  delete context.__agyNativeBindings.commonSchemas.ContextScopeItemSchema;
+  delete context.__agyNativeBindings.commonSchemas.SlashCommandScopeItemSchema;
+  const beforeMissingSchema = sentPayloads.length;
+  const missingSchemaRes = await adapter.sendBackgroundCompact('conv-lock');
+  assert.equal(missingSchemaRes.ok, false);
+  assert.equal(missingSchemaRes.reason, 'no_compact_schema');
+  assert.equal(sentPayloads.length, beforeMissingSchema, 'must never fall back to sending plain text /compact');
+  context.__agyNativeBindings.commonSchemas.ContextScopeItemSchema = savedCsi;
+  context.__agyNativeBindings.commonSchemas.SlashCommandScopeItemSchema = savedTopSlash;
 
   // Native chatCtx.sendMessage path is preferred when mounted on conversation context
   let nativeSent = null;
