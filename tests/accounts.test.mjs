@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import vm from 'node:vm';
 import {
   quotaGroupMeta,
+  resolveModelQuotaGroup,
   accountBucketStatus,
   summarizeAccountQuota,
   formatRelativeTime,
@@ -1319,6 +1320,45 @@ test('switchAccount records hashes before restore and rolls back when the index 
     assert.equal(store.list().activeId, beta);
     assert.equal(JSON.parse(readFileSync(index, 'utf8')).pendingSwitch, null);
     assert.deepEqual(readdirSync(dir), ['accounts.json']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('autoSwitchQuotaGroup filters candidate selection and quota tracker ignores upward bounce double-counting and reset jitter', () => {
+  const now = 1_796_000_000_000;
+  assert.equal(resolveModelQuotaGroup('Claude Opus 5.5'), 'claude');
+  assert.equal(resolveModelQuotaGroup('Orchestrator (Gemini 4 Argon)', [{ displayName: 'Gemini 4 Argon' }]), 'argon');
+  assert.equal(resolveModelQuotaGroup('Gemini 4 Argon', [{ displayName: 'Gemini Models' }]), 'gemini');
+
+  const poolAccounts = [
+    { id: 'active', disabled: false, hasCredential: true, groups: [{ displayName: 'Claude and GPT', buckets: [{ window: '5h', remainingFraction: 0, resetTimeMs: now + 3600_000 }] }] },
+    { id: 'free-gemini-only', disabled: false, hasCredential: true, groups: [{ displayName: 'Gemini', buckets: [{ window: '5h', remainingFraction: 1, resetTimeMs: now + 3600_000 }] }] },
+    { id: 'pro-both', disabled: false, hasCredential: true, groups: [
+      { displayName: 'Gemini', buckets: [{ window: '5h', remainingFraction: 0.5, resetTimeMs: now + 3600_000 }] },
+      { displayName: 'Claude and GPT', buckets: [{ window: '5h', remainingFraction: 0.8, resetTimeMs: now + 3600_000 }] }
+    ] }
+  ];
+  assert.equal(selectAutoSwitchCandidate(poolAccounts, 'active', 'claude', now).id, 'pro-both');
+  assert.equal(selectAutoSwitchCandidate(poolAccounts, 'active', 'claude', now, 0.05, { autoSwitchQuotaGroup: 'gemini' }), null);
+  assert.equal(selectAutoSwitchCandidate(poolAccounts, 'active', 'claude', now, 0.05, { activeModel: 'Gemini 4 Neon', autoSwitchQuotaGroup: 'active' }), null);
+  assert.equal(selectAutoSwitchCandidate(poolAccounts, 'active', 'claude', now, 0.05, { activeModel: 'Claude Sonnet 5', autoSwitchQuotaGroup: 'active' }).id, 'pro-both');
+
+  const dir = mkdtempSync(join(tmpdir(), 'agy-quota-bounce-'));
+  try {
+    const tracker = createQuotaTracker(dir);
+    const reset = now + 5 * 3600_000;
+    const rates = [{ model: 'gemini-4-neon', input: 2, output: 10, cache: 0.2 }];
+    const mkReq = (id, ts) => ({ id, model: 'Gemini 4 Neon', timestampMs: ts, durationMs: 500, inputTokens: 1_000_000, cacheReadTokens: 0, outputTokens: 0 });
+
+    // Initial remote gap (0.80 with 0 local requests)
+    tracker.observe([{ buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.80, resetTimeMs: reset }] }], [], rates, now, 'a@example.com');
+    // Upward bounce 0.80 -> 0.82 must NOT create a higher checkpoint that inflates the next drop
+    tracker.observe([{ buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.82, resetTimeMs: reset }] }], [], rates, now + 30_000, 'a@example.com');
+    const reqs = [1, 2, 3].map(i => mkReq(`r${i}`, now + i * 20_000));
+    const after = tracker.observe([{ buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.70, resetTimeMs: reset }] }], reqs, rates, now + 90_000, 'a@example.com');
+    // True local delta from 0.80 -> 0.70 is 0.10 ($6 / 0.10 = $60), NOT 0.12 ($50)
+    assert.ok(Math.abs(after.estimates[0].estimateUsd - 60) < 0.01, `Expected ~$60, got ${after.estimates[0].estimateUsd}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

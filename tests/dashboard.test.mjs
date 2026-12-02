@@ -250,4 +250,14 @@ test('weeklyQuota resolves exact native reset windows, per-pool cycle boundaries
   assert.equal(safeSummary.cost, 0.25);
   assert.equal(safeSummary.priced, 1);
   assert.ok(safeSummary.points.every(p => Number.isFinite(p.cost)));
+
+  // Case 9: Buffered-tail-aware Avg TTFT prefers genuine streaming turns over buffered tail flushes
+  const ttftSummary = summarizeRequests([
+    { id: 'stream-1', model: 'Gemini 4 Neon', timestampMs: 1000, outputTokens: 200, ttftMs: 1200, streamingMs: 2000, durationMs: 3200, status: 'success' },
+    { id: 'stream-2', model: 'Gemini 4 Neon', timestampMs: 2000, outputTokens: 150, ttftMs: 1600, streamingMs: 1500, durationMs: 3100, status: 'success' },
+    { id: 'buffered-tail', model: 'Gemini 4 Neon', timestampMs: 3000, outputTokens: 400, ttftMs: 9000, streamingMs: 50, durationMs: 9050, status: 'success' },
+    { id: 'buf-only', model: 'Claude Opus 5.5', timestampMs: 1500, outputTokens: 300, ttftMs: 2400, streamingMs: 40, durationMs: 2440, status: 'success' }
+  ], { start: 0, end: 5000 });
+  assert.equal(ttftSummary.models.find(m => m.id === 'gemini-4-neon').avgTtftMs, 1400);
+  assert.equal(ttftSummary.models.find(m => m.id === 'claude-opus-5-5').avgTtftMs, 2400);
 });
