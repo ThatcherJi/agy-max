@@ -553,3 +553,306 @@ test('native-panels Page mounts the dedicated 内存优化 tab when memory-guard
 
   guard.dispose();
 });
+
+test('native-panels Page switches to and from 内存优化 without changing PageContent hook count', async () => {
+  const vm = await import('node:vm');
+  const { readFileSync } = await import('node:fs');
+  const prismPanelsSrc = readFileSync(join(REPO_ROOT, 'lib', 'prism-panels.js'), 'utf8');
+  const panelsSrc = readFileSync(join(REPO_ROOT, 'lib', 'native-panels.js'), 'utf8');
+  const orbSrc = readFileSync(join(REPO_ROOT, 'packages', 'memory-guard', 'memory-orb.js'), 'utf8');
+
+  let currentFiber = null;
+  const fibers = new Map();
+  const h = (type, props, ...rawChildren) => {
+    const flat = rawChildren.flat(Infinity).filter(v => v !== false && v != null);
+    return { type, props: props || {}, children: flat };
+  };
+  const nextHook = kind => {
+    const f = currentFiber;
+    const i = f.idx++;
+    if (f.mounted) {
+      if (i >= f.hooks.length) throw new Error(`Rendered more hooks than during the previous render (${kind} at #${i} in ${f.name})`);
+      if (f.hooks[i].kind !== kind) throw new Error(`Hook order mismatch at #${i}: ${f.hooks[i].kind} vs ${kind}`);
+    } else {
+      f.hooks.push({ kind, val: undefined });
+    }
+    return f.hooks[i];
+  };
+  const R = {
+    createElement: h,
+    Fragment: 'fragment',
+    useState(init) {
+      const slot = nextHook('useState');
+      if (!currentFiber.mounted) slot.val = typeof init === 'function' ? init() : init;
+      return [slot.val, v => { slot.val = typeof v === 'function' ? v(slot.val) : v; }];
+    },
+    useEffect() { nextHook('useEffect'); },
+    useMemo(fn) { nextHook('useMemo'); return fn(); },
+    useCallback(fn) { nextHook('useCallback'); return fn; },
+    useRef(v) { const s = nextHook('useRef'); if (!currentFiber.mounted) s.val = { current: v }; return s.val; },
+    useSyncExternalStore(_sub, get) { nextHook('useSyncExternalStore'); return get(); }
+  };
+  function renderComp(key, Comp, props = {}) {
+    let f = fibers.get(key);
+    if (!f) { f = { name: Comp.name || key, hooks: [], idx: 0, mounted: false }; fibers.set(key, f); }
+    f.idx = 0;
+    const prev = currentFiber;
+    currentFiber = f;
+    try {
+      const out = Comp(props);
+      if (f.mounted && f.idx < f.hooks.length) {
+        throw new Error(`Rendered fewer hooks than expected (${f.idx} vs ${f.hooks.length} in ${f.name})`);
+      }
+      f.mounted = true;
+      return out;
+    } finally {
+      currentFiber = prev;
+    }
+  }
+  function findTabSetter(node) {
+    if (!node || typeof node !== 'object') return null;
+    if (node.props?.testId === 'agy-page-tabs') return node.props.onChange;
+    for (const c of node.children || []) {
+      const found = findTabSetter(c);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  const ctx = vm.createContext({
+    React: R,
+    document: { head: { append() {} }, createElement: () => ({ dataset: {}, remove() {} }) },
+    location: { pathname: '/powertools' },
+    Intl, setTimeout, clearTimeout, setInterval, clearInterval,
+    __agyDashboard: {
+      dateRange: () => ({ start: 0, end: 1 }),
+      summarizeRequests: () => ({ requests: [], models: [], points: [] }),
+      distributionModels: () => [],
+      subscriptionIdentity: () => ({ family: 'pro', style: 'pro', label: 'Pro' })
+    },
+    Uy: p => h('button', p, p.children),
+    UP: p => h('div', p),
+    TP: p => h('div', null, p.children),
+    VP: p => h('section', null, p.children),
+    XP: p => h('input', p),
+    dq: p => h('span', p),
+    kT: p => h('div', null, p.children),
+    lT: p => h('div', null, p.children),
+    mT: p => h('div', null, p.children),
+    nT: p => h('div', null, p.children),
+    Wz: p => h('div', null, p.children)
+  });
+  ctx.globalThis = ctx;
+  vm.runInContext(prismPanelsSrc, ctx);
+  vm.runInContext(orbSrc, ctx);
+  vm.runInContext(panelsSrc, ctx);
+
+  const activeSet = new Set(['telemetry', 'chat-flow', 'workspace-nav', 'i18n', 'memory-guard']);
+  const guard = ctx.__agyCreateMemoryGuard({
+    document: null,
+    window: {},
+    options: () => ({ ...DEFAULT_SETTINGS, enabled: true }),
+    hasModule: id => activeSet.has(id),
+    currentId: () => '',
+    isTurnRunning: () => false,
+    uiText: zh => zh,
+    request: async () => ({ ok: true, totalMb: 2100, rawRssMb: 2400, tone: 'healthy', processCount: 16, buckets: {}, orphans: [], topProcesses: [], walSummary: {} })
+  });
+
+  let requestedTab = 'overview';
+  const panels = ctx.__agyPanels({
+    t: s => s,
+    version: PKG_VERSION,
+    defaults: DEFAULT_SETTINGS,
+    options: () => ({ ...DEFAULT_SETTINGS, enabled: true }),
+    hasModuleCenter: true,
+    hasModule: id => activeSet.has(id),
+    renderMemoryPanel: api => guard.renderPanel(api),
+    renderMemorySettings: api => guard.renderSettingsSection(api),
+    consumeRequestedTab: () => { const next = requestedTab; requestedTab = ''; return next; },
+    modules: () => [],
+    loadModules: async () => [],
+    loadDashboard: async () => ({}),
+    settingsError: () => '',
+    state: () => null,
+    dashboard: () => ({ requests: [], errors: [], days: [] }),
+    capabilities: () => ({}),
+    subscribe: () => () => {},
+    revision: () => 1
+  });
+
+  const pageTree = renderComp('Page', panels.Page, {});
+  const PageContent = pageTree.children[0].type;
+
+  // Switching overview -> settings -> memory -> overview must keep PageContent's hook count constant
+  const firstRender = renderComp('PageContent', PageContent, { active: true });
+  const baseHooks = fibers.get('PageContent').hooks.length;
+  const setTab = findTabSetter(firstRender);
+  assert.equal(typeof setTab, 'function');
+
+  setTab('settings');
+  renderComp('PageContent', PageContent, { active: true });
+  setTab('memory');
+  const memoryTree = renderComp('PageContent', PageContent, { active: true });
+  assert.equal(fibers.get('PageContent').hooks.length, baseHooks);
+  // The memory panel must be mounted as its own React component element so its useEffect runs inside its own fiber
+  const bodyEl = memoryTree.children.find(c => c?.props?.className === 'pt-body');
+  assert.equal(typeof bodyEl?.children?.[0]?.type, 'function');
+  const memPanelTree = renderComp('MemoryPanel', bodyEl.children[0].type, bodyEl.children[0].props);
+  assert.equal(memPanelTree?.props?.['data-testid'], 'agy-memory-panel');
+
+  setTab('overview');
+  renderComp('PageContent', PageContent, { active: true });
+  assert.equal(fibers.get('PageContent').hooks.length, baseHooks);
+
+  // Fresh mount directly on memory tab -> switch to overview must also keep hook count constant
+  fibers.delete('PageContent');
+  requestedTab = 'memory';
+  const memFirst = renderComp('PageContent', PageContent, { active: true });
+  const setTabFromMem = findTabSetter(memFirst);
+  setTabFromMem('overview');
+  renderComp('PageContent', PageContent, { active: true });
+
+  guard.dispose();
+});
+
+test('memory-orb marks injected DOM roots and avoids redundant DOM mutations or rAF wakeups on no-op sync', async () => {
+  const vm = await import('node:vm');
+  const { readFileSync } = await import('node:fs');
+  const orbSrc = readFileSync(join(REPO_ROOT, 'packages', 'memory-guard', 'memory-orb.js'), 'utf8');
+
+  let textWrites = 0;
+  let titleWrites = 0;
+  let attrWrites = 0;
+  let rafCallbacks = [];
+  let rafCalls = 0;
+
+  function makeEl(tag) {
+    let _text = '';
+    let _title = '';
+    const attrs = new Map();
+    const styleProps = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      dataset: {},
+      style: {
+        display: '',
+        left: '',
+        top: '',
+        background: '',
+        setProperty(k, v) { styleProps.set(k, v); },
+        removeProperty(k) { styleProps.delete(k); }
+      },
+      children: [],
+      parentElement: null,
+      get textContent() { return _text; },
+      set textContent(v) { textWrites++; _text = String(v); },
+      get title() { return _title; },
+      set title(v) { titleWrites++; _title = String(v); },
+      setAttribute(k, v) { attrWrites++; attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      hasAttribute(k) { return attrs.has(k); },
+      removeAttribute(k) { attrWrites++; attrs.delete(k); },
+      appendChild(c) { c.parentElement = el; el.children.push(c); return c; },
+      insertBefore(c) { c.parentElement = el; el.children.unshift(c); return c; },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector() { return null; },
+      remove() {}
+    };
+    return el;
+  }
+
+  const body = makeEl('body');
+  const head = makeEl('head');
+  const documentElement = makeEl('html');
+  const doc = {
+    body,
+    head,
+    documentElement,
+    visibilityState: 'visible',
+    createElement: tag => makeEl(tag),
+    createElementNS: (_ns, tag) => makeEl(tag),
+    querySelector: () => null,
+    addEventListener() {},
+    removeEventListener() {}
+  };
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener() {},
+    removeEventListener() {},
+    requestAnimationFrame(fn) {
+      rafCalls++;
+      rafCallbacks.push(fn);
+      return rafCalls;
+    },
+    cancelAnimationFrame() { rafCallbacks = []; }
+  };
+
+  const ctx = vm.createContext({
+    document: doc,
+    window: win,
+    location: { pathname: '/c/conv-1' },
+    requestAnimationFrame: win.requestAnimationFrame,
+    cancelAnimationFrame: win.cancelAnimationFrame,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval
+  });
+  ctx.globalThis = ctx;
+  vm.runInContext(orbSrc, ctx);
+
+  const guard = ctx.__agyCreateMemoryGuard({
+    document: doc,
+    window: win,
+    options: () => ({ ...DEFAULT_SETTINGS, enabled: true, memoryOrb: true, memoryOrbMode: 'float' }),
+    hasModule: () => true,
+    currentId: () => 'conv-1',
+    isTurnRunning: () => false,
+    uiText: zh => zh,
+    request: async () => ({
+      ok: true,
+      updatedAtMs: 1000,
+      totalMb: 3200,
+      rawRssMb: 3500,
+      tone: 'warm',
+      processCount: 24,
+      buckets: {},
+      orphans: [],
+      topProcesses: [],
+      walSummary: {}
+    })
+  });
+
+  await guard.refreshSnapshot(true);
+
+  // Let initial wave settle to 0% CPU
+  let steps = 0;
+  while (rafCallbacks.length && steps++ < 400) {
+    const batch = rafCallbacks.splice(0);
+    for (const fn of batch) fn();
+  }
+  assert.equal(rafCallbacks.length, 0, 'wave animation should settle to idle');
+
+  // All floating roots must carry data-agy-powertools-root so MutationObserver ignores them
+  for (const testId of ['agy-memory-orb', 'agy-memory-toast', 'agy-memory-popover']) {
+    const el = body.children.find(c => c.dataset.testid === testId);
+    assert.ok(el, `missing ${testId}`);
+    assert.equal(el.getAttribute('data-agy-powertools-root'), 'memory-guard');
+  }
+
+  // A no-op sync() (as invoked by native-ui mount()) must perform zero DOM writes and zero rAF wakeups
+  textWrites = 0;
+  titleWrites = 0;
+  attrWrites = 0;
+  rafCalls = 0;
+  guard.sync();
+  assert.equal(textWrites, 0);
+  assert.equal(titleWrites, 0);
+  assert.equal(attrWrites, 0);
+  assert.equal(rafCalls, 0);
+
+  guard.dispose();
+});
