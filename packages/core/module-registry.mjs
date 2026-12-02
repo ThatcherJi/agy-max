@@ -222,7 +222,7 @@ export function createModuleRegistry({
   dataDir = join(resolve(home), '.gemini', 'antigravity', 'plugin_data', 'agy-max'),
   settingsStore = null,
   defaultSettings = {},
-  version = '1.4.5',
+  version = '1.4.6',
   githubUrl = '',
   fetcher = globalThis.fetch,
   syncIntegrations = false,
@@ -482,7 +482,7 @@ export function createModuleRegistry({
       error,
       source: inManifest ? 'store' : 'none',
       dir: inManifest ? storeDir : '',
-      installedVersion: receipt?.version || (inManifest ? version : ''),
+      installedVersion: receipt?.version || '',
       bytes: inManifest ? (receipt?.totalBytes || directoryByteSize(storeDir)) : 0,
       hasSavedData: hasSavedModuleData(id)
     };
@@ -534,7 +534,7 @@ export function createModuleRegistry({
         active: st.active,
         source: st.source,
         localPath: st.source === 'dev-local' ? st.dir : '',
-        installedVersion: st.installedVersion || '',
+        installedVersion: st.installedVersion || (st.installed ? readJsonSafe(join(st.dir, 'module.json'), {})?.version : '') || '',
         bytes: st.bytes,
         hasSavedData: st.hasSavedData,
         error: st.error || ''

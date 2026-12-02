@@ -144,7 +144,7 @@ test('owned paths accept dot-prefixed names and installation refuses linked back
 test('invalid package paths, checksums, versions and symlink destinations cannot overwrite other files',async()=>{
   const s=sandbox();try{
     for(const path of ['../outside','lib/../../outside','lib/CON','lib/x.','lib/C:\\outside']){const broken=structuredClone(original);broken.files[0].path=path;assert.throws(()=>validatePackage(broken));}
-    for(const path of ['scripts/image-compact-hook.mjs','lib/image-compact-hook.mjs']){const broken=structuredClone(original);broken.files=broken.files.filter(file=>file.path!==path);assert.throws(()=>validatePackage(broken),new RegExp(path.replaceAll('.','\\\\.')+'|必要文件'));}
+    for(const path of ['scripts/image-compact-hook.mjs','lib/image-compact-hook.mjs','scripts/ssh-mcp-server.mjs','scripts/ssh-boundary-hook.mjs']){const broken=structuredClone(original);broken.files=broken.files.filter(file=>file.path!==path);assert.throws(()=>validatePackage(broken),new RegExp(path.replaceAll('.','\\\\.')+'|必要文件'));}
     const broken=structuredClone(original);broken.files[0].sha256='0'.repeat(64);assert.throws(()=>validatePackage(broken),/校验/);assert.throws(()=>decodePackage(encodePackage(original),'9.9.9'),/信息/);
     const conflicted=structuredClone(original),uiEntry=conflicted.files.find(f=>f.path==='lib/native-ui.js'),conflictBytes=Buffer.from('<<<<<<< HEAD\nconst a=1;\n=======\nconst a=2;\n>>>>>>> refs/pr/15\n','utf8');
     uiEntry.data=conflictBytes.toString('base64');uiEntry.sha256=sha256(conflictBytes);

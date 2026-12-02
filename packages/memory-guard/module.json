@@ -1,6 +1,6 @@
 {
   "id": "memory-guard",
-  "version": "1.4.5",
+  "version": "1.4.6",
   "coreRange": ">=1.4.0",
   "defaultInstalled": true,
   "displayName": {

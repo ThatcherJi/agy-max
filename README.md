@@ -2,7 +2,7 @@
   <img src="assets/logo.svg" width="72" height="72" alt="Antigravity Max Logo" />
   <h1>Antigravity Max (<code>agy-max</code>)</h1>
   <p><strong>Antigravity 2.0 满血原生全能工作台增强插件（已全面适配最新版 Antigravity 2.35.1+）</strong></p>
-  <p>按需模块化（1 核心 + 8 模块，装你要的） / 默认内置 <code>agy-fast</code> 加速引擎（可随时关闭） / 原生辅助侧栏文件结构 / 类 Codex 全套工作流与 PowerSlider / AI 思考翻译与意图预测 / 双环额度与 53 周看板 / 多语言汉化 / 可选：Prism 光学美化、多账号切换、免 TUN 代理、单窗口 SSH 远程项目</p>
+  <p>按需模块化（1 核心 + 9 模块，装你要的） / 默认内置 <code>agy-fast</code> 加速引擎（可随时关闭） / 原生辅助侧栏文件结构 / 类 Codex 全套工作流与 PowerSlider / AI 思考翻译与意图预测 / 双环额度与 53 周看板 / 多语言汉化 / 可选：Prism 光学美化、多账号切换、免 TUN 代理</p>
   <!-- plugin-badges:start -->
   <p>
     <a href="https://github.com/wangbingnan136/agy-max/releases"><img src="https://img.shields.io/github/v/release/wangbingnan136/agy-max?label=Release&color=4f46e5" height="20" alt="Release" /></a>
@@ -61,7 +61,7 @@
 | **[INK-Q/agy-fast](https://github.com/INK-Q/agy-fast)** | **默认内置加速套件**：内置打包 `batch_search`、`apply_edits`、`quick_outline`、`read_slices`、`run_checks` 与 `SessionStart` 启动快照，大幅减少 Agent 工具往返轮次与 Token 消耗 | MIT License（默认自动部署启用，可在 **Antigravity Max -> 设置 -> 会话增强** 随时一键关闭） |
 | **[imhanjie/agy-theme-pure](https://github.com/imhanjie/agy-theme-pure)** | **原生质感与细节借鉴**：CDP `Fetch` `/main.js` 内存微补丁与系统右键菜单白名单汉化、`Codex` / `Claude Code` `light-dark()` 双模配色与字体平滑、`contextWindowUsage.tokenGroups` 分项账单、12 秒纯冷启动礼貌重开、官方设置入口及 SQLite WAL `immutable=1` 只读兜底 | MIT License |
 
-在此基础上，`Antigravity Max` 进一步自研整合了**输入框下置 Git 与遥测状态栏、模型旁双环额度与水波浮窗、1:1 类 Codex 两段式弹簧 PowerSlider、AI 思考与步骤翻译及输入框意图预测、长文本粘贴转附件、本地 + SSH 历史全文搜索（`⌘+⌥+F`）、运行中会话铃铛与侧栏「优先事项」、`/goal` 常驻目标栏、单窗口 SSH 远程项目、完整工具链 Markdown 复制及外部编辑器行列直达**等全套重度工程流特性。也感谢 [LINUX DO](https://linux.do) 社区在日常工具折腾与开源交流中提供的启发。
+在此基础上，`Antigravity Max` 进一步自研整合了**输入框下置 Git 与遥测状态栏、模型旁双环额度与水波浮窗、1:1 类 Codex 两段式弹簧 PowerSlider、AI 思考与步骤翻译及输入框意图预测、长文本粘贴转附件、本地 + SSH 历史全文搜索（`⌘+⌥+F`）、运行中会话铃铛与侧栏「优先事项」、`/goal` 常驻目标栏、顶栏服务器标签页、完整工具链 Markdown 复制及外部编辑器行列直达**等全套重度工程流特性。也感谢 [LINUX DO](https://linux.do) 社区在日常工具折腾与开源交流中提供的启发。
 
 ---
 
@@ -130,11 +130,11 @@
 
 ## 主要功能
 
-默认只装 4 个常用模块，开箱即用；另外 4 个可选模块在 **Antigravity Max -> 模块** 页随时一键安装或卸载。没装的模块不加载、不占内存，也不显示多余设置。
+默认安装 6 个模块。界面与光学、多账号切换、免 TUN 独立代理这 3 个模块可在 **Antigravity Max → 模块** 页按需安装或卸载。
 
 ### 通用底座
 
-- **按需模块化（1 个核心 + 8 个模块）**：所有模块共用一个轻量核心和一条调试连接。安装时优先从 GitHub Release 下载并做 SHA-256 校验，断网时自动改用安装包里自带的离线副本；卸载时可选保留配置（下次装回自动恢复）或彻底清除，彻底清除会一并删掉系统钥匙串里该模块保存的账号凭据、SSH 密码与 AI 供应商密钥。从 v1.4.x 升级会自动保留你正在用的可选模块。开发者把独立子包放到 `~/.gemini/config/plugins/agy-<模块名>` 即可优先以本地开发模式挂载。
+- **按需模块化（1 个核心 + 9 个模块）**：所有模块共用一个轻量核心和一条调试连接。安装时优先从 GitHub Release 下载并做 SHA-256 校验，断网时自动改用安装包里自带的离线副本；卸载时可选保留配置（下次装回自动恢复）或彻底清除，彻底清除会一并删掉系统钥匙串里该模块保存的账号凭据、SSH 密码与 AI 供应商密钥。从 v1.4.x 升级会自动保留你正在用的可选模块。开发者把独立子包放到 `~/.gemini/config/plugins/agy-<模块名>` 即可优先以本地开发模式挂载。
 - **全面适配最新版 Antigravity（`2.35.1+`）**：深度适配最新客户端的侧栏项目置顶、路由加载时序与右侧原生辅助侧栏（`sidePanelV2`）架构，消除新版客户端冷启动白屏与组件挂载异常；带 Windows + WSL2（NAT / Mirrored）兼容代码。
 - **默认内置 `agy-fast` 极速引擎（可随时关闭）**：无需单独安装，装好 `Antigravity Max` 即自动部署并启用内置 `agy-fast`（提供并发批量搜索、符号大纲、多文件原子修改与启动快照）；不想使用时可在「设置 -> 会话增强 -> 内置 agy-fast 加速引擎」一键关闭，保留用户自定义 `*.local.md` 规则不丢失。
 - **应用内一键更新**：「设置 -> 版本更新」里检查更新、阅读发布说明并一键自动更新（GitHub API 限流时自动回退 Release Atom 源），安装包经 SHA-256 校验，启动失败自动回滚旧版。
@@ -146,13 +146,14 @@
 - **工作区与会话导航：类 Codex 旗舰工作流**：毫秒级本地与 SSH 历史会话全文搜索（`⌘+⌥+F` / `Ctrl+Alt+F` 直达匹配轮次并一键复制代码或命令）、顶部搜索会话按钮右侧运行中会话铃铛与带时间窗持久化的侧栏「优先事项」视图、已归档会话一键批量管理、项目置顶、输入框底栏无锁 Git 状态与只读 Unified Diff 胶囊（`+X / -Y`）。
 - **工作区与会话导航：原生辅助侧栏「文件结构」与外部编辑器行列直达**：在客户端右侧原生辅助侧栏集成「**文件结构**」标签页（支持实时筛选、逐层目录树、代码 / 图片 / `.ipynb` 预览，文本文件可直接原地编辑并 `⌘S` 保存，未绑定工作区的对话也可直接选择文件夹或挂载最近项目）；右键消息文件链接或文件树可一键引用到输入框、在 `Cursor` / `VS Code` / `Windsurf` / `Zed` / `Kiro` 中打开并直达指定行列（都没装时自动用系统自带文本编辑器打开）、定位文件夹或复制路径（支持 Windows 局域网 NAS / SMB）。
 - **多语言与市场汉化**：覆盖侧栏、常用菜单、权限弹窗、模型说明、设置页与 Swarm 面板的简/繁/粤/英/日五语界面，插件市场英文介绍自动翻译并本地缓存，不改动聊天正文与代码块。
+- **内存加速与守护**可查看各进程内存占用，清理残留进程和闲置会话缓存。
+- **顶栏服务器标签页**可在本机和原生 SSH 窗口之间切换。点击 **+ SSH** 连接并固定主机，关闭标签后远端服务继续运行。
 
 ### 可选模块（默认不安装）
 
 - **界面与光学：Prism 光学美化**：四套深浅光学配色、场景一键预设（`Native` / `Ultra` / `Focus` / `Eco`）、强调色与圆角、代码字体、水波试管上下文指示器、流光墨迹与对话光环、平滑光标、像素桌宠与用户消息气泡着色（详见 [docs/PRISM_COMPATIBILITY.md](docs/PRISM_COMPATIBILITY.md)）。
 - **多账号切换**：基于系统钥匙串 / 凭据管理器隔离多个 Google 账号，侧栏快捷切号，支持额度耗尽自动切号与防串号校验。
 - **免 TUN 独立代理**：无需全局 TUN 即可单独为 Antigravity 注入 HTTP/SOCKS5 代理，内置连通性测试，并可选开启 `GODEBUG=http2client=0` 缓解空闲断连。
-- **SSH 远端工程：单窗口 SSH 远程项目**：在「创建项目 -> 远程 -> `+ Add Resource`」添加 SSH 服务器，远程项目与本地项目在同一窗口平级共存，本机 AI 直接操作远端（读写改搜、远端终端、不断流后台长任务、远程文件树与 Git Diff、跨机文件互传）；粘贴 `ssh -p 2222 user@host` 自动解析填入（自动丢弃末尾密码防误交）；远端执行边界钩子防止 AI 误在本机执行命令。
 
 ---
 
@@ -172,13 +173,13 @@
 
 ### 老用户升级：一句话发给 Agent（v1.4.4 及更早版本）
 
-从 v1.4.4 或更早版本升级到 v1.4.5，请从 Releases 下载 ZIP，解压后直接覆盖安装一次。旧更新器无法校验新版文档组件。可将下面的升级指令发给 Agent。
+从 v1.4.4 或更早版本升级到 v1.4.6，请从 Releases 下载 ZIP，解压后直接覆盖安装一次。1.4.5 用户可直接在应用内一键更新。可将下面的升级指令发给 Agent。
 
 ```text
 请帮我把 Antigravity Max 升级到最新版（https://github.com/wangbingnan136/agy-max）：从 Releases 下载最新版 ZIP 并解压，先阅读仓库里的 docs/INSTALL_AGENT.md，然后用统一安装脚本直接覆盖安装。千万不要先卸载。保留现有聊天记录、设置、多账号和 SSH 项目，不要强关当前窗口。装完核对已安装版本和 Release 最新版本号一致，再提醒我完全退出并重启 Antigravity。
 ```
 
-**直接覆盖安装，千万不要先卸载。** 先卸载会删掉个人设置，新版就认不出你是老用户，之前用过的 SSH、多账号等可选模块不会自动装回。升级这一次之后，后续版本都能在应用内一键更新。
+**直接覆盖安装，千万不要先卸载。** 先卸载会删掉个人设置，新版就认不出你是老用户，之前用过的多账号等可选模块不会自动装回。升级这一次之后，后续版本都能在应用内一键更新。
 
 ### 方式二：命令行安装
 
@@ -194,12 +195,12 @@ sh ./install.sh
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-覆盖安装会保留已有设置，不会强制关闭客户端。完成当前任务后重启 Antigravity，打开右侧辅助侧栏，在 **插件** 里选择 **Antigravity Max** 即可使用。首次安装默认只装 4 个常用模块，界面与光学、多账号、代理和 SSH 远端工程到 **模块** 页按需安装。macOS 会自动在 `~/Applications/Antigravity (Max).app` 生成带原版图标的启动器，拖入 Dock 替代原图标即可。
+覆盖安装会保留已有设置，不会强制关闭客户端。完成当前任务后重启 Antigravity，打开右侧辅助侧栏，在 **插件** 里选择 **Antigravity Max** 即可使用。首次安装默认启用 6 个模块，界面与光学、多账号和代理可到 **模块** 页按需安装。macOS 会自动在 `~/Applications/Antigravity (Max).app` 生成带原版图标的启动器，拖入 Dock 替代原图标即可。
 
 ### 更新与卸载
 
 - **应用内更新**：打开 **Antigravity Max -> 设置 -> 版本更新**，点击 **检查更新** 或 **自动更新** 即可自动完成 SHA-256 校验与替换，启动失败会自动回滚旧版。
-- **老用户升级**：从 v1.4.4 或更早版本升级到 v1.4.5，请从 Releases 下载 ZIP，解压后直接覆盖安装一次。旧更新器无法校验新版文档组件。保留现有安装即可保留设置与模块选择。
+- **老用户升级**：从 v1.4.4 或更早版本升级到 v1.4.6，请从 Releases 下载 ZIP，解压后直接覆盖安装一次。1.4.5 用户可直接在应用内一键更新。保留现有安装即可保留设置与模块选择。
 - **安装或卸载模块**：打开 **Antigravity Max -> 模块**，点击对应模块的安装或卸载。卸载时默认保留配置，勾选「同时清除」会删除该模块的本地配置与系统钥匙串里的凭据，不可恢复。
 - **卸载**：无需保留源码包，直接运行本机已安装目录内的卸载脚本即可——Windows PowerShell 执行 `Set-Location $HOME; powershell -NoProfile -ExecutionPolicy Bypass -File "$HOME\.gemini\config\plugins\agy-max\uninstall.ps1"`，macOS / Linux / WSL2 执行 `cd "$HOME" && sh "$HOME/.gemini/config/plugins/agy-max/uninstall.sh"`（或在源码目录运行 `./uninstall.ps1` / `sh ./uninstall.sh`），卸载后完全退出并重开客户端。末尾加 `--keep-settings` 可保留个人配置；不加则一并清理插件数据、快捷方式参数与系统钥匙串中保存的凭据，同时完整保留原生聊天记录、客户端本体与独立安装的其他插件。包含一键复制给 AI 自动卸载与残留自查清单的完整说明见 [完整卸载与自查指南](docs/UNINSTALL.md)。
 

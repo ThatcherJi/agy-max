@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { parseSessionData, exportTranscript, resolveConversationId } from '../sidecars/inspector/main.mjs';
@@ -10,6 +11,8 @@ import { formatConversationMarkdown } from '../lib/session-parser.mjs';
 import { decodeGeneration } from '../lib/database.mjs';
 import { fields } from '../lib/protobuf.mjs';
 import { isHubTarget, findIdentifier } from '../lib/native-host.mjs';
+import { createHookBus } from '../packages/core/hook-bus.mjs';
+import { registerModule as registerWorkspaceNav } from '../packages/workspace-nav/service.mjs';
 
 const varint = value => { const a=[]; let n=BigInt(value); do { let b=Number(n&127n); n>>=7n; if(n)b|=128; a.push(b); } while(n); return Buffer.from(a); };
 const integer = (n,value) => Buffer.concat([varint(n*8),varint(value)]);
@@ -19,6 +22,32 @@ const duration = seconds => concat(integer(1,seconds));
 const timestamp = seconds => concat(integer(1,seconds));
 const context = concat(integer(1,48000),integer(4,200000),bytes(3,bytes(1,concat(bytes(1,'System Prompt'),integer(4,6000)))));
 const generation = bytes(1,concat(bytes(4,concat(integer(2,500),integer(3,100),integer(5,1500))),bytes(9,bytes(10,context)),bytes(11,duration(2)),bytes(12,duration(5)),bytes(19,'fixture-model')));
+
+test('Git status and diff resolve the repository from a historical conversation', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-history-git-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  mkdirSync(repo);
+  const init = spawnSync('git', ['init', '--quiet', repo]);
+  assert.equal(init.status, 0, init.stderr.toString());
+  writeFileSync(join(repo, 'note.txt'), 'history diff marker\n');
+  mkdirSync(join(root, 'conversations'));
+  const db = new DatabaseSync(join(root, 'conversations', 'history.db'));
+  try {
+    db.exec('CREATE TABLE gen_metadata(idx, data); CREATE TABLE steps(idx, metadata); CREATE TABLE trajectory_metadata_blob(data BLOB)');
+    db.prepare('INSERT INTO trajectory_metadata_blob VALUES (?)').run(bytes(7, pathToFileURL(repo).href));
+  } finally { db.close(); }
+  const bus = createHookBus();
+  await registerWorkspaceNav(bus, { pluginRoot: join(import.meta.dirname, '..'), appDir: root, dataDir: root, settings: { get: () => ({ gitStatusPill: true }) } });
+  const local = { resolveHost: async () => '' };
+  const request = { conversationId: 'history', workspaceUri: '' };
+  const status = await bus.dispatchRpc('git.status', request, local);
+  assert.equal(status.reply.isRepo, true);
+  assert.deepEqual(status.reply.files.map(item => item.path), ['note.txt']);
+  const diff = await bus.dispatchRpc('git.diff', { ...request, path: 'note.txt', status: '?' }, local);
+  assert.match(diff.reply.patch, /\+history diff marker/);
+  assert.equal((await bus.dispatchRpc('git.status', { conversationId: '../history' }, local)).reply.isRepo, false);
+});
 
 test('reads provider timings and actual context capacity from protobuf',()=>{
   const g=decodeGeneration(generation);

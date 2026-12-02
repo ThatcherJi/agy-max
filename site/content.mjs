@@ -24,7 +24,7 @@ export const SITE_CONTENT = {
     lang: 'zh-CN',
     title: 'Antigravity Max — Antigravity 2.0 满血原生全能工作台',
     description:
-      'Antigravity 2.0 满血原生全能工作台增强插件：1 个核心 + 8 个按需模块，默认内置 agy-fast 加速引擎、原生辅助侧栏文件结构与原地编辑、1:1 Codex PowerSlider、AI 思考翻译与意图预测、双环额度水波浮窗与本地 53 周用量看板；Prism 光学主题、多账号切换、免 TUN 代理与单窗口 SSH 远程项目按需安装。',
+      'Antigravity 2.0 满血原生全能工作台增强插件：1 个核心 + 9 个模块，默认内置 agy-fast 加速引擎、原生辅助侧栏文件结构与原地编辑、1:1 Codex PowerSlider、AI 思考翻译与意图预测、双环额度水波浮窗与本地 53 周用量看板；顶栏 SSH 标签和内存优化默认安装，Prism 光学主题、多账号切换和免 TUN 代理按需安装。',
     brand: 'Antigravity Max',
     altLangLabel: 'EN',
     altLangHref: '../',
@@ -38,11 +38,11 @@ export const SITE_CONTENT = {
     themeToggleLabel: '切换浅色或深色主题',
     installNavCta: '安装',
     hero: {
-      badge: 'v1.4.5 最新版 | 已适配 Antigravity 2.35.1+',
+      badge: '已适配 Antigravity 2.35.1+',
       badgeNote: '零侵入本地插件',
       titleLine1: 'Antigravity 2.0 满血原生工作台',
       titleLine2: '装上即全能',
-      lead: '1 个核心 + 8 个模块，装你要的功能：默认内置 agy-fast 加速引擎、右侧原生文件结构与原地编辑、1:1 Codex PowerSlider、AI 思考翻译与意图预测、双环额度水波浮窗与本地 53 周看板；Prism 光学、多账号、免 TUN 代理与单窗口 SSH 远程项目随时按需安装。',
+      lead: '1 个核心 + 9 个模块，默认安装 6 个：默认内置 agy-fast 加速引擎、右侧原生文件结构与原地编辑、1:1 Codex PowerSlider、AI 思考翻译与意图预测、双环额度水波浮窗与本地 53 周看板；顶栏 SSH 标签和内存优化默认安装，Prism 光学、多账号和免 TUN 代理按需安装。',
       primaryCta: '复制一句话，让 Agent 自动装好',
       primaryCtaCopied: '已复制安装指令，直接发给 Agent',
       secondaryLink: '查看命令行与 ZIP 安装',
@@ -205,8 +205,8 @@ export const SITE_CONTENT = {
         },
         {
           id: 'ssh-proxy',
-          title: 'SSH 远程项目、多账号与免 TUN 代理（可选模块）',
-          desc: '单窗口挂载远程服务器目录，本机 AI 直接读写和执行；粘贴 ssh -p 2222 user@host 自动解析并丢弃末尾密码防误交；系统凭据库多账号切换与免 TUN 代理同样按需安装。'
+          title: '顶栏 SSH 标签、多账号与免 TUN 代理',
+          desc: '点击 + SSH 连接原生远端窗口，在顶栏切换主机。关闭标签后远端服务继续运行。多账号切换与免 TUN 代理可按需安装。'
         }
       ],
       visuals: {
@@ -228,7 +228,7 @@ export const SITE_CONTENT = {
     },
     modules: {
       heading: '按需模块：装你要的功能',
-      subheading: '1 个轻量核心 + 8 个可热插拔模块。默认只装 4 个常用模块，其余在「Antigravity Max -> 模块」页一键安装或卸载；没装的模块不加载、不占内存，也不显示多余设置。',
+      subheading: '1 个轻量核心 + 9 个可热插拔模块。默认安装 6 个，另有 3 个可在「Antigravity Max -> 模块」页一键安装或卸载；没装的模块不加载、不占内存，也不显示多余设置。',
       defaultTitle: '默认安装',
       defaultBadge: '默认',
       optionalTitle: '按需安装',
@@ -245,7 +245,7 @@ export const SITE_CONTENT = {
         },
         {
           title: '本地优先，敏感能力按需安装',
-          body: '会话遥测、全文检索与文件编辑全部在本机完成，不向任何第三方服务器上传聊天内容。多账号切换、免 TUN 代理与 SSH 远程项目是可选模块，不装就不加载；凭据由操作系统原生钥匙串托管，卸载时可连同钥匙串里的凭据一起清除。'
+          body: '会话遥测、全文检索与文件编辑全部在本机完成，不向任何第三方服务器上传聊天内容。多账号切换与免 TUN 代理是可选模块，不装就不加载；凭据由操作系统原生钥匙串托管，卸载时可连同钥匙串里的凭据一起清除。'
         }
       ],
       tableTitle: '开源来源与致谢',
@@ -283,7 +283,7 @@ export const SITE_CONTENT = {
       copyBtn: '复制提示词',
       copiedBtn: '已复制',
       cliTitle: '方式二：命令行与 Release ZIP 安装',
-      cliDesc: '从 GitHub Releases 下载最新 ZIP 解压（或克隆仓库），在项目根目录运行对应脚本；覆盖安装会保留已有设置，应用内支持 SHA-256 校验更新与失败自动回滚。从 v1.4.4 或更早版本升级至 v1.4.5 时，请直接覆盖安装一次。',
+      cliDesc: '从 GitHub Releases 下载最新 ZIP 解压（或克隆仓库），在项目根目录运行对应脚本；覆盖安装会保留已有设置，应用内支持 SHA-256 校验更新与失败自动回滚。从 v1.4.4 或更早版本升级至 v1.4.6 时，请直接覆盖安装一次。',
       platforms: [
         {
           name: 'macOS',
@@ -443,7 +443,7 @@ export const SITE_CONTENT = {
     lang: 'en',
     title: 'Antigravity Max — All-in-One Native Workbench for Antigravity 2.0',
     description:
-      'Flagship native workbench plugin for Antigravity 2.0: 1 core + 8 on-demand modules with the built-in agy-fast accelerator, native Side Panel File Tree with inline editing, 1:1 Codex PowerSlider, AI thinking translation & intent prediction, dual-ring wavy quota, and a local 53-week dashboard; Prism optics, multi-account switcher, no-TUN proxy, and single-window SSH projects install on demand.',
+      'Flagship native workbench plugin for Antigravity 2.0: 1 core + 9 modules with the built-in agy-fast accelerator, native Side Panel File Tree with inline editing, 1:1 Codex PowerSlider, AI thinking translation & intent prediction, dual-ring wavy quota, and a local 53-week dashboard; native SSH tabs and memory tools ship by default. Prism optics, multi-account switching and the no-TUN proxy install on demand.',
     brand: 'Antigravity Max',
     altLangLabel: '中文',
     altLangHref: './zh/',
@@ -457,11 +457,11 @@ export const SITE_CONTENT = {
     themeToggleLabel: 'Toggle light or dark theme',
     installNavCta: 'Install',
     hero: {
-      badge: 'v1.4.5 Latest | Ready for Antigravity 2.35.1+',
+      badge: 'Ready for Antigravity 2.35.1+',
       badgeNote: 'Non-invasive local plugin',
       titleLine1: 'The flagship native workbench',
       titleLine2: 'for Antigravity 2.0',
-      lead: 'One core, eight modules, only what you use: the built-in agy-fast accelerator, native Side Panel File Tree with inline editing, 1:1 Codex PowerSlider, AI thinking translation & intent prediction, dual-ring wavy quota, and local 53-week telemetry, plus Prism optics, multi-account, no-TUN proxy, and single-window SSH projects whenever you want them.',
+      lead: 'One core and nine modules, six installed by default: the built-in agy-fast accelerator, native Side Panel File Tree with inline editing, 1:1 Codex PowerSlider, AI thinking translation & intent prediction, dual-ring wavy quota, and local 53-week telemetry, with native SSH tabs and memory tools. Add Prism optics, multi-account switching and the no-TUN proxy on demand.',
       primaryCta: 'Copy one-line prompt for your Agent',
       primaryCtaCopied: 'Prompt copied — paste it to your Agent',
       secondaryLink: 'View CLI & ZIP install',
@@ -624,8 +624,8 @@ export const SITE_CONTENT = {
         },
         {
           id: 'ssh-proxy',
-          title: 'SSH projects, multi-account & no-TUN proxy (optional modules)',
-          desc: 'Mount remote server folders in one window and let the local AI read, write, and run there; paste ssh -p 2222 user@host to auto-fill host and port while stripping trailing passwords; OS-keyring multi-account and app-scoped proxy install on demand too.'
+          title: 'SSH server tabs, multi-account switching & no-TUN proxy',
+          desc: 'Use + SSH to open a native remote window and switch hosts in the top bar. Closing a tab keeps its remote service running. Multi-account switching and the app proxy install on demand.'
         }
       ],
       visuals: {
@@ -647,7 +647,7 @@ export const SITE_CONTENT = {
     },
     modules: {
       heading: 'Modules: install only what you use',
-      subheading: 'One lightweight core plus eight hot-pluggable modules. Four everyday modules ship by default; install or remove the rest from Antigravity Max -> Modules. Modules you skip never load, use no memory, and add no settings.',
+      subheading: 'One lightweight core and nine modules. Six ship by default. Manage the three optional modules from Antigravity Max -> Modules. Modules you skip never load, use no memory, and add no settings.',
       defaultTitle: 'Installed by default',
       defaultBadge: 'Default',
       optionalTitle: 'Install on demand',
@@ -664,7 +664,7 @@ export const SITE_CONTENT = {
         },
         {
           title: 'Local-first privacy, sensitive tools on demand',
-          body: 'Telemetry, full-text search, and file previews run locally without sending conversations anywhere. Multi-account switching, no-TUN proxy, and SSH projects are optional modules that never load until you install them; credentials live in the OS keyring and can be purged with the module.'
+          body: 'Telemetry, full-text search, and file previews run locally without sending conversations anywhere. Multi-account switching and the no-TUN proxy are optional modules that never load until you install them; credentials live in the OS keyring and can be purged with the module.'
         }
       ],
       tableTitle: 'Open-Source Origins & Credits',
@@ -702,7 +702,7 @@ export const SITE_CONTENT = {
       copyBtn: 'Copy prompt',
       copiedBtn: 'Copied',
       cliTitle: 'Option 2: Command line & Release ZIP',
-      cliDesc: 'Download and extract the latest ZIP from GitHub Releases (or clone the repo), then run the installer. Re-installing preserves preferences, and in-app updates verify SHA-256 with automatic rollback. Use this ZIP overlay once when upgrading to v1.4.5 from v1.4.4 or earlier.',
+      cliDesc: 'Download and extract the latest ZIP from GitHub Releases (or clone the repo), then run the installer. Re-installing preserves preferences, and in-app updates verify SHA-256 with automatic rollback. Use this ZIP overlay once when upgrading to v1.4.6 from v1.4.4 or earlier.',
       platforms: [
         {
           name: 'macOS',
