@@ -10,7 +10,6 @@ export async function registerModule(bus, ctx) {
     { createWorkspaceExplorer },
     { readDatabase },
     { copyLocalFile, openInExternalEditor, openLocalFile, readLocalFileForAttach, resolveVerifiedLocalFilePath },
-    { parseRemoteUri },
     { resolveRemotePosixPath }
   ] = await Promise.all([
     importCoreLib('priority.mjs'),
@@ -19,7 +18,6 @@ export async function registerModule(bus, ctx) {
     importCoreLib('workspace-explorer.mjs'),
     importCoreLib('database.mjs'),
     importCoreLib('launcher.mjs'),
-    importCoreLib('ssh-runner.mjs'),
     importCoreLib('ssh-remote.mjs')
   ]);
 
@@ -30,8 +28,6 @@ export async function registerModule(bus, ctx) {
   bus.on('priority.initialState', 'workspace-nav', (_cur, { sshHost }) =>
     priority.get(priorityScopeFor(sshHost))
   );
-
-  const resolveSsh = query => bus.runSync('ssh.resolveContext', null, query);
 
   bus.registerRpc('workspace-nav', 'priority.get', async (_request, rpcCtx) => {
     const sshHost = await rpcCtx.resolveHost();
@@ -89,20 +85,12 @@ export async function registerModule(bus, ctx) {
 
   bus.registerRpc('workspace-nav', 'file.path', async (request, rpcCtx) => {
     if (!ctx.settings.get().fileContextMenu) throw new Error('文件右键菜单已关闭');
-    const parsedRemote = parseRemoteUri(request.uri);
-    if (parsedRemote) return { ok: true, path: parsedRemote.path };
     const sshHost = await rpcCtx.resolveHost();
     return { ok: true, path: sshHost ? resolveRemotePosixPath(request.uri) : await resolveVerifiedLocalFilePath(request.uri) };
   });
 
   bus.registerRpc('workspace-nav', 'file.attach', async (request, rpcCtx) => {
     if (!ctx.settings.get().fileContextMenu && request.source !== 'git' && request.source !== 'file-tree') throw new Error('文件右键菜单已关闭');
-    const parsedRemote = parseRemoteUri(request.uri);
-    if (parsedRemote) {
-      const remotePath = parsedRemote.path;
-      const name = remotePath.split('/').filter(Boolean).pop() || remotePath;
-      return { ok: true, mode: 'mention', kind: request.isDirectory ? 'directory' : 'file', uri: String(request.uri || '').trim(), path: remotePath, name, isDirectory: Boolean(request.isDirectory) };
-    }
     const sshHost = await rpcCtx.resolveHost();
     if (sshHost) {
       const remotePath = resolveRemotePosixPath(request.uri);
@@ -116,12 +104,8 @@ export async function registerModule(bus, ctx) {
   bus.registerRpc('workspace-nav', 'git.status', async (request, rpcCtx) => {
     if (!ctx.settings.get().gitStatusPill) return { ok: true, isRepo: false };
     if (await rpcCtx.resolveHost()) return { ok: true, isRepo: false, sshUnsupported: true };
-    const sshCtx = resolveSsh({ workspaceUri: request.workspaceUri, conversationId: request.conversationId });
-    if (sshCtx?.project?.hostId) {
-      return sshCtx.runner.gitStatus(sshCtx.project.hostId, sshCtx.project.remoteDir || '~');
-    }
     let wsUri = typeof request.workspaceUri === 'string' ? request.workspaceUri.trim() : '';
-    if (!wsUri && typeof request.conversationId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(request.conversationId)) {
+    if (!wsUri && typeof request.conversationId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(conversationId)) {
       wsUri = readDatabase(ctx.appDir, request.conversationId)?.workspaceUri || '';
     }
     return wsUri ? readGitStatus(wsUri, { force: request.force === true }) : { ok: true, isRepo: false };
@@ -130,12 +114,8 @@ export async function registerModule(bus, ctx) {
   bus.registerRpc('workspace-nav', 'git.diff', async (request, rpcCtx) => {
     if (!ctx.settings.get().gitStatusPill) throw new Error('Git 状态胶囊已关闭');
     if (await rpcCtx.resolveHost()) throw new Error('SSH 远端窗口暂不支持本地 Git 差异预览');
-    const sshCtx = resolveSsh({ workspaceUri: request.workspaceUri, conversationId: request.conversationId });
-    if (sshCtx?.project?.hostId) {
-      return sshCtx.runner.gitDiff(sshCtx.project.hostId, sshCtx.project.remoteDir || '~', request.path, request.status || '');
-    }
     let wsUri = typeof request.workspaceUri === 'string' ? request.workspaceUri.trim() : '';
-    if (!wsUri && typeof request.conversationId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(request.conversationId)) {
+    if (!wsUri && typeof request.conversationId === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(conversationId)) {
       wsUri = readDatabase(ctx.appDir, request.conversationId)?.workspaceUri || '';
     }
     return readGitFileDiff(wsUri, request.path, { status: request.status || '' });
@@ -148,44 +128,26 @@ export async function registerModule(bus, ctx) {
 
   bus.registerRpc('workspace-nav', 'workspace.mount', async (request, rpcCtx) => {
     if (await rpcCtx.resolveHost()) throw new Error('SSH 远端窗口请使用客户端原生远程工作区');
-    const sshCtx = resolveSsh({ workspaceUri: request.uri });
-    if (sshCtx?.project) return { ok: true, uri: sshCtx.project.workspaceUri, name: sshCtx.project.name, sshProject: true };
     return explorer.mountWorkspace(request.uri);
   });
 
   bus.registerRpc('workspace-nav', 'workspace.listDir', async (request, rpcCtx) => {
     if (await rpcCtx.resolveHost()) throw new Error('SSH 远端窗口暂不支持本地文件树读取');
-    const sshCtx = resolveSsh({ workspaceUri: request.rootUri });
-    if (sshCtx?.project?.hostId) {
-      return sshCtx.runner.listDir(sshCtx.project.hostId, sshCtx.project.remoteDir || '~', request.relPath || '');
-    }
     return explorer.listDir({ rootUri: request.rootUri, relPath: request.relPath });
   });
 
   bus.registerRpc('workspace-nav', 'workspace.searchFiles', async (request, rpcCtx) => {
     if (await rpcCtx.resolveHost()) throw new Error('SSH 远端窗口暂不支持本地文件筛选');
-    const sshCtx = resolveSsh({ workspaceUri: request.rootUri });
-    if (sshCtx?.project?.hostId) {
-      return sshCtx.runner.searchFiles(sshCtx.project.hostId, sshCtx.project.remoteDir || '~', { query: request.query, mode: 'files', maxResults: request.limit });
-    }
     return explorer.searchFiles({ rootUri: request.rootUri, query: request.query, limit: request.limit });
   });
 
   bus.registerRpc('workspace-nav', 'workspace.readFile', async (request, rpcCtx) => {
     if (await rpcCtx.resolveHost()) throw new Error('SSH 远端窗口暂不支持本地文件预览');
-    const sshCtx = resolveSsh({ uri: request.fileUri, workspaceUri: request.rootUri });
-    if (sshCtx?.project?.hostId) {
-      return sshCtx.runner.readFile(sshCtx.project.hostId, request.fileUri);
-    }
     return explorer.readFilePreview({ rootUri: request.rootUri, fileUri: request.fileUri });
   });
 
   bus.registerRpc('workspace-nav', 'workspace.writeFile', async (request, rpcCtx) => {
     if (await rpcCtx.resolveHost()) throw new Error('SSH 远端窗口暂不支持本地文件编辑');
-    const sshCtx = resolveSsh({ uri: request.fileUri, workspaceUri: request.rootUri });
-    if (sshCtx?.project?.hostId) {
-      return sshCtx.runner.writeFile(sshCtx.project.hostId, request.fileUri, request.content, { expectedMtimeMs: request.expectedMtimeMs, expectedHash: request.expectedHash, overwrite: request.overwrite === true });
-    }
     return explorer.writeTextFile({ rootUri: request.rootUri, fileUri: request.fileUri, content: request.content, expectedMtimeMs: request.expectedMtimeMs, overwrite: request.overwrite === true });
   });
 
