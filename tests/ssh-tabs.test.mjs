@@ -4,6 +4,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateSshDestination } from '../lib/ssh-remote.mjs';
+import { createRemoteMaxInstaller } from '../packages/ssh-remote/remote-max.mjs';
+import { compareVersions } from '../lib/updates.mjs';
 import {
   createSshTabsStore,
   createWindowRelay,
@@ -161,6 +163,98 @@ test('window relay aligns target window bounds, switches in-place, minimizes old
     assert.ok(seetaTab, 'pinned tab remains visible after closing local window');
     assert.equal(seetaTab.open, false);
     assert.equal(seetaTab.pinned, true);
+  } finally {
+    f.clean();
+  }
+});
+
+test('SSH Max install uses the connected SSH config, fills missing installs once, and upgrades without downgrading', async () => {
+  let version = '';
+  let enabled = false;
+  const writes = [];
+  const local = { version: '1.4.6', bytes: Buffer.from('local') };
+  const latest = { version: '1.4.7', bytes: Buffer.from('verified') };
+  const install = createRemoteMaxInstaller({
+    targetOf: () => ({ host: 'user@host', port: '2222' }),
+    configOf: () => ({ configFile: '/path/with spaces/config' }),
+    installedBundle: () => local,
+    latestBundle: async () => latest,
+    compareVersions,
+    execute(_exe, args) {
+      assert.ok(args.includes('StrictHostKeyChecking=yes'));
+      assert.deepEqual(args.slice(args.indexOf('-F'), -1), ['-F', '/path/with spaces/config', '--', 'user@host']);
+      const command = args.at(-1);
+      const input = Promise.withResolvers();
+      const process = input.promise.then(() => ({ stdout: 'AGY_MAX_REMOTE=' + JSON.stringify({ version, enabled }) + '\n' }));
+      process.child = { stdin: {
+        on() {},
+        end(bytes) {
+          if (bytes) {
+            writes.push(bytes);
+            version = /'1\.4\.7'$/.test(command) ? '1.4.7' : '1.4.6';
+            enabled = true;
+          }
+          input.resolve();
+        }
+      } };
+      return process;
+    }
+  });
+  await Promise.all([install('test'), install('test')]);
+  assert.deepEqual(writes, [local.bytes]);
+  await install('test', { upgrade: true });
+  assert.deepEqual(writes, [local.bytes, latest.bytes]);
+  enabled = false;
+  await install('test');
+  assert.equal(writes.length, 2);
+  enabled = true;
+  version = '1.4.8';
+  assert.equal((await install('test', { upgrade: true })).version, '1.4.8');
+  assert.equal(writes.length, 2);
+});
+
+test('SSH upgrade syncs Max, respects native cancellation, and reconnects after a confirmed stop', async () => {
+  const f = makeTempFixture();
+  try {
+    const events = [];
+    const local = { targetId: 'local-win', sshKind: 'local', sshHost: '' };
+    const remote = { targetId: 'remote-win', sshKind: 'ssh', sshHost: 'test-host' };
+    const tabsStore = createSshTabsStore({ filePath: f.tabsFile });
+    tabsStore.upsert('test-host', { configFile: '/test/ssh.config' });
+    let attached = remote;
+    let approved = false;
+    const hubWindows = {
+      list: () => [local, ...(attached ? [attached] : [])],
+      async cdpSend(_id, method) {
+        if (method === 'Browser.getWindowForTarget') return { windowId: 1, bounds: { left: 20, top: 20, width: 900, height: 700 } };
+      },
+      async evalIn(_id, call) {
+        if (call.includes('getState')) return { connectedHosts: attached ? [attached.sshHost] : [] };
+        if (call.includes('stopServer')) {
+          events.push('stop');
+          if (approved) attached = null;
+        } else if (call.includes('sshRemote.connect(')) {
+          events.push('connect');
+          assert.match(call, /\/test\/ssh\.config/);
+          attached = { ...remote, targetId: 'reopened-win' };
+          return { ok: true };
+        }
+      }
+    };
+    const relay = createWindowRelay({
+      hubWindows, tabsStore, validateDestination: validateSshDestination,
+      syncRemote: async (host, options) => {
+        assert.equal(host, 'test-host');
+        assert.equal(options.upgrade, true);
+        events.push('sync-max');
+        return { version: '1.4.7' };
+      }
+    });
+    assert.deepEqual(await relay.upgrade('test-host'), { ok: true, cancelled: true });
+    assert.deepEqual(events, ['sync-max', 'stop']);
+    approved = true;
+    assert.deepEqual(await relay.upgrade('test-host'), { ok: true, version: '1.4.7' });
+    assert.deepEqual(events, ['sync-max', 'stop', 'sync-max', 'stop', 'connect']);
   } finally {
     f.clean();
   }

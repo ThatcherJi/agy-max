@@ -203,10 +203,12 @@ export function createWindowRelay({
   validateDestination,
   home = homedir(),
   userDataDir = '',
+  syncRemote,
   sleep = ms => new Promise(r => setTimeout(r, ms))
 }) {
   const connectingHosts = new Set();
   const closedUnpinnedHosts = new Set();
+  const upgradingHosts = new Set();
 
   function getHubList() {
     return typeof hubWindows?.list === 'function' ? hubWindows.list() : [];
@@ -362,11 +364,11 @@ export function createWindowRelay({
     };
   }
 
-  async function waitForHostWindow(host, timeoutMs = 4500) {
+  async function waitForHostWindow(host, timeoutMs = 4500, previousTargetId = '') {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       await hubWindows.pollNow?.().catch(() => {});
-      const found = findHostWindow(host);
+      const found = getHubList().find(window => window.sshHost === host && window.targetId !== previousTargetId);
       if (found) return found;
       await sleep(80);
     }
@@ -408,7 +410,8 @@ export function createWindowRelay({
       if (localWin) {
         await hubWindows.cdpSend(localWin.targetId, 'Page.bringToFront').catch(() => {});
       }
-      if (sourceTargetId && (!localWin || localWin.targetId !== sourceTargetId)) {
+      if (!localWin) throw Error('未找到本机窗口');
+      if (sourceTargetId && localWin.targetId !== sourceTargetId) {
         await minimizeWindow(sourceTargetId, sourceBounds);
       }
       broadcastRefresh();
@@ -452,7 +455,8 @@ export function createWindowRelay({
 
       const connectRes = await hubWindows.evalIn(
         localWin.targetId,
-        `globalThis.sshRemote?.connect?.(${JSON.stringify(destHost)},${JSON.stringify(resolvedConfigFile ? { configFile: resolvedConfigFile } : {})})`
+        `globalThis.sshRemote?.connect?.(${JSON.stringify(destHost)},${JSON.stringify(resolvedConfigFile ? { configFile: resolvedConfigFile } : {})})`,
+        { timeout: 40000 }
       );
       if (connectRes && connectRes.ok === false) {
         // If user cancelled or connection failed, drop unpinned newly-added tab if it never opened.
@@ -461,11 +465,10 @@ export function createWindowRelay({
       }
 
       destWin = await waitForHostWindow(destHost, 4500);
-      if (destWin) {
-        await applyWindowBounds(destWin.targetId, sourceBounds);
-        await hubWindows.cdpSend(destWin.targetId, 'Page.bringToFront').catch(() => {});
-      }
-      if (sourceTargetId && (!destWin || sourceTargetId !== destWin.targetId)) {
+      if (!destWin) throw Error('远端窗口仍在加载，请从顶栏再次选择该服务器');
+      await applyWindowBounds(destWin.targetId, sourceBounds);
+      await hubWindows.cdpSend(destWin.targetId, 'Page.bringToFront').catch(() => {});
+      if (sourceTargetId && sourceTargetId !== destWin.targetId) {
         await minimizeWindow(sourceTargetId, sourceBounds);
       }
       return { ok: true, host: destHost, reused: false };
@@ -528,11 +531,74 @@ export function createWindowRelay({
     return { ok: true, host: targetHost, pinned: Boolean(pinned) };
   }
 
+  async function provision(host, targetId) {
+    const target = findHostWindow(validateDestination(host));
+    if (!target || target.sshKind !== 'ssh' || target.targetId !== targetId || !syncRemote) return;
+    const nativeHost = await hubWindows.evalIn(targetId, 'globalThis.sshRemote?.getState?.().then(state => state.currentHost)');
+    if (nativeHost === host) await syncRemote(host);
+  }
+
+  async function upgrade(host) {
+    const targetHost = validateDestination(host);
+    const target = findHostWindow(targetHost);
+    if (!target || !syncRemote) throw Error('请先连接此 SSH 服务器');
+    if (upgradingHosts.has(targetHost)) throw Error('此服务器正在升级');
+    upgradingHosts.add(targetHost);
+    let local;
+    try {
+      const bounds = await readWindowBounds(target.targetId);
+      local = findLocalWindow();
+      if (!local) {
+        await hubWindows.evalIn(target.targetId, 'globalThis.sshRemote?.openLocalWindow?.()');
+        local = await waitForLocalWindow();
+      }
+      if (!local) throw Error('未找到本机窗口，无法在重启后重新连接');
+      const state = () => hubWindows.evalIn(local.targetId, 'globalThis.sshRemote?.getState?.()');
+      if (!(await state())?.connectedHosts?.includes(targetHost)) throw Error('SSH 连接已断开，请重新连接后再升级');
+      const { version } = await syncRemote(targetHost, { upgrade: true });
+      const configFile = tabsStore.list().find(tab => tab.host === targetHost)?.configFile
+        || readRecentAppSshHosts(userDataDir).find(entry => entry.host === targetHost)?.configFile || '';
+      await hubWindows.cdpSend(target.targetId, 'Page.bringToFront');
+      let stopError;
+      try { await hubWindows.evalIn(target.targetId, 'globalThis.sshRemote.stopServer()', { timeout: 90000 }); }
+      catch (error) { stopError = error; }
+      const winState = await state();
+      if (!Array.isArray(winState?.connectedHosts)) throw Error('无法确认远端服务已停止');
+      if (winState.connectedHosts.includes(targetHost)) {
+        if (stopError) throw stopError;
+        return { ok: true, cancelled: true };
+      }
+      if (bounds) await applyWindowBounds(local.targetId, bounds);
+      const connected = await hubWindows.evalIn(local.targetId,
+        `globalThis.sshRemote.connect(${JSON.stringify(targetHost)},${JSON.stringify(configFile ? { configFile } : {})})`,
+        { timeout: 75000 });
+      if (!connected?.ok) throw Error(connected?.message || '无法重新连接到远端服务');
+      const reopened = await waitForHostWindow(targetHost, 15000, target.targetId);
+      if (!reopened) throw Error('远端服务未重新连接，请从本机再次打开该服务器');
+      if (bounds) await applyWindowBounds(reopened.targetId, bounds);
+      try { await hubWindows.cdpSend(reopened.targetId, 'Page.bringToFront'); } catch {}
+      await minimizeWindow(local.targetId, bounds);
+      const result = { ok: true, version };
+      void hubWindows.evalIn(reopened.targetId, `globalThis.__agySshTabsUpgradeResult?.(${JSON.stringify(result)})`).catch(() => {});
+      return result;
+    } catch (error) {
+      if (local && !findHostWindow(targetHost)) {
+        const result = { error: String(error?.message || error).split('\n')[0] };
+        void hubWindows.evalIn(local.targetId, `globalThis.__agySshTabsUpgradeResult?.(${JSON.stringify(result)})`).catch(() => {});
+      }
+      throw error;
+    } finally {
+      upgradingHosts.delete(targetHost);
+    }
+  }
+
   return {
     snapshot: buildTabsSnapshot,
     switchTo,
     closeTab,
     pinTab,
+    provision,
+    upgrade,
     broadcastRefresh
   };
 }
