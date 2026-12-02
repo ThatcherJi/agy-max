@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import vm from 'node:vm';
+import { pathToFileURL } from 'node:url';
 import { interceptWorkbenchMainScript, patchWorkbenchScript } from '../lib/workbench-resource.mjs';
 import { contextSnapshot, normalizeLiveContextUsage } from '../lib/context.mjs';
 import {
@@ -317,6 +318,16 @@ test('readDatabase falls back to ?mode=ro&immutable=1 on checkpointed WAL databa
   }
   const { DatabaseSync } = process.getBuiltinModule?.('node:sqlite') || await import('node:sqlite');
   const root = mkdtempSync(join(tmpdir(), 'agy-ro-wal-'));
+  // Older node:sqlite (e.g. 22.13.0) treats file: URIs as literal names, so the immutable fallback can't apply.
+  const probePath = join(root, 'uri-probe.db');
+  new DatabaseSync(probePath).close();
+  try {
+    new DatabaseSync(`${pathToFileURL(probePath).href}?mode=ro`, { readOnly: true }).close();
+  } catch {
+    rmSync(root, { recursive: true, force: true });
+    t.skip('node:sqlite on this Node version does not accept file: URIs');
+    return;
+  }
   const convDir = join(root, 'conversations');
   mkdirSync(convDir, { recursive: true });
   const cid = '11111111-2222-3333-4444-555555555555';
