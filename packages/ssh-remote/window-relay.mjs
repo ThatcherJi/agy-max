@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -78,8 +78,7 @@ export function parseSshConfigHosts(content = '') {
 export function listLocalSshConfigHosts({ home = homedir() } = {}) {
   const cfgPath = join(home, '.ssh', 'config');
   try {
-    const st = lstatSync(cfgPath, { throwIfNoEntry: false });
-    if (!st || !st.isFile()) return [];
+    // Read directly (no lstat pre-check): avoids a check-then-read race and allows dotfile-symlinked configs.
     return parseSshConfigHosts(readFileSync(cfgPath, 'utf8'));
   } catch {
     return [];
