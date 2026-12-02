@@ -674,6 +674,8 @@ test('openLocalFile dispatches platform commands and blocks runnable Windows fil
 
     assert.equal(isWindowsRunnableFile(winScript), true);
     assert.equal(isWindowsRunnableFile(winDoc), false);
+    assert.equal(isWindowsRunnableFile('C:\\Users\\dev\\payload.exe . .'), true);
+    assert.equal(isWindowsRunnableFile('C:\\Users\\dev\\notes.txt:evil.exe'), true);
     await assert.rejects(() => openLocalFile(winScriptUri, { action: 'open', platform: 'win32', spawnProcess: fakeSpawn, ...fakeWinFile }), /可能直接执行/);
     await assert.rejects(() => openLocalFile(pathToFileURL(doc).href, { action: 'delete', spawnProcess: fakeSpawn }), /不支持的文件操作/);
   } finally {
