@@ -279,6 +279,8 @@ test('native-client setSidebarFoldState collapses and expands all projects inclu
 test('sidebar-drawers renders Scheme B cards, supports all 5 i18n languages, toggles global/single fold, and preserves virtualizer positioning', () => {
   // Regression guard: never override @tanstack/react-virtual inline position:absolute
   assert.equal(/\[data-agy-drawer-vrow\][^{]*\{\s*position:\s*relative\s*!important/.test(drawersSource), false);
+  // Issue #72: dark palette must also apply when the dark marker sits below <html> (Windows 2.37).
+  assert.ok(drawersSource.includes('html[${ROOT_ATTR}="1"] :is(.dark,.theme-dark) {'));
 
   const { doc } = makeMiniDom();
   const prioPanel = doc.createElement('section');
