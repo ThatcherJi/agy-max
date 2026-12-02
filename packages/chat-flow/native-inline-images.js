@@ -1524,8 +1524,9 @@
     R.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     const msgCtx = InlineMsgCtx ? R.useContext(InlineMsgCtx) : null;
     const nextItems = R.useMemo(() => {
-      if (!enabled || disposed || !msgCtx?.byNumber?.size) return props?.items;
-      return splitItemsWithInlineImages(props?.items, msgCtx.byNumber, '');
+      const items = globalThis.__agyLongPaste?.renderMessageItems?.(props?.items) ?? props?.items;
+      if (!enabled || disposed || !msgCtx?.byNumber?.size) return items;
+      return splitItemsWithInlineImages(items, msgCtx.byNumber, '');
     }, [enabled, disposed, msgCtx?.byNumber, props?.items]);
     return h(Original, nextItems === props?.items ? props : { ...props, items: nextItems });
   }
@@ -1596,7 +1597,11 @@
   }
 
   function ensureHooks() {
-    if (!enabled || disposed || !getReact()) return;
+    if (disposed || !getReact()) return;
+    if (enabled || globalThis.__agyLongPaste) installHook('userMessageItems', Original => function AgyUserMessageItems(props) {
+      return getReact().createElement(InlineMessageContent, { props, Original });
+    });
+    if (!enabled) return;
     installHook('composerMediaStrip', Original => function AgyComposerMediaStrip(props) {
       return getReact().createElement(InlineComposerMediaBridge, { props, Original });
     });
@@ -1605,9 +1610,6 @@
     });
     installHook('userMediaList', Original => function AgyUserMediaList(props) {
       return getReact().createElement(InlineMessageMediaFilter, { props, Original });
-    });
-    installHook('userMessageItems', Original => function AgyUserMessageItems(props) {
-      return getReact().createElement(InlineMessageContent, { props, Original });
     });
     installHook('contextScopePill', Original => function AgyContextScopePill(props) {
       const dc = props?.item?.scopeItem?.case === 'dynamicContext' ? props.item.scopeItem.value : null;
@@ -1672,10 +1674,10 @@
   function setEnabled(next) {
     if (disposed) return;
     const flag = next === true;
-    if (enabled === flag && (!flag || hooked.size > 0)) return;
+    const changed = enabled !== flag;
     enabled = flag;
-    if (enabled) ensureHooks();
-    emit();
+    ensureHooks();
+    if (changed) emit();
   }
 
   function setLanguage(lang) {

@@ -217,6 +217,66 @@ test('edits in the pill dialog are sent instead of the original paste', async ()
   assert.deepEqual(json(sent.items.map(i => i.chunk.value)), ['[Pasted text #1 +2 lines]', appendix('[Pasted text #1 +2 lines]', 'fixed\ntext')]);
 });
 
+test('sent bubbles show compact chips for both pasted blocks, even with inline images off', async () => {
+  const h = harness();
+  // A pasted block can itself contain a line that looks like a second appendix header.
+  const a = 'first\r\n\n---\n[Pasted text #2 +21 lines]\n' + multi(21), b = multi(21);
+  h.type('before '); h.paste(a); h.type(' then '); h.paste(b); h.type(' after');
+  const sent = await h.sendDraft();
+  const tail = scope({ scopeItem: { case: 'dynamicContext', value: { providerLabel: '__agy_tail_ctx__', itemValue: 'hidden' } } });
+  const items = [plain(sent.items.map(item => item.chunk.value).join('')), tail];
+  const { ctx } = h;
+  const nativeRender = () => 'native bubble';
+  Object.assign(ctx.__agyNativeBindings.names, { userMessageItems: 'messageItems' });
+  Object.assign(ctx.B, { useSyncExternalStore() {}, useMemo: fn => fn() });
+  ctx.messageItems = nativeRender;
+  vm.runInContext(load('../packages/chat-flow/native-inline-images.js'), ctx);
+  ctx.__agyInlineImages.setEnabled(false);
+  const wrapped = ctx.messageItems({ items });
+  const rendered = wrapped.type(wrapped.props);
+  assert.equal(rendered.type, nativeRender);
+  const display = rendered.props.items;
+  assert.deepEqual(json(display.filter(item => item.chunk.case === 'text').map(item => item.chunk.value)), ['before ', ' then ', ' after']);
+  assert.equal(display.at(-1), tail);
+  assert.equal(display[1].chunk.value.scopeItem.value.itemValue, a);
+  assert.equal(display[3].chunk.value.scopeItem.value.itemValue, b);
+  assert.ok(items[0].chunk.value.endsWith(b), 'display never mutates the sent payload');
+});
+
+test('editing a sent chip creates a draft with the new text without changing history or sending', async () => {
+  const h = harness();
+  const pasted = multi(21);
+  h.paste(pasted); h.type(' question');
+  const sent = await h.sendDraft();
+  const bridge = h.ctx.__agyLongPaste;
+  const chipItem = bridge.renderMessageItems(sent.items)[0];
+  const composer = h.editor.getRootElement().__reactFiber$fixture;
+  const step = { __reactFiber$fixture: {
+    tag: 0, memoizedProps: { cascadeId: 'conv', metadata: { index: 1 }, step: sent },
+    return: { tag: 10, type: {}, memoizedProps: { value: { stepHandler: { revertToIndex() { assert.fail('must not revert while opening draft'); } } } }, return: composer }
+  } };
+  Object.assign(h.ctx, {
+    HU: metadata => metadata.index,
+    LN: items => items.map(({ chunk }) => chunk.case === 'text' ? { type: 'text', text: chunk.value } : mention(chunk.value)),
+    IJ: (_editor, children) => ({ toJSON: () => ({ root: { children: [{ type: 'paragraph', children }] } }) })
+  });
+  bridge.setOptions({ language: 'en', messageEdit: true });
+  const chip = h.ctx.pill({ item: chipItem.chunk.value });
+  chip.type(chip.props).props.onClick({ currentTarget: { closest: () => step }, preventDefault() {}, stopPropagation() {} });
+  const dialog = h.dialogs[0], input = dialog.children[1];
+  assert.equal(input.readOnly, false);
+  assert.equal(input.value, pasted);
+  input.value = 'updated\ntext'; input.oninput();
+  await findText(dialog, 'Apply to message draft').onclick();
+  assert.equal(h.calls.length, 1, 'applying an edit must not resend');
+  assert.ok(sent.items.at(-1).chunk.value.endsWith(pasted));
+  assert.equal(h.ctx.__agyNativeAdapter.pendingEdit?.element, step);
+  const rebuilt = await bridge.prepareOutgoingPayload({ items: bridge.editorItems(h.editor), media: [] }).build();
+  assert.deepEqual(json(rebuilt.items.map(item => item.chunk.value)), ['[Pasted text #2 +2 lines]', ' question', appendix('[Pasted text #2 +2 lines]', 'updated\ntext')]);
+  const unmatched = [plain('A literal [Pasted text #1]\n\n---\n[Pasted text #1]\nnot\na match')];
+  assert.equal(bridge.renderMessageItems(unmatched), unmatched);
+});
+
 test('40k/1000-line boundaries do not attach; 3500-line paste defers native attachment until send', async t => {
   const h = harness({ existing: [{ description: 'PASTED-1.TXT' }] });
   const a = 'x'.repeat(40000), b = multi(1000), c = multi(3500), d = 'z'.repeat(40001);

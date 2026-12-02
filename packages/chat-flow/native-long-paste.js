@@ -2,13 +2,16 @@
 (() => {
   globalThis.__agyLongPaste?.dispose?.();
   const PROVIDER = '__agy_inline_paste__';
+  const SENT_PROVIDER = '__agy_sent_paste__';
+  const PASTE_REF = /\[Pasted text #(\d+)(?: \+(\d+) lines)?\]/g;
+  const APPENDIX = '\n\n---\n';
   const LEXICAL = 'application/x-lexical-editor';
   const EXCLUDED = '[data-agy-powertools-root],[data-agy-management-page],[data-testid="agy-powertools-page"],.xterm,.monaco-editor,.monaco-diff-editor,input,textarea';
   const ROOT = '.surface-composer-card,[data-testid="agent-input-box"],[aria-label="Message input"],[data-agy-original-aria-label="Message input"],[data-testid="agy-inline-edit-host"]';
   // shortcut: retain deleted-chip text until the next send for clipboard repaste; add clipboard-aware eviction if long-session memory proves costly.
   const { pool, numbers } = globalThis.__agyLongPasteDrafts ||= { pool: new Map(), numbers: new WeakMap() };
   let mode = 'off', threshold = 1000, language = 'zh-CN', disposed = false, verbatim = 0;
-  let docCompact = false, hostRequest = null, hostNotify = null, lastDropTarget = null;
+  let docCompact = false, messageEdit = false, active = true, hostRequest = null, hostNotify = null, lastDropTarget = null;
   const DOC_MAX_BYTES = 128 * 1024 * 1024;
   const PASTE_INLINE_ATTACH_MAX_BYTES = 1024 * 1024;
   const PASTE_FILE_REF_MAX_BYTES = 32 * 1024 * 1024;
@@ -83,11 +86,15 @@
     const counter = el('span', `font-size:12px;color:${muted};white-space:nowrap`, meta(text));
     const head = el('div', 'display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:16px 18px 10px');
     head.append(el('span', 'font-size:14px;font-weight:600', title), counter);
-    const input = el('textarea', `display:block;box-sizing:border-box;width:calc(100% - 36px);height:52vh;margin:0 18px;padding:10px 12px;border:${border};border-radius:10px;background:var(--card,transparent);color:inherit;font:inherit;font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;resize:vertical;outline:none`);
+    const input = el('textarea', `display:block;box-sizing:border-box;width:calc(100% - 36px);height:52vh;margin:0 18px;padding:10px 12px;border:${border};border-radius:10px;background:var(--card,transparent);color:inherit;font:inherit;font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;resize:vertical`);
+    let current = text;
     input.value = text;
     input.spellcheck = false;
-    const status = el('div', `min-height:18px;padding:8px 18px 0;font-size:12px;color:${muted}`, onEdit ? t('可直接修改，改动会自动保存并用于发送。', 'Edit freely; changes are saved and used when sending.') : '');
-    input.oninput = () => { counter.textContent = meta(input.value); onEdit?.(input.value); };
+    input.readOnly = !onEdit && !extraAction?.edit;
+    input.setAttribute('aria-label', t('粘贴文本内容', 'Pasted text content'));
+    const status = el('div', `min-height:18px;padding:8px 18px 0;font-size:12px;color:${muted}`, extraAction?.hint || (onEdit ? t('修改会保留在当前草稿中。', 'Changes are kept in this draft.') : ''));
+    status.setAttribute('role', 'status');
+    input.oninput = () => { current = input.value; counter.textContent = meta(current); onEdit?.(current); };
     const footer = el('div', 'display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 18px 16px');
     const button = (label, click, primary = false) => {
       const node = el('button', `height:30px;padding:0 14px;border-radius:8px;font:inherit;font-size:13px;cursor:pointer;border:${primary ? '1px solid transparent' : border};background:${primary ? 'var(--primary,#2563eb)' : 'transparent'};color:${primary ? 'var(--primary-foreground,#fff)' : 'inherit'}`, label);
@@ -96,15 +103,24 @@
     };
     const copy = button(t('复制全文', 'Copy all'), async () => {
       input.select();
-      try { await navigator.clipboard.writeText(input.value); } catch { document.execCommand?.('copy'); }
-      copy.textContent = t('已复制', 'Copied');
+      let copied = true;
+      try { await navigator.clipboard.writeText(current); } catch { copied = Boolean(document.execCommand?.('copy')); }
+      if (copied) copy.textContent = t('已复制', 'Copied');
+      else status.textContent = t('无法自动复制，请使用复制快捷键。', 'Use your copy shortcut to copy the selected text.');
     });
     copy.style.marginRight = 'auto';
     footer.append(copy);
     if (extraAction?.label && typeof extraAction.onClick === 'function') {
-      footer.append(button(extraAction.label, async () => {
-        if (await extraAction.onClick()) dialog.close();
-      }));
+      const apply = button(extraAction.label, async () => {
+        apply.disabled = true;
+        try {
+          if (await extraAction.onClick(current)) dialog.close();
+          else status.textContent = t('无法修改此消息，请复制全文。', 'Could not edit this message. Copy the text instead.');
+        } catch (error) {
+          status.textContent = error.message || String(error);
+        } finally { apply.disabled = false; }
+      }, extraAction.edit);
+      footer.append(apply);
     }
     footer.append(button(t('关闭', 'Close'), () => dialog.close()));
     if (expand) footer.append(button(t('展开回输入框', 'Expand into input'), () => {
@@ -145,12 +161,57 @@
     return false;
   }
 
+  function pasteButton(entry, React, open) {
+    const h = React.createElement;
+    const text = label(entry);
+    const title = chipTitle(entry);
+    const Tooltip = typeof Sy === 'function' || typeof Sy === 'object' ? Sy : null;
+    const tipId = Tooltip && React.useId ? `agy-paste-${React.useId()}` : undefined;
+    const preview = previewOf(entry.text);
+    const button = h('button', {
+      type: 'button', contentEditable: false, 'data-testid': 'agy-pasted-text-chip',
+      className: 'inline-flex max-w-full items-center rounded border border-border bg-muted px-1.5 text-sm leading-5 align-baseline cursor-pointer hover:bg-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2',
+      'data-tooltip-id': tipId, title: tipId ? undefined : preview,
+      onMouseDown: event => { if (event.button === 0) { event.preventDefault(); event.stopPropagation(); } },
+      onClick: event => { event.preventDefault(); event.stopPropagation(); open(event.currentTarget); }
+    }, text);
+    return tipId ? h(React.Fragment, null, button, h(Tooltip, { id: tipId, place: 'top' }, h('div', { style: { maxWidth: 'min(560px, 80vw)', textAlign: 'left' } },
+      h('div', { className: 'mb-1 font-medium' }, title),
+      h('div', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, preview + (preview.length < entry.text.length ? '\n…' : ''))))) : button;
+  }
+
+  const chipTitle = entry => entry.kind === 'doc' ? label(entry) : t(`粘贴的文本 #${entry.number}`, `Pasted text #${entry.number}`);
+
   function renderMention(dc, React) {
+    if (dc.providerLabel === SENT_PROVIDER) {
+      const match = /^\[Pasted text #(\d+)(?: \+(\d+) lines)?\]$/.exec(dc.itemLabel);
+      if (!match) return null;
+      const entry = { number: Number(match[1]), lines: Number(match[2] || 1), text: dc.itemValue };
+      return React.createElement(PasteChip, { entry, React, sentRef: dc.itemLabel });
+    }
     const id = idOf(dc);
     if (!id) return null;
     const entry = pool.get(id);
     if (!entry) return React.createElement('span', null, t('粘贴文本已失效，请重新粘贴', 'Pasted text expired; paste it again'));
-    const open = liveEditor => {
+    const props = { entry, React, id };
+    return React.useId ? React.createElement(PasteChip, props) : PasteChip(props);
+  }
+
+  function PasteChip({ entry, React, id, sentRef }) {
+    return pasteButton(entry, React, target => {
+      const adapter = globalThis.__agyNativeAdapter;
+      if (sentRef) {
+        const step = target?.closest?.('[data-testid="user-input-step"]');
+        const handler = step && adapter?.providers?.(step)?.find(p => p.value?.stepHandler)?.value.stepHandler;
+        const canEdit = messageEdit && handler?.revertToIndex && !handler.isViewOnlyMode?.();
+        recover(entry.text, chipTitle(entry), null, canEdit ? {
+          label: t('应用到消息草稿', 'Apply to message draft'), edit: true,
+          hint: t('修改后可回到消息草稿，确认后再发送。', 'Apply your changes to the draft, then send when ready.'),
+          onClick: async text => Boolean(await adapter.beginEdit(step, { pastedText: { ref: sentRef, text } }))
+        } : null);
+        return;
+      }
+      const liveEditor = adapter?.findComposer?.(target)?.editor;
       const fallbackNative = entry.kind === 'doc' && entry.originalFile && typeof entry.nativeAttach === 'function'
         ? {
             label: t('改用原文件上传', 'Attach original file'),
@@ -162,21 +223,11 @@
             }
           }
         : null;
-      const title = entry.kind === 'doc' ? label(entry) : t(`粘贴的文本 #${entry.number}`, `Pasted text #${entry.number}`);
-      recover(entry.text, title, () => replaceChip(entry, id, entry.text, liveEditor), fallbackNative, value => {
+      recover(entry.text, chipTitle(entry), () => replaceChip(entry, id, entry.text, liveEditor), fallbackNative, value => {
         entry.text = value;
         entry.lines = countLines(value);
-        entry.preview = previewOf(value);
       });
-    };
-    return React.createElement('button', {
-      type: 'button', contentEditable: false, className: 'inline-flex items-center rounded-full bg-muted px-2 text-xs align-baseline',
-      title: entry.preview, onMouseDown: event => event.preventDefault(),
-      onClick: event => {
-        event.preventDefault(); event.stopPropagation();
-        open(globalThis.__agyNativeAdapter?.findComposer?.(event.currentTarget)?.editor);
-      }
-    }, label(entry));
+    });
   }
 
   function makeEntry(text, editor, box, extra = null) {
@@ -189,7 +240,6 @@
       number,
       editor,
       box,
-      preview: previewOf(text),
       ...(extra && typeof extra === 'object' ? extra : {})
     };
     pool.set(id, entry);
@@ -305,6 +355,80 @@
     const schema = commonSchemas?.TextOrScopeItemSchema || I?.TextOrScopeItemSchema;
     const chunk = { chunk: { case: 'text', value } };
     return typeof Wb === 'function' && schema ? Wb(schema, chunk) : chunk;
+  }
+
+  function pasteScope(providerLabel, itemValue, itemLabel) {
+    const { Wb, commonSchemas } = native();
+    const value = { scopeItem: { case: 'dynamicContext', value: { providerLabel, itemValue, itemLabel, uri: '' } } };
+    return { chunk: { case: 'item', value: commonSchemas?.ContextScopeItemSchema && typeof Wb === 'function' ? Wb(commonSchemas.ContextScopeItemSchema, value) : value } };
+  }
+
+  // shortcut: recognize the existing numbered text appendices; leave ambiguous or file-backed content to the native renderer until the host can persist editable text chips.
+  function mapSentPastes(items, makeChip) {
+    if (!Array.isArray(items)) return items;
+    let end = items.length;
+    while (end > 0 && dcOf(items[end - 1]?.chunk?.value)?.providerLabel === '__agy_tail_ctx__') end--;
+    let start = end;
+    while (start > 0 && items[start - 1]?.chunk?.case === 'text') start--;
+    const tail = items.slice(start, end).map(item => item.chunk.value).join('');
+    if (!tail.includes(`${APPENDIX}[Pasted text #`)) return items;
+    const headers = [...tail.matchAll(/\n\n---\n(\[Pasted text #\d+(?: \+(\d+) lines)?\])\n/g)];
+    const first = headers[0];
+    if (!first) return items;
+    const head = [...items.slice(0, start), textChunk(tail.slice(0, first.index))];
+    const refs = new Set(head.flatMap(item => item.chunk?.case === 'text'
+      ? [...item.chunk.value.matchAll(PASTE_REF)].map(match => match[0]) : []));
+    const contents = new Map();
+    let i = 0;
+    while (i < headers.length) {
+      const header = headers[i];
+      if (!refs.has(header[1]) || contents.has(header[1])) return items;
+      const expected = Number(header[2] || 1);
+      const from = header.index + header[0].length;
+      let cursor = from, lines = 1;
+      let j = i + 1;
+      for (; j < headers.length; j++) {
+        const next = headers[j];
+        lines += countLines(tail.slice(cursor, next.index)) - 1;
+        if (lines > expected) return items;
+        if (lines === expected && refs.has(next[1])) break;
+        cursor = next.index + (tail[next.index - 1] === '\r' ? 1 : 0);
+      }
+      const body = tail.slice(from, headers[j]?.index ?? tail.length);
+      if (countLines(body) !== expected) return items;
+      contents.set(header[1], body);
+      i = j;
+    }
+    const chips = new Map();
+    return [...head.flatMap(item => {
+      if (item.chunk?.case !== 'text') return [item];
+      const text = item.chunk.value;
+      const pieces = [];
+      let offset = 0;
+      for (const match of text.matchAll(PASTE_REF)) {
+        const ref = match[0];
+        if (!contents.has(ref)) continue;
+        if (match.index > offset) pieces.push(textChunk(text.slice(offset, match.index)));
+        if (!chips.has(ref)) chips.set(ref, makeChip(ref, contents.get(ref)));
+        pieces.push(chips.get(ref));
+        offset = match.index + ref.length;
+      }
+      if (!offset) return [item];
+      if (offset < text.length) pieces.push(textChunk(text.slice(offset)));
+      return pieces;
+    }), ...items.slice(end)];
+  }
+
+  function draftSentPastes(items, editor, box, paste) {
+    let applied = false;
+    const draft = mapSentPastes(items, (ref, text) => {
+      const editing = paste?.ref === ref;
+      if (editing) applied = true;
+      const { id, entry } = makeEntry(editing ? paste.text : text, editor, box);
+      return pasteScope(PROVIDER, id, label(entry));
+    });
+    if (paste && !applied) throw new Error(t('找不到要修改的粘贴文本，原消息未变动。', 'Could not find this pasted text. The original message is unchanged.'));
+    return draft;
   }
 
   const stagingBoxes = new WeakSet();
@@ -572,11 +696,16 @@
       threshold = [500, 1000, 2000, 4000].includes(opts.threshold) ? opts.threshold : 1000;
       language = opts.language || 'zh-CN';
       if (Object.hasOwn(opts, 'docCompact')) docCompact = opts.docCompact === true;
+      if (Object.hasOwn(opts, 'active')) active = opts.active === true;
+      if (Object.hasOwn(opts, 'messageEdit')) messageEdit = opts.messageEdit === true;
       if (typeof opts.request === 'function') hostRequest = opts.request;
       if (typeof opts.notify === 'function') hostNotify = opts.notify;
     },
     get hasDrafts() { return pool.size !== 0; },
     provider: PROVIDER,
+    sentProvider: SENT_PROVIDER,
+    renderMessageItems(items) { return active ? mapSentPastes(items, (ref, text) => pasteScope(SENT_PROVIDER, text, ref)) : items; },
+    draftSentPastes,
     renderMention,
     prepareOutgoingPayload,
     editorItems,
