@@ -53,7 +53,12 @@ export async function registerModule(bus, ctx) {
     if (request.method === 'accounts.refreshCredentials') return accounts.refreshCredentials({ accountId: request.accountId || '' });
     if (request.method === 'accounts.refreshLocalQuotas') return accounts.refreshLocalQuotas({ accountId: request.accountId || '' });
     if (request.method === 'accounts.remove') return accounts.removeAccount(request.accountId);
-    if (request.method === 'accounts.autoSwitchCandidate') return accounts.pickAutoSwitch(request.depletedGroupKey);
+    if (request.method === 'accounts.autoSwitchCandidate') {
+      return accounts.pickAutoSwitch(request.depletedGroupKey, {
+        activeModel: request.activeModel,
+        autoSwitchQuotaGroup: request.autoSwitchQuotaGroup || ctx.settings.get().autoSwitchQuotaGroup || 'any'
+      });
+    }
     throw new Error('不支持的操作');
   });
 }

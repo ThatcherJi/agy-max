@@ -170,6 +170,20 @@ test('searchTranscripts matches JSON-escaped queries (Windows paths, quotes, reg
     const tabHit = searchTranscripts('tab\tsep', { appDataDir });
     assert.equal(tabHit.results.length, 1);
     assert.equal(tabHit.results[0].snippet.slice(tabHit.results[0].matchIndex, tabHit.results[0].matchIndex + tabHit.results[0].matchLength).toLowerCase(), 'tab sep');
+
+    // Unicode \uXXXX JSON escapes and case-expanding characters (İ -> i\u0307) align snippet offsets accurately
+    const uniId = 'conv-unicode-esc';
+    const uniLogDir = join(appDataDir, 'brain', uniId, '.system_generated', 'logs');
+    mkdirSync(uniLogDir, { recursive: true });
+    writeFileSync(
+      join(uniLogDir, 'transcript.jsonl'),
+      '{"type":"PLANNER_RESPONSE","step_index":1,"content":"İSTANBUL İZMİR \\u003ctargetTag\\u003e done"}\n',
+      'utf8'
+    );
+    const uniHit = searchTranscripts('<targetTag>', { appDataDir, conversationIds: [uniId] });
+    assert.equal(uniHit.results.length, 1);
+    const r = uniHit.results[0];
+    assert.equal(r.snippet.slice(r.matchIndex, r.matchIndex + r.matchLength), '<targetTag>');
   } finally {
     rmSync(appDataDir, { recursive: true, force: true });
   }

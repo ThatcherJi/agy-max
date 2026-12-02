@@ -683,3 +683,42 @@ test('provider thinking "off" sends reasoning_effort none only to OpenAI-compati
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('AI endpoints strip credentials across cross-origin redirects and reject HTTPS downgrade or metadata targets', async () => {
+  const hops = [];
+  const modelsRes = await listModels({
+    protocol: 'openai',
+    baseUrl: 'https://gateway.example.com/v1',
+    apiKey: 'sk-top-secret',
+    fetcher: async (url, init) => {
+      hops.push({ url, auth: init.headers?.Authorization, redirect: init.redirect });
+      if (hops.length === 1) {
+        return { ok: false, status: 302, headers: new Map([['location', 'https://mirror.example.org/v1/models']]) };
+      }
+      return { ok: true, status: 200, json: async () => ({ data: [{ id: 'gpt-4.1' }] }) };
+    }
+  });
+  assert.equal(modelsRes.ok, true);
+  assert.deepEqual(modelsRes.models, ['gpt-4.1']);
+  assert.equal(hops[0].redirect, 'manual');
+  assert.equal(hops[0].auth, 'Bearer sk-top-secret');
+  assert.equal(hops[1].auth, undefined);
+
+  const downgradeRes = await listModels({
+    protocol: 'openai',
+    baseUrl: 'https://gateway.example.com/v1',
+    apiKey: 'sk-top-secret',
+    fetcher: async () => ({ ok: false, status: 302, headers: new Map([['location', 'http://mirror.example.org/v1/models']]) })
+  });
+  assert.equal(downgradeRes.ok, false);
+  assert.equal(downgradeRes.code, 'redirect-downgrade');
+
+  const metadataRes = await listModels({
+    protocol: 'openai',
+    baseUrl: 'https://gateway.example.com/v1',
+    apiKey: 'sk-top-secret',
+    fetcher: async () => ({ ok: false, status: 307, headers: new Map([['location', 'https://169.254.169.254/latest/meta-data']]) })
+  });
+  assert.equal(metadataRes.ok, false);
+  assert.equal(metadataRes.code, 'metadata-host-disallowed');
+});

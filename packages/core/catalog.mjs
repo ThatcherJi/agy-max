@@ -139,7 +139,7 @@ export const MODULE_CATALOG = Object.freeze([
       en: 'Back up and switch multiple accounts via OS keyring with sidebar quick switcher and auto-switch on quota exhaustion.'
     }),
     settingsKeys: Object.freeze([
-      'multiAccount', 'accountSwitcher', 'autoSwitchAccount',
+      'multiAccount', 'accountSwitcher', 'autoSwitchAccount', 'autoSwitchQuotaGroup',
       'accountViewMode', 'accountQuotaWindow'
     ]),
     clientHelpers: Object.freeze(['account-helpers.mjs']),
