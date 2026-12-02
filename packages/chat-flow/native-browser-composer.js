@@ -67,6 +67,17 @@
     let panelOpen = false;
     let overlayLock = { portal: false, tabKey: '' };
     let wcvTabKey = '';
+    let verifiedWcvTabKey = '';
+    let unsubWcvCursor = null;
+    let suppressHoleClickUntil = 0;
+    const passthroughDiag = {
+      lastHitTier: '',
+      lastTabKey: '',
+      lastPoint: null,
+      lastMissReason: '',
+      lastError: '',
+      sentCount: 0
+    };
     let styleEl = null;
     let triggerHostEl = null;
     let triggerRoot = null;
@@ -430,9 +441,58 @@
       try { void wcv.focusHub?.(lastPanelState.tabKey); } catch {}
     }
 
+    function collectTabKeyCandidates(primaryKey = '') {
+      const out = [];
+      const add = v => {
+        const s = String(v || '').trim();
+        if (s && !out.includes(s)) out.push(s);
+      };
+      add(verifiedWcvTabKey);
+      add(wcvTabKey);
+      add(primaryKey);
+      add(overlayLock.tabKey);
+      add(lastPanelState.tabKey);
+      add(lastPanelState.tabId);
+      if (lastPanelState.cascadeId && lastPanelState.tabId) {
+        add(`cascadeId:${lastPanelState.cascadeId}::${lastPanelState.tabId}`);
+        add(`${lastPanelState.cascadeId}::${lastPanelState.tabId}`);
+      }
+      try {
+        const domKeyEl = doc?.querySelector?.('[data-wcv-tab-key],[data-tab-key]');
+        add(domKeyEl?.getAttribute?.('data-wcv-tab-key'));
+        add(domKeyEl?.getAttribute?.('data-tab-key'));
+      } catch {}
+      return out;
+    }
+
+    function probeVerifiedTabKey(primaryKey = '', skipKey = '') {
+      const wcv = getWcvBrowser();
+      if (!wcv || wcv.isThreeLayerStack === true || typeof wcv.setOverlayActive !== 'function') return;
+      const candidates = collectTabKeyCandidates(primaryKey).filter(k => k && k !== skipKey);
+      if (!candidates.length) return;
+      void (async () => {
+        for (const cand of candidates) {
+          if (disposed || !panelOpen) return;
+          if (verifiedWcvTabKey) return;
+          try {
+            const state = await wcv.setOverlayActive(cand, true);
+            if (state && typeof state === 'object') {
+              const confirmed = String(state.tabKey || cand).trim();
+              if (confirmed) {
+                verifiedWcvTabKey = confirmed;
+                wcvTabKey = confirmed;
+                overlayLock.tabKey = confirmed;
+                return;
+              }
+            }
+          } catch {}
+        }
+      })();
+    }
+
     function applyWcvOverlay(active, tabKey = '', { forceModal = false, focus = false } = {}) {
       const wcv = getWcvBrowser();
-      const targetTabKey = String(tabKey || overlayLock.tabKey || '').trim();
+      const targetTabKey = String(verifiedWcvTabKey || wcvTabKey || tabKey || overlayLock.tabKey || '').trim();
       const threeLayer = wcv?.isThreeLayerStack === true;
       if (active && threeLayer && !forceModal) {
         if (overlayLock.portal || overlayLock.tabKey) {
@@ -460,8 +520,25 @@
           if (overlayLock.tabKey) {
             try { void wcv?.setOverlayActive?.(overlayLock.tabKey, false); } catch {}
           }
-          try { void wcv?.setOverlayActive?.(targetTabKey, true); } catch {}
+          try {
+            const res = wcv?.setOverlayActive?.(targetTabKey, true);
+            if (res && typeof res.then === 'function') {
+              void res.then(st => {
+                if (st && typeof st === 'object') {
+                  const confirmed = String(st.tabKey || targetTabKey).trim();
+                  if (confirmed) {
+                    verifiedWcvTabKey = confirmed;
+                    wcvTabKey = confirmed;
+                  }
+                } else if (st === null && !verifiedWcvTabKey) {
+                  probeVerifiedTabKey(tabKey, targetTabKey);
+                }
+              }).catch(() => {});
+            }
+          } catch {}
           overlayLock.tabKey = targetTabKey;
+        } else if (!threeLayer && !targetTabKey && !verifiedWcvTabKey) {
+          probeVerifiedTabKey(tabKey);
         }
         if ((portalChanged || tabChanged || focus) && targetTabKey) {
           try { void wcv?.focusHub?.(targetTabKey); } catch {}
@@ -469,7 +546,7 @@
         return;
       }
       if (!overlayLock.portal && !overlayLock.tabKey) return;
-      const prevTabKey = overlayLock.tabKey || targetTabKey;
+      const prevTabKey = overlayLock.tabKey || verifiedWcvTabKey || wcvTabKey || targetTabKey;
       overlayLock.portal = false;
       overlayLock.tabKey = '';
       if (prevTabKey) {
@@ -3138,6 +3215,8 @@
       if (!next.isBrowser || !next.isOpen) {
         clearAutoOpenTimer();
         clearHiddenNativeBars();
+        clearHoleInteraction({ releasePress: false });
+        verifiedWcvTabKey = '';
         dismissedTabSigs.clear();
         if (panelOpen) {
           panelOpen = false;
@@ -3188,8 +3267,9 @@
 
     const HOLE_SEL = '[data-browser-hole]:not([data-browser-hole="false"])';
     const ANY_HOLE_SEL = '[data-browser-hole]';
+    const VIEWPORT_HINT_SEL = '[data-wcv-tab-key], [data-tab-key], [data-testid*="browser-view"], [data-testid*="browser-viewport"], [data-testid*="browser-canvas"], [data-testid*="browser-content"], [data-testid*="wcv"]';
     const OVERLAY_GUARD_SEL = '.agy-bc-win, .agy-bc-dock, .agy-bc-bottom-pill-row, [data-agy-powertools-root], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-select-popup]';
-    const INTERACTIVE_HUB_SEL = 'button, a, input, textarea, select, [contenteditable="true"], [role="button"], [role="menuitem"], [role="tab"], [role="textbox"], [data-testid="conversation-view"], [data-testid="pane-titlebar-toolbar"], nav, aside';
+    const CONTROL_GUARD_SEL = 'button, a, input, textarea, select, label, [contenteditable="true"], [role="button"], [role="menuitem"], [role="tab"], [role="textbox"], [role="switch"], [role="checkbox"], [role="slider"], [data-testid="pane-titlebar-toolbar"], [data-testid="browser-address-input"], [data-testid="sidebar"], nav';
     const CDP_BUTTONS = ['left', 'middle', 'right', 'back', 'forward'];
 
     function cdpModifiers(e) {
@@ -3199,7 +3279,7 @@
     function activeTwoLayerTabKey() {
       const wcv = getWcvBrowser();
       if (!wcv || wcv.isThreeLayerStack === true || typeof wcv.sendMouse !== 'function') return '';
-      return String(lastPanelState.tabKey || overlayLock.tabKey || wcvTabKey || '').trim();
+      return String(verifiedWcvTabKey || wcvTabKey || overlayLock.tabKey || lastPanelState.tabKey || lastPanelState.tabId || '').trim();
     }
 
     function isTransparentSurface(el) {
@@ -3212,42 +3292,168 @@
       }
     }
 
+    function pointInRect(cx, cy, r) {
+      return Boolean(r && r.width > 0 && r.height > 0 && cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom);
+    }
+
+    function queryAllSafe(sel) {
+      if (!doc || typeof doc.querySelectorAll !== 'function') {
+        const single = doc?.querySelector?.(sel);
+        return single ? [single] : [];
+      }
+      try {
+        const list = [...(doc.querySelectorAll(sel) || [])];
+        if (list.length) return list;
+      } catch {}
+      const single = doc?.querySelector?.(sel);
+      return single ? [single] : [];
+    }
+
+    function resolvePaneViewportRect() {
+      const vw = Number(win?.innerWidth || 0);
+      const vh = Number(win?.innerHeight || 0);
+      const splitPane = detectSplitBrowserPaneRect();
+      const paneRect = (!lastPanelState.isMaximized && splitPane)
+        ? splitPane
+        : (vw > 0 && vh > 0 ? { left: 0, top: 0, right: vw, bottom: vh, width: vw, height: vh } : splitPane);
+      if (!paneRect || !(paneRect.width >= 160) || !(paneRect.height >= 120)) return null;
+      let headerBottom = paneRect.top;
+      const chromeEls = queryAllSafe('[data-testid="pane-titlebar-toolbar"],[data-testid="browser-address-input"],[data-tab-id^="browser__"],[data-testid*="browser-toolbar"],[data-testid*="browser-header"]');
+      for (const el of chromeEls) {
+        const r = el?.getBoundingClientRect?.();
+        if (!r || !(r.width > 0) || !(r.height > 0)) continue;
+        if (r.right < paneRect.left + 8 || r.left > paneRect.right - 8) continue;
+        if (r.top >= paneRect.top - 8 && r.bottom <= paneRect.top + 160) {
+          headerBottom = Math.max(headerBottom, r.bottom);
+        }
+      }
+      if (headerBottom <= paneRect.top + 4 && paneRect.top < 20) {
+        headerBottom = paneRect.top + 42;
+      }
+      const height = paneRect.bottom - headerBottom;
+      if (!(height >= 100)) return null;
+      return {
+        left: paneRect.left,
+        top: headerBottom,
+        right: paneRect.right,
+        bottom: paneRect.bottom,
+        width: paneRect.width,
+        height
+      };
+    }
+
+    function isInsideLeftMainChat(rawTarget, cx, paneRect) {
+      if (lastPanelState.isMaximized) return false;
+      const conv = rawTarget?.closest?.('[data-testid="conversation-view"]');
+      if (!conv) return false;
+      const cr = conv.getBoundingClientRect?.();
+      if (!cr || !(cr.width > 0)) return false;
+      if (paneRect && cr.right <= paneRect.left + 12) return true;
+      return cx < cr.right && cr.width < Number(win?.innerWidth || 9999) * 0.85;
+    }
+
     function findPassthroughHole(e) {
       if (disposed || !enabled || !panelOpen || dragModalLocked || !e) return null;
       const tabKey = activeTwoLayerTabKey();
-      if (!tabKey) return null;
+      if (!tabKey) {
+        passthroughDiag.lastMissReason = 'no-tab-key';
+        return null;
+      }
       const rawTarget = (typeof e.composedPath === 'function' && e.composedPath()?.[0]) || e.target;
-      if (!rawTarget || typeof rawTarget.closest !== 'function') return null;
-      if (rawTarget.closest(OVERLAY_GUARD_SEL)) return null;
-      const directHole = rawTarget.closest(HOLE_SEL);
-      if (directHole && typeof directHole.getBoundingClientRect === 'function') {
-        const rect = directHole.getBoundingClientRect();
-        if (rect && rect.width > 0 && rect.height > 0) return { tabKey, hole: directHole, rect };
+      if (!rawTarget || typeof rawTarget.closest !== 'function') {
+        passthroughDiag.lastMissReason = 'no-target';
+        return null;
       }
-      if (rawTarget.closest(INTERACTIVE_HUB_SEL)) return null;
-      let anyHole = rawTarget.closest(ANY_HOLE_SEL) || doc?.querySelector?.(HOLE_SEL) || doc?.querySelector?.(ANY_HOLE_SEL);
-      if (!anyHole && isTransparentSurface(rawTarget) && !rawTarget.closest('[data-testid="conversation-view"],[data-testid="sidebar"],nav,aside')) {
-        const selfRect = typeof rawTarget.getBoundingClientRect === 'function' ? rawTarget.getBoundingClientRect() : null;
-        if (selfRect && selfRect.width >= 200 && selfRect.height >= 160) {
-          anyHole = rawTarget;
-        }
+      if (rawTarget.closest(OVERLAY_GUARD_SEL)) {
+        passthroughDiag.lastMissReason = 'overlay-guard';
+        return null;
       }
-      if (!anyHole || typeof anyHole.getBoundingClientRect !== 'function') return null;
-      const rect = anyHole.getBoundingClientRect();
-      if (!rect || !(rect.width >= 120) || !(rect.height >= 120)) return null;
+      if (rawTarget.closest(CONTROL_GUARD_SEL)) {
+        passthroughDiag.lastMissReason = 'control-guard';
+        return null;
+      }
       const cx = Number(e.clientX);
       const cy = Number(e.clientY);
-      if (!Number.isFinite(cx) || !Number.isFinite(cy)) return null;
-      if (cx < rect.left || cx > rect.right || cy < rect.top || cy > rect.bottom) return null;
-      const insideHole = rawTarget === anyHole || (typeof anyHole.contains === 'function' && anyHole.contains(rawTarget));
-      if (!insideHole) {
-        const hitsHole = typeof doc?.elementsFromPoint === 'function'
-          ? (doc.elementsFromPoint(cx, cy) || []).includes(anyHole)
-          : false;
-        if (!hitsHole && !isTransparentSurface(rawTarget)) return null;
-        if (!isTransparentSurface(rawTarget)) return null;
+      const hasCoords = Number.isFinite(cx) && Number.isFinite(cy);
+
+      // Tier 1: Direct click on or inside any [data-browser-hole]
+      const directHole = rawTarget.closest(ANY_HOLE_SEL);
+      if (directHole && typeof directHole.getBoundingClientRect === 'function') {
+        const rect = directHole.getBoundingClientRect();
+        if (rect && rect.width >= 80 && rect.height >= 80) {
+          passthroughDiag.lastHitTier = 'tier1-direct-hole';
+          passthroughDiag.lastTabKey = tabKey;
+          passthroughDiag.lastMissReason = '';
+          return { tabKey, hole: directHole, rect };
+        }
       }
-      return { tabKey, hole: anyHole, rect };
+
+      if (!hasCoords) {
+        passthroughDiag.lastMissReason = 'no-coords';
+        return null;
+      }
+
+      // Tier 2: Any [data-browser-hole] in DOM containing (cx, cy) (also covers pointer-events:none on hole!)
+      for (const hole of queryAllSafe(ANY_HOLE_SEL)) {
+        const rect = hole?.getBoundingClientRect?.();
+        if (!rect || !(rect.width >= 100) || !(rect.height >= 100) || !pointInRect(cx, cy, rect)) continue;
+        const related = rawTarget === hole
+          || (typeof hole.contains === 'function' && hole.contains(rawTarget))
+          || (typeof rawTarget.contains === 'function' && rawTarget.contains(hole))
+          || isTransparentSurface(rawTarget);
+        if (related) {
+          passthroughDiag.lastHitTier = 'tier2-hole-rect';
+          passthroughDiag.lastTabKey = tabKey;
+          passthroughDiag.lastMissReason = '';
+          return { tabKey, hole, rect };
+        }
+      }
+
+      // Tier 3: Explicit browser viewport marker element containing (cx, cy)
+      for (const vp of queryAllSafe(VIEWPORT_HINT_SEL)) {
+        if (!vp || vp.closest?.(OVERLAY_GUARD_SEL) || vp.closest?.(CONTROL_GUARD_SEL)) continue;
+        const rect = vp.getBoundingClientRect?.();
+        if (!rect || !(rect.width >= 100) || !(rect.height >= 100) || !pointInRect(cx, cy, rect)) continue;
+        passthroughDiag.lastHitTier = 'tier3-viewport-hint';
+        passthroughDiag.lastTabKey = tabKey;
+        passthroughDiag.lastMissReason = '';
+        return { tabKey, hole: vp, rect };
+      }
+
+      // Tier 4: Pane-geometry fallback when two-layer stack DOM has no [data-browser-hole] attribute
+      const paneVp = resolvePaneViewportRect();
+      if (paneVp && pointInRect(cx, cy, paneVp) && !isInsideLeftMainChat(rawTarget, cx, paneVp)) {
+        const selfRect = typeof rawTarget.getBoundingClientRect === 'function' ? rawTarget.getBoundingClientRect() : null;
+        const useSelf = Boolean(
+          selfRect && selfRect.width >= 160 && selfRect.height >= 120
+          && selfRect.left >= paneVp.left - 8 && selfRect.right <= paneVp.right + 8
+          && selfRect.top >= paneVp.top - 8 && selfRect.bottom <= paneVp.bottom + 8
+          && isTransparentSurface(rawTarget)
+        );
+        passthroughDiag.lastHitTier = useSelf ? 'tier4-self-transparent' : 'tier4-pane-viewport';
+        passthroughDiag.lastTabKey = tabKey;
+        passthroughDiag.lastMissReason = '';
+        return { tabKey, hole: useSelf ? rawTarget : null, rect: useSelf ? selfRect : paneVp };
+      }
+
+      passthroughDiag.lastMissReason = 'outside-browser-viewport';
+      return null;
+    }
+
+    function sendMouseSafe(tabKey, params) {
+      const wcv = getWcvBrowser();
+      if (typeof wcv?.sendMouse !== 'function' || !tabKey) return;
+      passthroughDiag.sentCount += 1;
+      passthroughDiag.lastTabKey = tabKey;
+      passthroughDiag.lastPoint = { type: params.type, x: params.x, y: params.y };
+      try {
+        const res = wcv.sendMouse(tabKey, params, 'hub-css');
+        if (res && typeof res.catch === 'function') {
+          void res.catch(err => { passthroughDiag.lastError = String(err?.message || err); });
+        }
+      } catch (err) {
+        passthroughDiag.lastError = String(err?.message || err);
+      }
     }
 
     function flushPendingHoleMove() {
@@ -3258,9 +3464,7 @@
       const next = pendingHoleMove;
       pendingHoleMove = null;
       if (!next) return;
-      const wcv = getWcvBrowser();
-      if (typeof wcv?.sendMouse !== 'function') return;
-      try { void wcv.sendMouse(next.tabKey, next.params, 'hub-css'); } catch {}
+      sendMouseSafe(next.tabKey, next.params);
     }
 
     function queueHoleMove(tabKey, params) {
@@ -3276,6 +3480,21 @@
       }
     }
 
+    function onHolePointerDown(e) {
+      if (disposed || !enabled || !panelOpen || dragModalLocked || !e) return;
+      const hit = findPassthroughHole(e);
+      if (!hit) return;
+      e.stopPropagation?.();
+    }
+
+    function onHoleClickSuppress(e) {
+      if (Date.now() >= suppressHoleClickUntil) return;
+      const hit = findPassthroughHole(e);
+      if (!hit) return;
+      e.preventDefault?.();
+      e.stopPropagation?.();
+    }
+
     function onHoleMouseDown(e) {
       if (disposed || !enabled || !panelOpen || dragModalLocked || !e) return;
       const hit = findPassthroughHole(e);
@@ -3283,7 +3502,6 @@
         guestKeyFocus = false;
         return;
       }
-      const wcv = getWcvBrowser();
       const x = Math.round((e.clientX || 0) - hit.rect.left);
       const y = Math.round((e.clientY || 0) - hit.rect.top);
       const button = CDP_BUTTONS[e.button] || 'left';
@@ -3294,26 +3512,27 @@
         if (activeEl && activeEl !== doc.body && typeof activeEl.blur === 'function') activeEl.blur();
       } catch {}
       guestKeyFocus = true;
-      activeHolePress = { tabKey: hit.tabKey, hole: hit.hole, button, clickCount, lastX: x, lastY: y };
+      suppressHoleClickUntil = Date.now() + 350;
+      activeHolePress = { tabKey: hit.tabKey, hole: hit.hole, rect: hit.rect, button, clickCount, lastX: x, lastY: y };
       e.preventDefault?.();
       e.stopPropagation?.();
-      try {
-        void wcv.sendMouse(hit.tabKey, {
-          type: 'mousePressed',
-          x,
-          y,
-          button,
-          buttons: typeof e.buttons === 'number' ? e.buttons : 1,
-          clickCount,
-          modifiers: cdpModifiers(e)
-        }, 'hub-css');
-      } catch {}
+      sendMouseSafe(hit.tabKey, {
+        type: 'mousePressed',
+        x,
+        y,
+        button,
+        buttons: typeof e.buttons === 'number' ? e.buttons : 1,
+        clickCount,
+        modifiers: cdpModifiers(e)
+      });
     }
 
     function onHoleMouseMove(e) {
       if (disposed || !enabled || !panelOpen || dragModalLocked || !e) return;
       if (activeHolePress) {
-        const rect = activeHolePress.hole?.getBoundingClientRect?.();
+        const rect = (typeof activeHolePress.hole?.getBoundingClientRect === 'function'
+          ? activeHolePress.hole.getBoundingClientRect()
+          : null) || activeHolePress.rect;
         if (!rect || !(rect.width > 0) || !(rect.height > 0)) return;
         const x = Math.round((e.clientX || 0) - rect.left);
         const y = Math.round((e.clientY || 0) - rect.top);
@@ -3348,43 +3567,38 @@
       const press = activeHolePress;
       activeHolePress = null;
       flushPendingHoleMove();
-      const wcv = getWcvBrowser();
-      if (typeof wcv?.sendMouse !== 'function') return;
-      const rect = press.hole?.getBoundingClientRect?.();
+      const rect = (typeof press.hole?.getBoundingClientRect === 'function'
+        ? press.hole.getBoundingClientRect()
+        : null) || press.rect;
       const x = rect ? Math.round((e?.clientX ?? 0) - rect.left) : (press.lastX || 0);
       const y = rect ? Math.round((e?.clientY ?? 0) - rect.top) : (press.lastY || 0);
-      try {
-        void wcv.sendMouse(press.tabKey, {
-          type: 'mouseReleased',
-          x,
-          y,
-          button: press.button,
-          buttons: typeof e?.buttons === 'number' ? e.buttons : 0,
-          clickCount: press.clickCount,
-          modifiers: cdpModifiers(e)
-        }, 'hub-css');
-      } catch {}
+      sendMouseSafe(press.tabKey, {
+        type: 'mouseReleased',
+        x,
+        y,
+        button: press.button,
+        buttons: typeof e?.buttons === 'number' ? e.buttons : 0,
+        clickCount: press.clickCount,
+        modifiers: cdpModifiers(e)
+      });
     }
 
     function onHoleWheel(e) {
       const hit = findPassthroughHole(e);
       if (!hit) return;
-      const wcv = getWcvBrowser();
       const x = Math.round((e.clientX || 0) - hit.rect.left);
       const y = Math.round((e.clientY || 0) - hit.rect.top);
       const scale = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? (hit.rect.height || 600) : 1;
       e.preventDefault?.();
       e.stopPropagation?.();
-      try {
-        void wcv.sendMouse(hit.tabKey, {
-          type: 'mouseWheel',
-          x,
-          y,
-          deltaX: Math.round((Number(e.deltaX) || 0) * scale),
-          deltaY: Math.round((Number(e.deltaY) || 0) * scale),
-          modifiers: cdpModifiers(e)
-        }, 'hub-css');
-      } catch {}
+      sendMouseSafe(hit.tabKey, {
+        type: 'mouseWheel',
+        x,
+        y,
+        deltaX: Math.round((Number(e.deltaX) || 0) * scale),
+        deltaY: Math.round((Number(e.deltaY) || 0) * scale),
+        modifiers: cdpModifiers(e)
+      });
     }
 
     function onHoleContextMenu(e) {
@@ -3513,8 +3727,12 @@
       doc?.addEventListener?.('keydown', onGlobalKeyDown, true);
       doc?.addEventListener?.('keyup', onHoleKeyUp, true);
       doc?.addEventListener?.('paste', onHolePaste, true);
+      doc?.addEventListener?.('pointerdown', onHolePointerDown, true);
       doc?.addEventListener?.('mousedown', onHoleMouseDown, true);
       doc?.addEventListener?.('mousemove', onHoleMouseMove, true);
+      doc?.addEventListener?.('click', onHoleClickSuppress, true);
+      doc?.addEventListener?.('dblclick', onHoleClickSuppress, true);
+      doc?.addEventListener?.('auxclick', onHoleClickSuppress, true);
       doc?.addEventListener?.('wheel', onHoleWheel, { capture: true, passive: false });
       doc?.addEventListener?.('contextmenu', onHoleContextMenu, true);
       win?.addEventListener?.('mouseup', onHoleMouseUp, true);
@@ -3532,15 +3750,23 @@
         try {
           unsubWcvZOrder = wcv.onZOrderChanged(evt => {
             if (!evt || typeof evt !== 'object') return;
-            if (evt.zOrder === 1 && evt.tabKey) {
-              wcvTabKey = String(evt.tabKey);
+            const key = String(evt.tabKey || '').trim();
+            if (evt.zOrder === 1 && key) {
+              wcvTabKey = key;
+              verifiedWcvTabKey = key;
               elevatedTabKeys.add(wcvTabKey);
               scheduleReconcile();
-            } else if (evt.zOrder === 0 && evt.tabKey && evt.tabKey === wcvTabKey && !evt.portalOverlayOpen && !evt.overlayActive && !overlayLock.portal) {
-              const cur = readEffectivePanelState();
-              if (!cur.isOpen) {
-                wcvTabKey = '';
-                scheduleReconcile();
+            } else if (evt.zOrder === 0 && key) {
+              if (evt.portalOverlayOpen || evt.overlayActive || overlayLock.portal || panelOpen) {
+                wcvTabKey = key;
+                verifiedWcvTabKey = key;
+              } else if (key === wcvTabKey) {
+                const cur = readEffectivePanelState();
+                if (!cur.isOpen) {
+                  wcvTabKey = '';
+                  verifiedWcvTabKey = '';
+                  scheduleReconcile();
+                }
               }
             }
           });
@@ -3550,10 +3776,26 @@
         try {
           unsubWcvGuest = wcv.onGuestEvent(evt => {
             if (!evt || typeof evt !== 'object') return;
-            if ((evt.type === 'destroyed' || evt.type === 'closed' || evt.type === 'disposed') && evt.tabKey && evt.tabKey === wcvTabKey) {
-              elevatedTabKeys.delete(wcvTabKey);
-              wcvTabKey = '';
+            const key = String(evt.tabKey || '').trim();
+            if ((evt.type === 'destroyed' || evt.type === 'closed' || evt.type === 'disposed') && key) {
+              elevatedTabKeys.delete(key);
+              if (key === wcvTabKey) wcvTabKey = '';
+              if (key === verifiedWcvTabKey) verifiedWcvTabKey = '';
               scheduleReconcile();
+            } else if (key) {
+              wcvTabKey = key;
+              verifiedWcvTabKey = key;
+            }
+          });
+        } catch {}
+      }
+      if (typeof wcv?.onCursorChanged === 'function') {
+        try {
+          unsubWcvCursor = wcv.onCursorChanged(evt => {
+            const key = String(evt?.tabKey || '').trim();
+            if (key) {
+              wcvTabKey = key;
+              verifiedWcvTabKey = key;
             }
           });
         } catch {}
@@ -3579,8 +3821,12 @@
       doc?.removeEventListener?.('keydown', onGlobalKeyDown, true);
       doc?.removeEventListener?.('keyup', onHoleKeyUp, true);
       doc?.removeEventListener?.('paste', onHolePaste, true);
+      doc?.removeEventListener?.('pointerdown', onHolePointerDown, true);
       doc?.removeEventListener?.('mousedown', onHoleMouseDown, true);
       doc?.removeEventListener?.('mousemove', onHoleMouseMove, true);
+      doc?.removeEventListener?.('click', onHoleClickSuppress, true);
+      doc?.removeEventListener?.('dblclick', onHoleClickSuppress, true);
+      doc?.removeEventListener?.('auxclick', onHoleClickSuppress, true);
       doc?.removeEventListener?.('wheel', onHoleWheel, { capture: true, passive: false });
       doc?.removeEventListener?.('contextmenu', onHoleContextMenu, true);
       win?.removeEventListener?.('mouseup', onHoleMouseUp, true);
@@ -3595,6 +3841,8 @@
       unsubWcvZOrder = null;
       try { unsubWcvGuest?.(); } catch {}
       unsubWcvGuest = null;
+      try { unsubWcvCursor?.(); } catch {}
+      unsubWcvCursor = null;
     }
 
     function sync(nextOpts = {}) {
@@ -3624,6 +3872,21 @@
       get windowMode() { return windowMode; },
       get openState() { return panelOpen; },
       get panelState() { return { ...lastPanelState }; },
+      debugPassthrough() {
+        const wcv = getWcvBrowser();
+        return {
+          isThreeLayerStack: wcv?.isThreeLayerStack === true,
+          panelOpen,
+          dragModalLocked,
+          guestKeyFocus,
+          verifiedWcvTabKey,
+          wcvTabKey,
+          overlayLockTabKey: overlayLock.tabKey,
+          lastPanelTabKey: lastPanelState.tabKey,
+          activeTabKey: activeTwoLayerTabKey(),
+          ...passthroughDiag
+        };
+      },
       queueFor(cid = lastPanelState.cascadeId || String(env.currentId?.() || '')) {
         return [...getQueue(cid)];
       },
@@ -3671,6 +3934,8 @@
         unreadCids.clear();
         dismissedTabSigs.clear();
         elevatedTabKeys.clear();
+        wcvTabKey = '';
+        verifiedWcvTabKey = '';
       }
     };
   };

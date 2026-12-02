@@ -2788,3 +2788,91 @@ test('two-layer stack keeps backdrop click-through for Hub UI and forwards brows
 
   composer.dispose();
 });
+
+test('two-layer passthrough captures real WCV tabKey from zOrder=0 / setOverlayActive probe and handles aside ancestors without data-browser-hole', async () => {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const bodyChildren = [];
+  const head = { children: [], appendChild(el) { this.children.push(el); } };
+  const makeEl = tag => ({
+    tagName: String(tag).toUpperCase(), attrs: new Map(), dataset: {}, children: [], style: {}, isConnected: true,
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }, getAttribute(k) { return this.attrs.get(k) ?? null; }, removeAttribute(k) { this.attrs.delete(k); },
+    appendChild(c) { c.parentElement = this; c.isConnected = true; this.children.push(c); return c; }, remove() { this.isConnected = false; }
+  });
+  let zOrderCb = null;
+  const wcvLog = [];
+  const holeEl = {
+    getBoundingClientRect: () => ({ left: 500, top: 84, right: 1400, bottom: 900, width: 900, height: 816 }),
+    closest: sel => (sel.includes('data-browser-hole') ? holeEl : null),
+    contains: el => el === holeEl
+  };
+  const asideParent = {
+    tagName: 'ASIDE',
+    closest: sel => (sel.includes('aside') ? asideParent : null),
+    contains: el => el === holeEl || el === asideParent,
+    getBoundingClientRect: () => ({ left: 500, top: 0, right: 1400, bottom: 900, width: 900, height: 900 })
+  };
+  const ctx = vm.createContext({
+    document: {
+      head,
+      body: { children: bodyChildren, appendChild(el) { el.parentElement = this; bodyChildren.push(el); return el; } },
+      createElement: makeEl,
+      querySelector: sel => (sel.includes('data-browser-hole') ? holeEl : null),
+      querySelectorAll: sel => (sel.includes('data-browser-hole') ? [holeEl] : []),
+      addEventListener(type, fn) { docListeners.set(type, fn); },
+      removeEventListener(type) { docListeners.delete(type); }
+    },
+    window: {
+      innerWidth: 1400, innerHeight: 900,
+      electronNative: {
+        wcvBrowser: {
+          isThreeLayerStack: false,
+          onZOrderChanged: cb => { zOrderCb = cb; return () => {}; },
+          setPortalOverlayOpen: open => {
+            wcvLog.push(['portal', open]);
+            if (open && zOrderCb) zOrderCb({ tabKey: 'real-wcv-key-42', zOrder: 0, portalOverlayOpen: true, overlayActive: false });
+          },
+          setOverlayActive: (k, a) => {
+            wcvLog.push(['overlay', k, a]);
+            return Promise.resolve(k === 'real-wcv-key-42' ? { tabKey: 'real-wcv-key-42', zOrder: 0 } : null);
+          },
+          focusHub: k => wcvLog.push(['focusHub', k]),
+          sendMouse: (k, p, sp) => { wcvLog.push(['sendMouse', k, p, sp]); return Promise.resolve(); }
+        }
+      },
+      getComputedStyle: () => ({ backgroundColor: 'rgb(255, 255, 255)' }),
+      addEventListener(type, fn) { winListeners.set(type, fn); },
+      removeEventListener(type) { winListeners.delete(type); }
+    },
+    React: {
+      createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+      useReducer: (fn, init) => [init, () => {}], useState: init => [init, () => {}], useRef: init => ({ current: init }), useEffect: () => {}
+    },
+    ReactDOM: { createRoot: () => ({ render() {}, unmount() {} }) },
+    setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {}
+  });
+  vm.runInContext(browserComposerSource, ctx);
+  const composer = ctx.__agyCreateBrowserComposer({
+    options: () => ({ enabled: true, language: 'zh-CN', browserFloatingComposer: true, browserFloatingAutoOpen: false }),
+    uiText: (zh, en) => zh || en,
+    currentId: () => 'conv-real-key',
+    adapter: {
+      browserPanelState: () => ({ isOpen: true, isBrowser: true, isMaximized: false, cascadeId: 'conv-real-key', tabId: 'browser__1', tabKey: 'cascadeId:conv-real-key::browser__1', url: 'https://example.com', title: 'Ex' }),
+      executionState: () => ({ conversationId: 'conv-real-key', status: 1 }),
+      store: () => null
+    }
+  });
+  composer.sync({ enabled: true, autoOpen: false });
+  composer.open({ mode: 'normal' });
+  await new Promise(r => setTimeout(r, 10));
+
+  docListeners.get('mousedown')({ target: asideParent, clientX: 800, clientY: 300, button: 0, buttons: 1, detail: 1, preventDefault() {}, stopPropagation() {} });
+  winListeners.get('mouseup')({ clientX: 800, clientY: 300, buttons: 0 });
+  const sent = wcvLog.filter(x => x[0] === 'sendMouse');
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0][1], 'real-wcv-key-42');
+  assert.equal(sent[0][2].x, 300);
+  assert.equal(sent[0][2].y, 216);
+  assert.equal(composer.debugPassthrough().lastHitTier, 'tier2-hole-rect');
+  composer.dispose();
+});
