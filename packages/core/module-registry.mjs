@@ -20,6 +20,13 @@ import {
   writeModuleBundle
 } from './module-bundle.mjs';
 
+// Prompt toggles ship as official plugin rule files so Antigravity loads them itself instead of agy-max editing the request.
+const PROMPT_RULE_FILES = Object.freeze({
+  stageUpdates: { file: 'agy-max-stage-updates.md', text: 'During this task, communicate brief visible progress updates in the user-facing response alongside tool calls. Before the first substantial tool action, write one concise sentence explaining the immediate next action and its purpose. After a meaningful finding, change of direction, or a few execution steps, write one or two concise sentences stating the result and next action. These are intermediate updates, not final answers: continue executing the task after each update. Do not narrate every command. Do not put updates only in private thinking, tool summaries, task artifacts, or notify_user. Use the user language. Never invent progress or expose private reasoning.' },
+  efficientIO: { file: 'agy-max-efficient-io.md', text: 'Reduce unnecessary model round trips while respecting the task and platform permissions. Locate relevant files and symbols with available purpose-built search tools first; otherwise prefer rg when available, respect ignore rules, and use commands appropriate to the operating system. Batch already-known, independent searches and file reads in the same tool round when supported. Keep dependent operations sequential and honor any user-requested sequence. Read sufficient surrounding code once; read small relevant files whole and bounded regions of large files. Reuse unchanged information. Prefer focused edits that preserve unrelated work. Run the checks appropriate to the change and avoid redundant checks after they pass. Report meaningful milestones rather than narrating every command. Lead the final response with the result; keep detail proportional to the task and honor explicit requests for detailed explanations. Do not assume any fixed command allowlist or promised performance gain.' },
+  pragmaticCoding: { file: 'agy-max-pragmatic-coding.md', text: 'Honor all user-defined rules and explicit instructions first. Practice surgical, high-signal engineering: diagnose root causes in the existing code before editing; make the smallest complete change that solves the task while matching local conventions, types, and abstractions; never refactor unrelated code, add speculative abstractions, introduce silent error-swallowing fallbacks, or write redundant comments explaining obvious lines. After modifying code, run focused verification appropriate to the touched area (such as targeted unit tests or syntax checks) and fix regressions caused by your changes. Keep responses concise and direct: lead with the outcome or answer, cite modified files clearly, and avoid filler preambles or repetitive closing summaries unless detailed explanation is requested.' }
+});
+
 function writeAtomicJson(filePath, value, mode = 0o600) {
   mkdirSync(dirname(filePath), { recursive: true });
   const tmp = join(dirname(filePath), `.agy-mod-${randomUUID()}.tmp`);
@@ -157,7 +164,7 @@ export function isSshModuleInstalled({ home = homedir() } = {}) {
     && existsSync(join(root, 'antigravity', 'plugin_data', 'agy-max', 'modules', 'ssh-remote', 'module.json'));
 }
 
-export function syncRuntimeModuleIntegrations({ installedPluginDir, keepAliveHookActive = false, imageCompactHookActive = false }) {
+export function syncRuntimeModuleIntegrations({ installedPluginDir, promptRules = {}, keepAliveHookActive = false, imageCompactHookActive = false }) {
   if (!installedPluginDir || !existsSync(join(installedPluginDir, 'plugin.json'))) return;
   try {
     const mcpPath = join(installedPluginDir, 'mcp_config.json');
@@ -189,6 +196,20 @@ export function syncRuntimeModuleIntegrations({ installedPluginDir, keepAliveHoo
           nextHooks = { ...(nextHooks || cur), [imageHook]: { ...cur[imageHook], enabled: imageCompactHookActive } };
         }
         if (nextHooks) writeAtomicJson(hooksPath, nextHooks, 0o644);
+      }
+    }
+    const rulesDir = join(installedPluginDir, 'rules');
+    if (existsSync(rulesDir) && !lstatSync(rulesDir).isSymbolicLink()) {
+      for (const [key, rule] of Object.entries(PROMPT_RULE_FILES)) {
+        const rulePath = join(rulesDir, rule.file);
+        const want = `---\ntrigger: always_on\n---\n\n${rule.text}\n`;
+        if (promptRules[key]) {
+          let cur = null;
+          try { cur = readFileSync(rulePath, 'utf8'); } catch {}
+          if (cur !== want) writeFileSync(rulePath, want, { mode: 0o644 });
+        } else if (existsSync(rulePath)) {
+          unlinkSync(rulePath);
+        }
       }
     }
   } catch { /* Never fail sidecar boot if installed dir is read-only. */ }
@@ -339,8 +360,14 @@ export function createModuleRegistry({
     const targetDir = installedPluginDir || resolvedPluginRoot;
     const curOpts = settingsStore?.get?.() || defaultSettings || {};
     const telemetryActive = Boolean(resolveModuleState('telemetry', manifest)?.active);
+    const chatFlowOn = curOpts.enabled !== false && Boolean(resolveModuleState('chat-flow', manifest)?.active);
     syncRuntimeModuleIntegrations({
       installedPluginDir: targetDir,
+      promptRules: {
+        stageUpdates: chatFlowOn && curOpts.stageUpdates === true,
+        efficientIO: chatFlowOn && curOpts.efficientIO === true,
+        pragmaticCoding: chatFlowOn && curOpts.pragmaticCoding === true
+      },
       keepAliveHookActive: Boolean(curOpts.enabled !== false && curOpts.cacheKeepAlive === true && telemetryActive),
       imageCompactHookActive: telemetryActive && curOpts.enabled !== false && curOpts.imageCompactDedupRead !== false
     });

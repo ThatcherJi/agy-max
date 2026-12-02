@@ -614,15 +614,6 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
       return [];
     }
   };
-  let mockRelayState = {
-    supported: true,
-    routed: false,
-    needsRelaunch: true,
-    relayOrigin: 'http://127.0.0.1:47892',
-    session: null
-  };
-  let uiPingCalls = 0;
-  let mockEvalAction = 'none';
   const uiCtx = vm.createContext({
     document: uiDoc,
     window: { addEventListener() {} },
@@ -674,7 +665,7 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
         pausedForTurn: false,
         tripReason: '',
         eligible: true,
-        action: mockEvalAction
+        action: 'none'
       }),
       verifyKeepAlivePingResult: () => ({ ok: true, tripReason: '', hitPercent: 96.5 })
     },
@@ -699,7 +690,6 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
       composerIndicatorCompact: true
     },
     __agyNativeAdapter: {
-      sendKeepAlivePing: async () => { uiPingCalls += 1; return { ok: true, inputTokens: 1000, cacheReadTokens: 89000 }; },
       wrap: el => el,
       installPage: () => true,
       composerCascadeId: () => 'conv-pin',
@@ -730,7 +720,6 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
       queueMicrotask(() => uiCtx.__agyPowertoolsReceive(req.id, req.method === 'settings.get'
         ? uiCtx.__agyInitialSettings
         : { conversationId: 'conv-pin', contextWindow: { usedPercent: 91, categories: [], usedTokens: 185000 }, telemetry: { latestTps: 88, tps: 60, totalTokens: 123456 }, costUsd: 1, turns: [],
-            keepAliveRelay: mockRelayState,
             requests: [{ tps: 40, model: 'Gemini 4 Carbon', timestampMs: 1 }, { tps: null }, { tps: 52 }, { tps: 88 }] }));
     }
   });
@@ -757,7 +746,7 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   const dropCard = findByTestId(stripTree, 'agy-cache-drop-attribution');
   assert.ok(dropCard, 'rendered cache-drop attribution notice');
   assert.equal(dropCard.props['data-drop-cause'], 'prefix_changed');
-  assert.equal(findByTestId(stripTree, 'agy-cache-relay-prompt'), null, 'no relay prompt when cacheKeepAlive is disabled');
+  assert.equal(findByTestId(stripTree, 'agy-cache-keepalive-status'), null, 'no keep-alive status when cacheKeepAlive is disabled');
   assert.equal(findByTestId(stripTree, 'agy-cache-keepalive-toggle'), null, 'no settings toggle inside status popover');
   assert.equal(findByTestId(stripTree, 'agy-cache-pop-config'), null, 'no settings selects inside status popover');
   const ctxTrigger = findByTestId(stripTree, 'agy-context-ring-trigger');
@@ -783,8 +772,8 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   vm.runInContext(nativeUiSource, uiCtx);
   await new Promise(r => setTimeout(r, 30));
   const dualStrip = expand(mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'ring').tree);
-  assert.ok(findByTestId(dualStrip, 'agy-cache-relay-prompt'), 'rendered silent relay relaunch prompt when cacheKeepAlive enabled and unrouted');
-  assert.ok(findByTestId(dualStrip, 'agy-cache-relay-relaunch-btn'), 'rendered silent relay relaunch button');
+  assert.ok(findByTestId(dualStrip, 'agy-cache-keepalive-status'), 'rendered foreground keep-alive status when cacheKeepAlive is enabled');
+  assert.equal(findByTestId(dualStrip, 'agy-cache-relay-relaunch-btn'), null, 'no relay relaunch button: keep-alive never reroutes the client');
   const dualTrigger = findByTestId(dualStrip, 'agy-composer-quota-trigger');
   assert.equal(dualTrigger.props['data-window'], 'both');
   assert.equal(dualTrigger.props['data-percent'], '18', 'percent stays the lower window for compatibility');
@@ -796,24 +785,6 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   assert.match(statsText, /¥6\.70/, 'CNY at the fallback rate until the live rate arrives');
   uiCtx.__agyPowertools.dispose();
 
-  // Routed silent relay mode: hides relaunch prompt, shows silent relay status, and never calls UI sendKeepAlivePing even when action==='ping'
-  delete uiCtx.__agyPowertools;
-  mounted.length = 0;
-  mockEvalAction = 'ping';
-  mockRelayState = {
-    supported: true,
-    routed: true,
-    needsRelaunch: false,
-    relayOrigin: 'http://127.0.0.1:47892',
-    session: { pingCount: 2, maxPings: 5, lastTouchAtMs: Date.now() - 10_000, lastHitPercent: 97.5, pausedForTurn: false, tripReason: '', inFlight: false }
-  };
-  vm.runInContext(nativeUiSource, uiCtx);
-  await new Promise(r => setTimeout(r, 30));
-  const routedStrip = expand(mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'ring').tree);
-  assert.equal(findByTestId(routedStrip, 'agy-cache-relay-prompt'), null, 'no relaunch prompt once routed');
-  assert.equal(findByTestId(routedStrip, 'agy-cache-relay-status')?.props['data-routed'], 'true');
-  assert.equal(uiPingCalls, 0, 'routed silent relay mode must never call UI sendKeepAlivePing');
-  uiCtx.__agyPowertools.dispose();
 });
 
 test('Settings enforces two-step confirmation on reset and supports cross-category keyword search', () => {

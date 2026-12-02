@@ -296,8 +296,9 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
     cascadeId: 'conv-lock',
     items: [{ chunk: { case: 'text', value: 'hello turn 1' } }]
   });
-  const turn1Sections = sentPayloads[0].cascadeConfig.plannerConfig.promptSectionCustomizationConfig.appendPromptSections;
-  assert.deepEqual(Array.from(turn1Sections, s => s.title), ['powertools_stage_updates']);
+  const turn1Planner = sentPayloads[0].cascadeConfig.plannerConfig;
+  assert.equal(turn1Planner.noToolExplanation, false);
+  assert.equal(turn1Planner.promptSectionCustomizationConfig, undefined, 'stage/IO/coding rules ship as plugin rule files');
   assert.equal(sentPayloads[0].items.length, 2);
   assert.equal(sentPayloads[0].items[1].chunk.value.scopeItem.value.providerLabel, '__agy_tail_ctx__');
   assert.ok(sentPayloads[0].items[1].chunk.value.scopeItem.value.itemValue.includes('- [ ] Step A'));
@@ -306,8 +307,8 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
   assert.equal(context.pillSym({ item: sentPayloads[0].items[1].chunk.value }), null);
   assert.ok(context.pillSym({ item: { scopeItem: { case: 'dynamicContext', value: { providerLabel: 'other' } } } }).renderedPill);
 
-  // Turn 2: toggle pragmaticCoding ON + check off [x] Step A -> Page-1 appendPromptSections stays 100% identical!
-  adapter.setPragmaticCoding(true);
+  // Turn 2: toggle stageUpdates OFF + check off [x] Step A -> frozen Page-1 planner config stays 100% identical!
+  adapter.setStageUpdates(false);
   adapter.setConversationGoal('conv-lock', {
     text: 'Keep prefix frozen',
     status: 'active',
@@ -318,11 +319,9 @@ test('prefixLock freezes Turn-1 plannerConfig and moves dynamic /goal + mid-sess
     cascadeId: 'conv-lock',
     items: [{ chunk: { case: 'text', value: 'hello turn 2' } }]
   });
-  const turn2Sections = sentPayloads[1].cascadeConfig.plannerConfig.promptSectionCustomizationConfig.appendPromptSections;
-  assert.deepEqual(turn2Sections, turn1Sections);
+  assert.deepEqual(sentPayloads[1].cascadeConfig.plannerConfig, turn1Planner);
   const turn2Tail = sentPayloads[1].items[1].chunk.value.scopeItem.value.itemValue;
   assert.ok(turn2Tail.includes('- [x] Step A'));
-  assert.ok(turn2Tail.includes('surgical, high-signal engineering'));
 
   // Keep-alive ping sends minimal message, reads usage, and reverts conversationOnly to step 1
   const pingRes = await adapter.sendKeepAlivePing('conv-lock', { pollMs: 10, timeoutMs: 1000 });
