@@ -1449,9 +1449,13 @@ test('relaunch scripts sync ToS keys after Antigravity exits, preserving other a
     assert.ok(relayWinPs.includes("$env:AGY_KEEPALIVE_RELAY_URL = 'http://127.0.0.1:47892'"));
 
     const relayMacSpawned = [];
+    // Fake bundle so the darwin target resolves on CI runners without /Applications/Antigravity.app.
+    const relayMacLs = join(root, 'Antigravity.app', 'Contents', 'Resources', 'bin', 'language_server');
+    mkdirSync(dirname(relayMacLs), { recursive: true });
+    writeFileSync(relayMacLs, '');
     const relayMacRes = scheduleRelaunchWithDebugPort({
       dataDir, home: root, platform: 'darwin',
-      env: {},
+      env: { ANTIGRAVITY_AGENTAPI_EXE: relayMacLs },
       spawnProcess(cmd, args, opts) { relayMacSpawned.push({ cmd, args, opts }); return { unref() {} }; }
     });
     assert.equal(relayMacRes.relayActive, true);
