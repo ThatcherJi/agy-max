@@ -738,6 +738,25 @@ test('EventTable and Overview filter requests by account when multiple accounts 
   assert.equal(singleUi.find(singleTree, 'agy-account-filter'), null);
 });
 
+test('Overview weekly view falls back to all accounts when SSH remote rows carry no account email (#68)', () => {
+  const now = Date.now();
+  const resetSec = Math.floor((now + 3 * 86400_000) / 1000);
+  const ui = createPanelHarness(
+    { activeId: 'a1', accounts: [{ id: 'a1', email: 'alice@example.com', name: 'Alice', alias: '主力号' }] },
+    { multiAccount: true, overviewRange: 'weeklyQuota' },
+    {
+      account: { groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remaining: { case: 'remainingFraction', value: 0.9 }, resetTime: { seconds: BigInt(resetSec), nanos: 0 } }] }] },
+      accountFetchedAt: now
+    }
+  );
+  const tree = ui.renderOverview({
+    activeAccountEmail: 'alice@example.com',
+    requests: [{ id: 'ssh-1', model: 'Gemini 4 Carbon (High)', timestampMs: now - 60_000, durationMs: 1000, inputTokens: 100_000, cacheReadTokens: 50_000, outputTokens: 50_000, costUsd: 0.5, status: 'success' }]
+  });
+  assert.ok(ui.collectText(ui.find(tree, 'agy-overview-account-filter')).includes('全部账号'));
+  assert.equal(ui.collectText(ui.find(tree, 'agy-distribution-tokens-total')), '200K');
+});
+
 test('quota tracker backfills multi-account timeline from existing quota-samples.json and accounts.json without affecting single-account users', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-timeline-backfill-'));
   try {

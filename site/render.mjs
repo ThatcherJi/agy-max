@@ -158,7 +158,8 @@ function renderBentoVisual(id, v) {
 export function renderPage({ locale, version, assetPrefix }) {
   const c = SITE_CONTENT[locale];
   const logoSrc = `${assetPrefix}assets/logo.svg`;
-  const heroShotSrc = `${assetPrefix}assets/images/hero-workspace.png`;
+  const shotsDir = `${assetPrefix}assets/images/${locale === 'en' ? 'en/' : ''}`;
+  const heroShotSrc = `${shotsDir}hero-workspace.png`;
   const pageTitle = c.title;
   const isZh = locale === 'zh';
   const versionLabel = `v${version}`;
@@ -235,7 +236,7 @@ export function renderPage({ locale, version, assetPrefix }) {
   const shotTabsHtml = c.screenshots.items
     .map(
       (item, idx) => `
-      <button type="button" class="shot-tab${idx === 0 ? ' is-active' : ''}" data-shot-id="${esc(item.id)}" data-shot-src="${esc(`${assetPrefix}assets/images/${assetFileById.get(item.id)}`)}" data-shot-title="${esc(item.title)}" data-shot-caption="${esc(item.caption)}">
+      <button type="button" class="shot-tab${idx === 0 ? ' is-active' : ''}" data-shot-id="${esc(item.id)}" data-shot-src="${esc(`${shotsDir}${assetFileById.get(item.id)}`)}" data-shot-title="${esc(item.title)}" data-shot-caption="${esc(item.caption)}">
         ${esc(item.tab)}
       </button>`
     )
@@ -245,7 +246,7 @@ export function renderPage({ locale, version, assetPrefix }) {
     .map(
       (item, idx) => `
       <button type="button" class="shot-thumb${idx === 0 ? ' is-active' : ''}" data-shot-id="${esc(item.id)}" aria-label="${esc(item.title)}">
-        <img src="${esc(`${assetPrefix}assets/images/${assetFileById.get(item.id)}`)}" alt="${esc(item.title)}" loading="lazy" />
+        <img src="${esc(`${shotsDir}${assetFileById.get(item.id)}`)}" alt="${esc(item.title)}" loading="lazy" />
         <span>${esc(item.tab)}</span>
       </button>`
     )

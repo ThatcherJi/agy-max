@@ -33,7 +33,7 @@ export function buildSite({ root, outDir }) {
 
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(join(outDir, 'zh'), { recursive: true });
-  mkdirSync(imagesOut, { recursive: true });
+  mkdirSync(join(imagesOut, 'en'), { recursive: true });
 
   writeFileSync(
     join(outDir, 'index.html'),
@@ -52,6 +52,7 @@ export function buildSite({ root, outDir }) {
 
   for (const item of SCREENSHOT_ASSETS) {
     copyFileSync(join(root, 'docs', 'images', item.file), join(imagesOut, item.file));
+    copyFileSync(join(root, 'docs', 'images', 'en', item.file), join(imagesOut, 'en', item.file));
   }
 
   writeFileSync(join(outDir, '.nojekyll'), '', 'utf8');
@@ -60,7 +61,7 @@ export function buildSite({ root, outDir }) {
     version: pkg.version,
     outDir,
     pages: ['index.html', 'zh/index.html'],
-    images: SCREENSHOT_ASSETS.length
+    images: SCREENSHOT_ASSETS.length * 2
   };
 }
 

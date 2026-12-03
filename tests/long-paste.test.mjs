@@ -129,15 +129,22 @@ test('mixed native mention nodes send ordered anchors and exact appendices; dele
   assert.equal(h.ctx.__agyLongPaste.hasDrafts, false);
 });
 
-test('chips serialized as their bare id (Antigravity 2.37 resolving mentions) still send the original text', async () => {
+for (const joined of [false, true]) test(`a bare chip ID ${joined ? 'joined to' : 'separate from'} the question still renders the original paste after reopening`, async () => {
   const h = harness();
   const text = multi(21);
-  h.paste(text); h.type('  can you see it?');
-  // 2.37 turns a mention flagged resolving into a text chunk of uri || itemValue.
-  const asSent = node => node.data?.resolving === 'true' ? plain(JSON.parse(node.data.data).dynamicContext.itemValue) : toItem(node);
-  const sent = await h.service.sendUserCascadeMessage({ cascadeId: 'conv', items: h.nodes().map(asSent), media: [] });
-  assert.equal(h.nodes()[0].data.resolving, 'true');
-  assert.deepEqual(json(sent.items.map(i => i.chunk.value)), ['[Pasted text #1 +21 lines]', '  can you see it?', appendix('[Pasted text #1 +21 lines]', text)]);
+  h.paste(text); h.type(' 继续');
+  // 2.37 flattens resolving mentions to text; the UUID may share a chunk with the question (#87).
+  const [chip, question] = h.nodes();
+  assert.equal(chip.data.resolving, 'true');
+  const id = JSON.parse(chip.data.data).dynamicContext.itemValue;
+  const items = joined ? [plain(id + question.text)] : [plain(id), plain(question.text)];
+  const sent = await h.service.sendUserCascadeMessage({ cascadeId: 'conv', items, media: [] });
+  const ref = '[Pasted text #1 +21 lines]';
+  assert.deepEqual(json(sent.items.map(i => i.chunk.value)), [ref, ' 继续', appendix(ref, text)]);
+  const reopened = harness().ctx.__agyLongPaste.renderMessageItems(json(sent.items));
+  assert.equal(reopened[0].chunk.value.scopeItem.value.itemValue, text);
+  assert.equal(reopened[1].chunk.value, ' 继续');
+  assert.equal(reopened.length, 2);
 });
 
 test('native clipboard round-trip renumbers each copied chip and preserves surrounding nodes', async () => {

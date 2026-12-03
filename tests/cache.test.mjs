@@ -148,6 +148,26 @@ test('keep-alive state machine enforces configurable minContextTokens, maxPings,
   );
 });
 
+test('low quota pauses automatic actions without changing cache warmth, and lowering the threshold resumes them', () => {
+  const base = { observation: { lastRequestAtMs: 10_000, assumedWindowMs: 300_000, remainingMs: 186_000 }, now: 124_000, contextTokens: 200_000, isForeground: true, isIdle: true, keepAliveEnabled: true, quotaInfo: { fiveH: 0.8, weekly: 0.14 } };
+  const paused = evaluateCacheKeepAliveState(base);
+  assert.equal(paused.stage, 'warm');
+  assert.equal(paused.quotaPaused, true);
+  assert.equal(paused.tripReason, '');
+  assert.equal(paused.eligible, false);
+  const due = { ...base, now: 265_000, observation: { ...base.observation, remainingMs: 45_000 } };
+  assert.equal(evaluateCacheKeepAliveState(due).action, 'none');
+  const candidate = { contextTokens: 200_000, lastTouchAtMs: 10_000, assumedWindowMs: 300_000, isVisible: true };
+  const { keepAlivePool } = selectActiveCacheSessionPools([{ ...candidate, cid: 'paused', isForeground: true, quotaPaused: true }, { ...candidate, cid: 'other' }], { now: 265_000, maxKeepAliveSessions: 2 });
+  assert.deepEqual([...keepAlivePool], ['other']);
+  assert.equal(evaluateCacheKeepAliveState({ ...due, minQuotaPercent: 14 }).action, 'ping');
+  assert.equal(evaluateCacheKeepAliveState({ ...due, minQuotaPercent: 100, quotaInfo: { fraction: 1 } }).action, 'ping');
+  assert.equal(evaluateCacheKeepAliveState({ ...due, minQuotaPercent: 0, quotaInfo: { fraction: 0 } }).action, 'ping');
+  assert.equal(evaluateCacheKeepAliveState({ ...due, minQuotaPercent: 0, sessionState: { tripReason: 'error' } }).action, 'none');
+  assert.equal(normalizeSettings({cacheKeepAliveMinQuotaPercent: 0}).cacheKeepAliveMinQuotaPercent, 0);
+  assert.equal(normalizeSettings({cacheKeepAliveMinQuotaPercent: 101}).cacheKeepAliveMinQuotaPercent, 15);
+});
+
 test('byte pressure can trigger hot compaction without lowering the ping threshold or bypassing safety gates', () => {
   const lastTouchAtMs = 10_000;
   const observation = { lastRequestAtMs: lastTouchAtMs, assumedWindowMs: 300_000, remainingMs: 45_000 };

@@ -320,8 +320,18 @@ export const SITE_CONTENT = {
       allReleasesLabel: '在 GitHub 查看全部版本',
       entries: [
         {
-          version: 'v1.4.5',
+          version: 'v1.4.6',
           tag: '最新',
+          title: 'SSH 服务器栏、缓存保温与内存守护',
+          highlights: [
+            '在顶部切换 SSH 窗口。远端无法直连 Google 时可借本机网络，使用时需保持本机在线。支持的 Linux 主机可安装用户专用 Node.js 并同步 Max；旧服务缺少所需环境时可能重启一次，请先保存任务。',
+            '按模型实际命中记录估算缓存窗口，分别限制自动保温与趁热压缩的会话数。剩余额度阈值默认 15%，可设为 0；保温暂停不再等于缓存已冷。支持编辑已发送的长文本胶囊，降低内存监控开销，修正深色侧栏与 SSH 周概览。',
+            'v1.4.5 可以在应用内更新；v1.4.4 或更早版本请用 ZIP 覆盖安装，不要先卸载。'
+          ]
+        },
+        {
+          version: 'v1.4.5',
+          tag: '',
           title: '文档与原图粘贴、设置分类和升级兼容性',
           highlights: [
             'Windows 资源管理器可正常打开和定位文件；侧聊可将分隔标记之后的问答发送回主对话。侧栏支持移出项目，数据库被占用时可重试。目标编辑器更新了布局和键盘焦点。',
@@ -739,8 +749,18 @@ export const SITE_CONTENT = {
       allReleasesLabel: 'View all releases on GitHub',
       entries: [
         {
-          version: 'v1.4.5',
+          version: 'v1.4.6',
           tag: 'Latest',
+          title: 'SSH server bar, cache keep-alive and memory monitoring',
+          highlights: [
+            'Switch SSH windows from the server bar. A host that cannot reach Google directly can use the desktop connection while the desktop is online. Supported Linux hosts can install a user-local Node.js and sync Max. Save active work: a service missing the required environment may restart once.',
+            'Cache windows use observed hits per model, with separate conversation limits for keep-alive and hot compaction. Low quota pauses keep-alive without hiding cache warmth; the threshold defaults to 15% and can be turned off. Edit sent long-paste chips, use lighter memory monitoring, and see unattributed SSH usage in the weekly overview. Dark sidebar styling has also been corrected.',
+            'Update in-app from v1.4.5. From v1.4.4 or earlier, install the release ZIP over the current copy without uninstalling.'
+          ]
+        },
+        {
+          version: 'v1.4.5',
+          tag: '',
           title: 'Document and image paste, settings navigation and upgrade compatibility',
           highlights: [
             'Open and reveal files in Windows Explorer. Send verified side-chat turns back to their parent, remove chats from a project in the sidebar, and retry a move if its database is busy. The goal editor has a refreshed layout and visible keyboard focus.',

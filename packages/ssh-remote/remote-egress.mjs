@@ -1,24 +1,21 @@
 import { spawn as spawnProcess } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
-import { createServer, connect, isIP } from 'node:net';
+import { BlockList, createServer, connect, isIP } from 'node:net';
 
 // Port the Antigravity server on an SSH host uses as its HTTPS proxy; the tunnel forwards it here.
 export const REMOTE_EGRESS_PORT = 37845;
 
 // Loopback, private, link-local, CGNAT and unique-local ranges: remote users must not reach this desktop's network.
+const blocked = new BlockList();
+for (const [ip, prefix] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 3]]) {
+  blocked.addSubnet(ip, prefix, 'ipv4');
+}
+for (const [ip, prefix] of [['::', 96], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) {
+  blocked.addSubnet(ip, prefix, 'ipv6');
+}
 export function isPrivateAddress(address) {
-  const ip = String(address || '').replace(/^\[|\]$/g, '').toLowerCase();
-  if (isIP(ip) === 4) {
-    const [a, b] = ip.split('.').map(Number);
-    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
-  }
-  if (isIP(ip) === 6) {
-    const v4 = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)?.[1];
-    if (v4) return isPrivateAddress(v4);
-    return ip === '::' || ip === '::1' || /^f[cd]/.test(ip) || /^fe[89ab]/.test(ip) || /^ff/.test(ip);
-  }
-  return true;
+  const family = isIP(address);
+  return !family || blocked.check(address, family === 6 ? 'ipv6' : 'ipv4');
 }
 
 function parseUpstream(env) {
@@ -52,8 +49,11 @@ export function startEgressProxy({ env = process.env, resolve = host => lookup(h
         out.once('error', () => client.destroy());
         client.once('error', () => out.destroy());
         out.once('connect', () => {
-          if (upstream) out.write(`CONNECT ${m[1]}:443 HTTP/1.1\r\nHost: ${m[1]}:443\r\n\r\n`);
-          else client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          if (upstream) {
+            // Pin the checked address; the upstream must not resolve the hostname a second time.
+            const target = isIP(address) === 6 ? `[${address}]:443` : `${address}:443`;
+            out.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`);
+          } else client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
           if (head.length > end + 4) out.write(head.subarray(end + 4));
           client.setTimeout(0);
           // With an upstream proxy its own "200" reply reaches the client unchanged.
