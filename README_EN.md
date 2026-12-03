@@ -152,7 +152,7 @@ Six modules are installed by default. The three optional modules are Interface &
 ### Optional modules (not installed by default)
 
 - **Interface & Optics: Prism optics**: Four light/dark optical palettes, one-click scene presets (`Native` / `Ultra` / `Focus` / `Eco`), accent and corner styles, code fonts, liquid vial context indicator, stream ink and conversation aura, smooth caret, pixel mascots, and user bubble tints (see [docs/PRISM_COMPATIBILITY.md](docs/PRISM_COMPATIBILITY.md)).
-- **Multi-Account Switcher**: OS keyring isolation of multiple Google accounts across Windows, macOS, Linux, and WSL2, with a sidebar quick switcher, ownership checks, and optional auto-switch on depletion.
+- **Multi-Account Switcher**: OS keyring isolation of multiple Google accounts across Windows, macOS, Linux, and WSL2, with a sidebar quick switcher and ownership checks.
 - **Standalone Proxy (No-TUN)**: Per-app HTTP/SOCKS5 proxy injection without a global TUN, with connectivity testing and optional `GODEBUG=http2client=0` to ease idle disconnects.
 
 ---
@@ -235,6 +235,7 @@ Every setting applies live in **Antigravity Max -> Settings** and saves automati
 - **Remote SSH**: Switch windows from the server bar. If a host cannot reach Google directly, it can use the desktop connection through SSH; keep the desktop online while using this route. Supported Linux hosts can install a user-local Node.js and sync Max. A running service that lacks the required environment may restart once, so save active work first.
 - **Cache and compaction**: The cache window is estimated from observed hits per model. Keep-alive and hot compaction now have separate conversation limits. Low quota pauses keep-alive without changing the cache warmth indicator. The default threshold is 15%; set it to 0 to disable the quota guard. **Compact now** sends the native `/compact` command.
 - **Workbench**: Memory monitoring uses fewer resources and protects background work. Sent long-paste chips can be edited. Fixed dark sidebar styling and a weekly overview filter that hid unattributed SSH usage.
+- **Accounts**: Removed automatic account switching on quota exhaustion. Manual switching is unchanged, and leftover settings are ignored.
 - **Upgrade**: Update in-app from v1.4.5. From v1.4.4 or earlier, extract the ZIP and install over the current copy without uninstalling first. Finish active work, then fully quit and reopen Antigravity.
 
 ### v1.4.5

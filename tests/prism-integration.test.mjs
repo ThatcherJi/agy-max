@@ -151,7 +151,7 @@ test('Prism RPC scopes the diff and keeps unfinished or consent-sensitive capabi
     restored.set((await other.request({ method: 'settings.import', bundle })).patch);
     for (const [key, value] of Object.entries(preferences)) assert.equal(restored.get()[key], value);
     for (const blocked of [
-      'enabled', 'agyFast', 'multiAccount', 'autoSwitchAccount',
+      'enabled', 'agyFast', 'multiAccount',
       'accountSwitcher', 'accountViewMode', 'accountQuotaWindow',
       'proxyEnabled', 'proxyUrl', 'proxyBypass', 'proxyForceHttp1',
       'sshCommandPaste', 'fileContextMenu', 'externalEditor',

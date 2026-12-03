@@ -43,7 +43,7 @@ export async function registerModule(bus, ctx) {
       return reply;
     }
     if (request.method === 'accounts.switch') {
-      const reply = accounts.switchAccount(request.accountId, { auto: request.auto === true, triggerRelaunch: request.relaunch !== false });
+      const reply = accounts.switchAccount(request.accountId, { triggerRelaunch: request.relaunch !== false });
       if (reply?.account?.email) recordQuotaEmail(reply.account.email, reply?.accounts?.length);
       return reply;
     }
@@ -53,12 +53,6 @@ export async function registerModule(bus, ctx) {
     if (request.method === 'accounts.refreshCredentials') return accounts.refreshCredentials({ accountId: request.accountId || '' });
     if (request.method === 'accounts.refreshLocalQuotas') return accounts.refreshLocalQuotas({ accountId: request.accountId || '' });
     if (request.method === 'accounts.remove') return accounts.removeAccount(request.accountId);
-    if (request.method === 'accounts.autoSwitchCandidate') {
-      return accounts.pickAutoSwitch(request.depletedGroupKey, {
-        activeModel: request.activeModel,
-        autoSwitchQuotaGroup: request.autoSwitchQuotaGroup || ctx.settings.get().autoSwitchQuotaGroup || 'any'
-      });
-    }
     throw new Error('不支持的操作');
   });
 }

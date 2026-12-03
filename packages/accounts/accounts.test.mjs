@@ -9,5 +9,5 @@ test('accounts package is optional by default and owns multi-account settings', 
   assert.equal(manifest.id, 'accounts');
   assert.equal(manifest.defaultInstalled, false);
   assert.equal(ACCOUNTS_DEFAULTS.multiAccount, false);
-  assert.ok(ACCOUNTS_KEYS.includes('autoSwitchAccount'));
+  assert.equal(ACCOUNTS_KEYS.includes('autoSwitchAccount'), false);
 });
