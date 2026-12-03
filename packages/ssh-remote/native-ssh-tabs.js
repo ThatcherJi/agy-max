@@ -10,12 +10,35 @@
     let loading = false;
     let hydrated = false;
     let switchingHost = null; // '' for local, '<host>' for ssh, null when idle
-    let data = { currentHost: '', localOpen: true, tabs: [], availableHosts: [] };
+    let data = { currentHost: '', localOpen: true, localEmail: '', tabs: [], availableHosts: [] };
 
     let popoverOpen = false;
     let popoverAnchorRect = null;
     let contextMenu = null; // { x, y, tab }
-    let upgradeHost = '';
+    let card = null; // { host, kind: 'upgrade' | 'account', rect }
+
+    const STRIP_H = 36; // Mac traffic lights sit at y=12, so 36px keeps them centred in the strip.
+    const NATIVE_CAPTION_H = 30; // Antigravity's default Windows caption-button height.
+    const appVersion = (typeof navigator !== 'undefined' && navigator.userAgent?.match(/Antigravity\/(\d+(?:\.\d+)+)/)?.[1]) || '';
+    const maxVersion = () => String(globalThis.__agyNativeAdapter?.version || '');
+    const olderThan = (a, b) => {
+      const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
+      for (let i = 0; i < Math.max(x.length, y.length); i++) {
+        const d = (x[i] || 0) - (y[i] || 0);
+        if (d) return d < 0;
+      }
+      return false;
+    };
+    const maskEmail = email => String(email || '').replace(/^(.{1,3})[^@]*(@.*)$/, '$1•••$2');
+    // Account first: models follow the signed-in account, so it explains more than an old server.
+    const tabIssue = tab => {
+      if (!tab.open) return '';
+      if (tab.email && data.localEmail && tab.email !== data.localEmail && !tab.ignoreAccount) return 'account';
+      if (tab.serverVersion && appVersion && olderThan(tab.serverVersion, appVersion)) return 'upgrade';
+      // An older Max on the server lacks newer prompt rules and hooks, so it no longer matches the local setup.
+      if (tab.maxVersion && maxVersion() && olderThan(tab.maxVersion, maxVersion())) return 'upgrade';
+      return '';
+    };
 
     let overlayRoot = null;
     let overlayMount = null;
@@ -27,31 +50,32 @@
       styleEl.setAttribute('data-agy-ssh-tabs-style', '1');
       styleEl.textContent = `
         @keyframes agy-ssh-tab-spin { to { transform: rotate(360deg); } }
-        [data-agy-powertools-root="ssh-tabs-overlay"] { flex: 0 1 auto; min-width: 0; }
-        [data-agy-ssh-titlebar-tools] { flex-shrink: 1 !important; min-width: 0; }
-        [data-agy-ssh-titlebar-tools] > :not([data-agy-powertools-root="ssh-tabs-overlay"]) { flex: none; }
-        .agy-ssh-tabbar-wrap {
+        /* shortcut: only the app's top container is resized; other 100vh/dvh descendants (none in 2.37) would overflow by the strip height. */
+        html[data-agy-ssh-strip] #root { height: 100dvh; padding-top: ${STRIP_H}px; box-sizing: border-box; }
+        html[data-agy-ssh-strip] #root > div:first-of-type { height: 100% !important; }
+        .agy-ssh-strip {
+          position: fixed;
+          top: 0;
+          left: 0;
+          right: 0;
+          z-index: 30;
+          height: ${STRIP_H}px;
+          box-sizing: border-box;
           display: flex;
           align-items: center;
-          min-width: 0;
-          max-width: min(46cqw, 460px);
-          margin: 0 8px 0 6px;
-          padding: 2px;
           gap: 2px;
-          border: 1px solid var(--border);
-          border-radius: 8px;
-          background: color-mix(in srgb, var(--secondary) 65%, var(--background));
-          pointer-events: auto;
-          -webkit-app-region: no-drag;
-          app-region: no-drag;
+          min-width: 0;
+          /* Windows/Linux: leave room for the native caption buttons via the window-controls-overlay area. */
+          padding: 0 calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px) 0 8px;
+          background: linear-gradient(var(--secondary), var(--secondary)), var(--background);
+          border-bottom: 1px solid var(--border);
+          color: var(--foreground);
+          -webkit-app-region: drag;
+          app-region: drag;
           user-select: none;
         }
-        .agy-ssh-tabbar {
-          display: flex;
-          align-items: center;
-          gap: 2px;
-          min-width: 0;
-        }
+        .agy-ssh-strip[data-mac="true"] { padding-left: 84px; }
+        .agy-ssh-strip button { -webkit-app-region: no-drag; app-region: no-drag; }
         .agy-ssh-tab-scroll {
           display: flex;
           align-items: center;
@@ -61,18 +85,19 @@
           scrollbar-width: none;
         }
         .agy-ssh-tab-scroll::-webkit-scrollbar { display: none; }
+        .agy-ssh-sep { width: 1px; height: 16px; background: var(--border); margin: 0 3px; flex: none; }
         .agy-ssh-tab {
           display: inline-flex;
           align-items: center;
-          gap: 5px;
-          height: 22px;
-          padding: 0 8px;
+          gap: 6px;
+          height: 28px;
+          padding: 0 10px;
           border: 0;
-          border-radius: 6.5px;
+          border-radius: 7px;
           background: transparent;
           color: var(--muted-foreground);
           font: inherit;
-          font-size: 12px;
+          font-size: 12.5px;
           font-weight: 500;
           line-height: 1;
           cursor: pointer;
@@ -87,14 +112,37 @@
         .agy-ssh-tab[data-active="true"] {
           background: var(--background);
           color: var(--foreground);
-          font-weight: 650;
-          box-shadow: inset 0 -2px color-mix(in srgb, var(--primary) 68%, transparent);
+          font-weight: 600;
+          box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgba(0, 0, 0, 0.06);
         }
         .agy-ssh-tab:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
-        .agy-ssh-tab-add { min-width: 25px; justify-content: center; padding-inline: 5px; }
-        .agy-ssh-tab-group { display: inline-flex; align-items: center; flex: none; }
+        .agy-ssh-tab-add { gap: 4px; padding-inline: 9px; }
+        .agy-ssh-tab-group { display: inline-flex; align-items: center; flex: none; border-radius: 7px; }
+        .agy-ssh-tab-group:has(> .agy-ssh-tab[data-active="true"]) { background: var(--background); box-shadow: 0 0 0 1px var(--border), 0 1px 2px rgba(0, 0, 0, 0.06); }
+        .agy-ssh-tab-group > .agy-ssh-tab[data-active="true"] { box-shadow: none; }
         .agy-ssh-tab-group > .agy-ssh-tab { padding-right: 4px; }
-        .agy-ssh-tab-name { max-width: 106px; overflow: hidden; text-overflow: ellipsis; }
+        .agy-ssh-tab-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+        .agy-ssh-tab-pin { display: inline-flex; color: var(--muted-foreground); opacity: 0.7; }
+        .agy-ssh-badge {
+          display: inline-flex;
+          align-items: center;
+          gap: 3px;
+          height: 17px;
+          padding: 0 6px;
+          border: 0;
+          border-radius: 999px;
+          font: inherit;
+          font-size: 10.5px;
+          font-weight: 600;
+          cursor: pointer;
+          -webkit-app-region: no-drag;
+          app-region: no-drag;
+        }
+        .agy-ssh-badge[data-kind="upgrade"] { color: var(--warning, #ac830b); background: color-mix(in srgb, var(--warning, #ac830b) 14%, transparent); }
+        .agy-ssh-badge[data-kind="account"] { color: var(--error, #ef4444); background: color-mix(in srgb, var(--error, #ef4444) 14%, transparent); }
+        .agy-ssh-card-kv { display: grid; grid-template-columns: 52px 1fr; gap: 4px 8px; color: var(--muted-foreground); }
+        .agy-ssh-card-kv b { color: var(--foreground); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+        .agy-ssh-card-note { color: var(--muted-foreground); font-size: 11.5px; line-height: 1.5; }
         .agy-ssh-tab:disabled { opacity: 0.65; cursor: default; }
         .agy-ssh-tab-dot {
           width: 6.5px;
@@ -276,6 +324,7 @@
           data = {
             currentHost: typeof res.currentHost === 'string' ? res.currentHost : currentSshHostFromWindow(),
             localOpen: res.localOpen !== false,
+            localEmail: typeof res.localEmail === 'string' ? res.localEmail : '',
             tabs: Array.isArray(res.tabs) ? res.tabs : [],
             availableHosts: Array.isArray(res.availableHosts) ? res.availableHosts : []
           };
@@ -493,7 +542,7 @@
           tab.open && h('button', {
             type: 'button',
             className: 'agy-ssh-ctx-item',
-            onClick: () => { upgradeHost = tab.host; onClose(); }
+            onClick: () => { card = { host: tab.host, kind: 'upgrade', rect: { left: menu.x, bottom: menu.y } }; onClose(); }
           }, uiText('升级远端…', 'Upgrade remote…')),
           tab.open && tab.pinned && h('button', {
             type: 'button',
@@ -514,6 +563,18 @@
       );
     }
 
+    const svg = (d, size = 13, strokeWidth = 2.2) => h('svg', {
+      width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+      strokeWidth, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true
+    }, h('path', { d }));
+    const ICON = {
+      monitor: 'M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM8 21h8M12 17v4',
+      plus: 'M12 5v14M5 12h14',
+      up: 'M12 19V5M5 12l7-7 7 7',
+      alert: 'M12 7v6M12 17h.01',
+      pin: 'M12 17v5M9 10.8V4h6v6.8l2 2.2v2H7v-2z'
+    };
+
     function TopBarHost() {
       const [, force] = R.useState(0);
       R.useEffect(() => {
@@ -527,33 +588,44 @@
       const uiText = env.uiText;
       const curHost = data.currentHost || currentSshHostFromWindow();
       const isLocalActive = !curHost;
+      const openCard = (ev, host, kind) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        popoverOpen = false;
+        contextMenu = null;
+        card = { host, kind, rect: (ev.currentTarget.closest('.agy-ssh-tab-group') || ev.currentTarget).getBoundingClientRect() };
+        emit();
+      };
 
       return h(R.Fragment, null,
         h('div', {
-          className: 'agy-ssh-tabbar-wrap',
-          'data-testid': 'agy-ssh-server-tabbar'
+          className: 'agy-ssh-strip',
+          'data-testid': 'agy-ssh-server-tabbar',
+          'data-mac': String(Boolean(env.isMac)),
+          role: 'tablist',
+          'aria-label': uiText('服务器窗口标签栏', 'SSH Server Tabs')
         },
-          h('div', { className: 'agy-ssh-tabbar', role: 'tablist', 'aria-label': uiText('服务器窗口标签栏', 'SSH Server Tabs') },
-            h('button', {
-              type: 'button',
-              role: 'tab',
-              className: 'agy-ssh-tab',
-              'data-testid': 'agy-ssh-tab-local',
-              'data-active': String(isLocalActive),
-              'aria-selected': String(isLocalActive),
-              disabled: switchingHost !== null,
-              title: uiText('切换到本机窗口（同坐标无感切换）', 'Switch to local window'),
-              onClick: () => void handleSwitch('')
-            },
-              switchingHost === ''
-                ? h('span', { className: 'agy-ssh-tab-spinner' })
-                : h('span', { className: 'agy-ssh-tab-dot', 'data-state': 'closed', 'aria-hidden': true }),
-              h('span', null, uiText('本机', 'Local'))
-            ),
-            h('div', { className: 'agy-ssh-tab-scroll', role: 'presentation' }, data.tabs.map(tab => {
-              const active = curHost === tab.host;
-              const busy = Boolean(tab.connecting || switchingHost === tab.host);
-              return h('div', { className: 'agy-ssh-tab-group', key: tab.host }, h('button', {
+          h('button', {
+            type: 'button',
+            role: 'tab',
+            className: 'agy-ssh-tab',
+            'data-testid': 'agy-ssh-tab-local',
+            'data-active': String(isLocalActive),
+            'aria-selected': String(isLocalActive),
+            disabled: switchingHost !== null,
+            title: uiText('切换到本机窗口', 'Switch to local window'),
+            onClick: () => void handleSwitch('')
+          },
+            switchingHost === '' ? h('span', { className: 'agy-ssh-tab-spinner' }) : svg(ICON.monitor, 14, 2),
+            h('span', null, uiText('本机', 'Local'))
+          ),
+          h('span', { className: 'agy-ssh-sep', 'aria-hidden': true }),
+          h('div', { className: 'agy-ssh-tab-scroll', role: 'presentation' }, data.tabs.map(tab => {
+            const active = curHost === tab.host;
+            const busy = Boolean(tab.connecting || switchingHost === tab.host);
+            const issue = tabIssue(tab);
+            return h('div', { className: 'agy-ssh-tab-group', key: tab.host },
+              h('button', {
                 type: 'button',
                 role: 'tab',
                 className: 'agy-ssh-tab',
@@ -564,7 +636,7 @@
                 disabled: switchingHost !== null && !active,
                 title: tab.open
                   ? uiText(`${tab.host}（已连接，右键管理或点 × 仅关本地窗口）`, `${tab.host} (Connected; right-click for options)`)
-                  : uiText(`${tab.host}（本地窗口已关，远端继续运行；点击秒重连）`, `${tab.host} (Window closed; click to reconnect)`),
+                  : uiText(`${tab.host}（本地窗口已关，远端继续运行；点击重新连接）`, `${tab.host} (Window closed; click to reconnect)`),
                 onClick: () => void handleSwitch(tab.host, tab.configFile),
                 onAuxClick: ev => {
                   if (ev.button === 1) {
@@ -577,6 +649,7 @@
                   ev.preventDefault();
                   ev.stopPropagation();
                   popoverOpen = false;
+                  card = null;
                   contextMenu = { x: ev.clientX, y: ev.clientY, tab };
                   emit();
                 }
@@ -584,97 +657,173 @@
                 busy
                   ? h('span', { className: 'agy-ssh-tab-spinner' })
                   : h('span', { className: 'agy-ssh-tab-dot', 'data-state': tab.open ? 'open' : 'closed' }),
-                h('span', { className: 'agy-ssh-tab-name' }, tab.host)),
-                tab.open && h('button', {
-                  type: 'button',
-                  className: 'agy-ssh-tab-close',
-                  'aria-label': uiText(`关闭 ${tab.host} 本地窗口`, `Close ${tab.host} window`),
-                  title: uiText('仅关闭本地窗口（远端对话照常继续跑）', 'Close local window (remote keeps running)'),
-                  onClick: ev => {
-                    ev.preventDefault();
-                    ev.stopPropagation();
-                    void handleCloseTab(tab.host, 'window', false);
-                  }
-                }, '×')
-              );
-            }))
-          ),
-            h('button', {
-              type: 'button',
-              className: 'agy-ssh-tab agy-ssh-tab-add',
-              'data-testid': 'agy-ssh-tab-add',
-              title: uiText('连接新 SSH 服务器（同位置打开）', 'Connect to SSH host'),
-              onClick: ev => {
-                contextMenu = null;
-                popoverAnchorRect = ev.currentTarget.getBoundingClientRect();
-                popoverOpen = !popoverOpen;
-                if (popoverOpen) void refreshData();
-                emit();
-              }
-            }, data.tabs.length === 0 ? '+ SSH' : '＋')
+                h('span', { className: 'agy-ssh-tab-name' }, tab.host),
+                tab.pinned && h('span', { className: 'agy-ssh-tab-pin', title: uiText('已固定', 'Pinned') }, svg(ICON.pin, 11, 2))
+              ),
+              issue && h('button', {
+                type: 'button',
+                className: 'agy-ssh-badge',
+                'data-kind': issue,
+                'data-testid': 'agy-ssh-tab-badge',
+                title: issue === 'account'
+                  ? uiText('远端登录的 Google 账号和本机不同', 'The server is signed in to another Google account')
+                  : uiText('远端的 Antigravity 服务或 Max 比本机旧', 'The server runs an older Antigravity or Max'),
+                onClick: ev => openCard(ev, tab.host, issue)
+              },
+                svg(issue === 'account' ? ICON.alert : ICON.up, 10, 2.6),
+                issue === 'account' ? uiText('账号不同', 'Account') : uiText('可升级', 'Update')
+              ),
+              tab.open && h('button', {
+                type: 'button',
+                className: 'agy-ssh-tab-close',
+                'aria-label': uiText(`关闭 ${tab.host} 本地窗口`, `Close ${tab.host} window`),
+                title: uiText('仅关闭本地窗口（远端对话照常继续跑）', 'Close local window (remote keeps running)'),
+                onClick: ev => {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  void handleCloseTab(tab.host, 'window', false);
+                }
+              }, '×')
+            );
+          })),
+          h('button', {
+            type: 'button',
+            className: 'agy-ssh-tab agy-ssh-tab-add',
+            'data-testid': 'agy-ssh-tab-add',
+            title: uiText('连接新的 SSH 服务器', 'Connect to SSH host'),
+            onClick: ev => {
+              contextMenu = null;
+              card = null;
+              popoverAnchorRect = ev.currentTarget.getBoundingClientRect();
+              popoverOpen = !popoverOpen;
+              if (popoverOpen) void refreshData();
+              emit();
+            }
+          }, svg(ICON.plus, 13), 'SSH')
         ),
         globalThis.ReactDOM.createPortal(h(R.Fragment, null,
-        popoverOpen && h(AddHostPopover, {
-          anchorRect: popoverAnchorRect,
-          onClose: () => { popoverOpen = false; emit(); }
-        }),
-        contextMenu && h(TabContextMenu, {
-          menu: contextMenu,
-          onClose: () => { contextMenu = null; emit(); }
-        }),
-        upgradeHost && h(UpgradeDialog, { host: upgradeHost })
+          popoverOpen && h(AddHostPopover, {
+            anchorRect: popoverAnchorRect,
+            onClose: () => { popoverOpen = false; emit(); }
+          }),
+          contextMenu && h(TabContextMenu, {
+            menu: contextMenu,
+            onClose: () => { contextMenu = null; emit(); }
+          }),
+          card && h(HostCard, { key: `${card.kind}:${card.host}`, info: card })
         ), doc.body)
       );
     }
 
-    function UpgradeDialog({ host }) {
+    // Card behind a tab's badge (and the context menu's "Upgrade remote…").
+    function HostCard({ info }) {
       const [working, setWorking] = R.useState(false);
       const [error, setError] = R.useState('');
-      const close = () => { upgradeHost = ''; emit(); };
       const { uiText } = env;
-      async function upgrade() {
+      const tab = data.tabs.find(item => item.host === info.host) || { host: info.host };
+      const curHost = data.currentHost || currentSshHostFromWindow();
+      // Server windows may only act on themselves (same rule the host enforces).
+      const canAct = !curHost || curHost === info.host;
+      const isAccount = info.kind === 'account';
+      const close = () => { card = null; emit(); };
+      const act = async (method, params, timeout) => {
         setError('');
         setWorking(true);
         try {
-          const result = await env.request('sshTabs.upgrade', { host }, 480000);
-          if (!result?.ok) throw new Error(result?.error || uiText('未能确认远端已升级', 'Could not verify the remote upgrade'));
+          const result = await env.request(method, params, timeout);
+          if (!result?.ok) throw new Error(result?.error || uiText('操作未完成', 'The action did not finish'));
           close();
+          return result;
         } catch (err) {
-          setError(err.message);
+          setError(err?.message || String(err));
+          return null;
         } finally {
           setWorking(false);
         }
-      }
+      };
+      const title = isAccount
+        ? uiText(`${info.host} 登录的是另一个账号`, `${info.host} is signed in to another account`)
+        : uiText(`${info.host} 和本机版本不一致`, `${info.host} is behind this desktop`);
+      const rows = isAccount
+        ? [[uiText('本机', 'Local'), maskEmail(data.localEmail) || '—'], [uiText('远端', 'Server'), maskEmail(tab.email) || '—']]
+        : [[uiText('服务', 'Server'), `${tab.serverVersion || '—'} → ${appVersion || '—'}`], ['Max', `${tab.maxVersion || '—'} → ${maxVersion() || '—'}`]];
+      const note = isAccount
+        ? uiText('远端能用哪些模型由它登录的账号决定。点「在远端切换账号」会在那台服务器的窗口里打开 Google 登录，选本机这个账号即可；登录凭据不会被复制到服务器。',
+          'The models a server offers follow its signed-in account. "Sign in on server" opens Google sign-in in that server\'s window; pick your local account. Credentials are never copied to the server.')
+        : uiText('旧版本可能认不全新模型，也缺少本机已开启的规则。升级会先同步 Antigravity Max，再在系统弹窗确认重启远端服务；这台服务器上正在跑的任务会停止，完成后自动重新连上。只想同步 Max 的话，在系统弹窗里取消重启即可。',
+          'Older servers may miss new models and the rules enabled here. Upgrading syncs Antigravity Max, then asks to restart the server; running remote tasks stop and the window reconnects. Cancel the restart to sync Max only.');
+      const primary = !canAct
+        ? [uiText('切换过去', 'Switch there'), () => { close(); void handleSwitch(info.host, tab.configFile); }]
+        : isAccount
+          ? [uiText('在远端切换账号', 'Sign in on server'), async () => {
+            if (await act('sshTabs.relogin', { host: info.host }, 15000)) {
+              env.notify?.({
+                title: uiText('已打开 Google 登录', 'Google sign-in opened'),
+                message: data.localEmail
+                  ? uiText(`请在浏览器里选择 ${maskEmail(data.localEmail)}`, `Pick ${maskEmail(data.localEmail)} in the browser`)
+                  : uiText('请在浏览器里选择本机使用的账号', 'Pick the account you use locally')
+              });
+            }
+          }]
+          : [working ? uiText('正在升级…', 'Upgrading…') : (appVersion ? uiText(`升级到 ${appVersion}`, `Upgrade to ${appVersion}`) : uiText('升级', 'Upgrade')),
+            () => void act('sshTabs.upgrade', { host: info.host }, 480000)];
+      const secondary = isAccount
+        ? [uiText('忽略这台', 'Ignore'), () => void act('sshTabs.ignoreAccount', { host: info.host, ignore: true }, 10000)]
+        : [uiText('稍后', 'Later'), close];
+      const top = Math.min((win?.innerHeight || 800) - 260, (info.rect?.bottom || STRIP_H) + 8);
+      const left = Math.min(Math.max(12, (info.rect?.left || 12) - 8), Math.max(12, (win?.innerWidth || 1280) - 356));
       return h(R.Fragment, null,
         h('div', { className: 'agy-ssh-popover-mask', onClick: working ? undefined : close }),
-        h('div', { className: 'agy-ssh-popover', role: 'dialog', 'aria-modal': true,
-          'aria-label': uiText('升级远端', 'Upgrade remote'), style: { top: 50, right: 12 },
+        h('div', {
+          className: 'agy-ssh-popover',
+          role: 'dialog',
+          'aria-modal': true,
+          'aria-label': title,
+          'data-testid': 'agy-ssh-host-card',
+          style: { top: `${top}px`, left: `${left}px` },
           onKeyDown: event => { if (event.key === 'Escape' && !working) close(); }
         },
-          h('strong', null, uiText(`升级 ${host}`, `Upgrade ${host}`)),
-          h('div', null, uiText('先同步 Antigravity Max，再在系统弹窗确认重启。远端服务会更新到本机支持的版本，运行中的任务会停止。', 'Sync Antigravity Max, then confirm the restart in Antigravity. The server updates to the version supported by this desktop. Running remote tasks stop.')),
-          error && h('div', { role: 'alert' }, error),
+          h('strong', { style: { fontSize: 13 } }, title),
+          h('div', { className: 'agy-ssh-card-kv' }, rows.flatMap(([label, value]) => [h('span', { key: `${label}k` }, label), h('b', { key: `${label}v` }, value)])),
+          h('div', { className: 'agy-ssh-card-note' }, note),
+          !canAct && h('div', { className: 'agy-ssh-card-note' }, uiText('请在本机窗口或这台服务器自己的窗口里操作。', 'Act from the local window or this server\'s own window.')),
+          error && h('div', { role: 'alert', style: { color: 'var(--error, #ef4444)', fontSize: 11.5 } }, error),
           h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 6 } },
-            h('button', { type: 'button', className: 'agy-ssh-tab', autoFocus: true, disabled: working, onClick: close }, uiText('稍后', 'Later')),
-            h('button', { type: 'button', className: 'agy-ssh-pop-btn', disabled: working, onClick: upgrade }, working ? uiText('正在升级…', 'Upgrading…') : uiText('升级', 'Upgrade'))
+            h('button', { type: 'button', className: 'agy-ssh-tab', disabled: working, onClick: secondary[1] }, secondary[0]),
+            h('button', { type: 'button', className: 'agy-ssh-pop-btn', autoFocus: true, disabled: working, onClick: primary[1] }, primary[0])
           )
         )
       );
     }
 
+    // Windows/Linux paint native caption buttons over the page; match them to the strip.
+    function setCaptionHeight(height) {
+      const native = globalThis.electronNative;
+      if (env.isMac || typeof native?.setTitleBarOverlay !== 'function' || native.customWindowControls === true) return;
+      try { void Promise.resolve(native.setTitleBarOverlay({ height })).catch(() => {}); } catch {}
+    }
+
     function ensureOverlay() {
-      if (overlayMount?.isConnected) return;
-      const toolbar = doc?.querySelector('[data-testid="pane-titlebar-toolbar"]');
-      if (!toolbar || !globalThis.ReactDOM?.createRoot || !globalThis.ReactDOM?.createPortal) return;
+      if (!doc?.body || !globalThis.ReactDOM?.createRoot || !globalThis.ReactDOM?.createPortal) return;
       if (!overlayMount) {
         overlayMount = doc.createElement('div');
         overlayMount.setAttribute('data-agy-powertools-root', 'ssh-tabs-overlay');
         overlayRoot = globalThis.ReactDOM.createRoot(overlayMount);
         overlayRoot.render(h(TopBarHost));
       }
-      overlayMount.parentElement?.removeAttribute('data-agy-ssh-titlebar-tools');
-      toolbar.setAttribute('data-agy-ssh-titlebar-tools', '1');
-      toolbar.prepend(overlayMount);
+      if (!overlayMount.isConnected) doc.body.appendChild(overlayMount);
+      if (!doc.documentElement.hasAttribute('data-agy-ssh-strip')) {
+        doc.documentElement.setAttribute('data-agy-ssh-strip', '');
+        setCaptionHeight(STRIP_H);
+      }
+    }
+
+    function removeOverlay() {
+      overlayMount?.remove?.();
+      if (doc?.documentElement?.hasAttribute('data-agy-ssh-strip')) {
+        doc.documentElement.removeAttribute('data-agy-ssh-strip');
+        setCaptionHeight(NATIVE_CAPTION_H);
+      }
     }
 
     const onWindowFocus = () => { if (enabled) ensureOverlay(); void refreshData(); };
@@ -695,9 +844,8 @@
       if (!enabled) {
         popoverOpen = false;
         contextMenu = null;
-        upgradeHost = '';
-        overlayMount?.parentElement?.removeAttribute('data-agy-ssh-titlebar-tools');
-        overlayMount?.remove();
+        card = null;
+        removeOverlay();
         emit();
         return;
       }
@@ -713,8 +861,7 @@
       delete globalThis.__agySshTabsUpgradeResult;
       win?.removeEventListener('focus', onWindowFocus);
       try { overlayRoot?.unmount?.(); } catch {}
-      overlayMount?.parentElement?.removeAttribute('data-agy-ssh-titlebar-tools');
-      overlayMount?.remove?.();
+      removeOverlay();
       overlayRoot = null;
       overlayMount = null;
       styleEl?.remove?.();
