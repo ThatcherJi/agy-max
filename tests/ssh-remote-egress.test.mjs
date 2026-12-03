@@ -46,11 +46,16 @@ test('egress proxy leaves through the desktop\'s upstream proxy when the local l
     socket.on('data', data => { if (String(data) === 'ping') socket.write('pong'); });
   }));
   await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
-  const proxy = await startEgressProxy({ env: { HTTPS_PROXY: `http://127.0.0.1:${upstream.address().port}` }, resolve: async () => '142.250.72.10' });
+  let address;
+  const proxy = await startEgressProxy({ env: { HTTPS_PROXY: `http://127.0.0.1:${upstream.address().port}` }, resolve: async () => address });
   try {
-    const reply = await request(proxy.port, 'CONNECT oauth2.googleapis.com:443 HTTP/1.1\r\nHost: oauth2.googleapis.com:443\r\n\r\n');
-    assert.match(seen, /^CONNECT oauth2\.googleapis\.com:443 HTTP\/1\.1/);
-    assert.match(reply, /^HTTP\/1\.1 200[\s\S]*pong$/);
+    for (const ip of ['142.250.72.10', '2607:f8b0:4005:80a::200a']) {
+      address = ip;
+      const reply = await request(proxy.port, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n');
+      const target = ip.includes(':') ? `[${ip}]:443` : `${ip}:443`;
+      assert.equal(seen, `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`);
+      assert.match(reply, /^HTTP\/1\.1 200[\s\S]*pong$/);
+    }
   } finally { proxy.close(); upstream.close(); }
 });
 

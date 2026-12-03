@@ -8,6 +8,7 @@ export const TELEMETRY_DEFAULTS = Object.freeze({
   composerQuotaWindow: 'auto',
   composerCachePill: true,
   cacheKeepAlive: false,
+  cacheKeepAliveMinQuotaPercent: 15,
   cacheKeepAliveMinTokens: 150000,
   cacheKeepAliveMaxPings: 3,
   cacheKeepAliveMaxSessions: 5,

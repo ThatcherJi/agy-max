@@ -1,7 +1,7 @@
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {dirname,resolve,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {collectPackage,encodePackage,releaseName,sha256} from '../lib/package.mjs';
+import {collectPackage,encodePackage,MAX_UPDATE_BYTES,releaseName,sha256} from '../lib/package.mjs';
 import {ALL_MODULE_IDS} from '../packages/core/catalog.mjs';
 import {collectModuleBundle,encodeModuleBundle,moduleReleaseName} from '../packages/core/module-bundle.mjs';
 import {buildAllModuleSeeds} from './build-seeds.mjs';
@@ -9,6 +9,7 @@ import {buildAllModuleSeeds} from './build-seeds.mjs';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..'),out=resolve(process.argv[2]||join(root,'dist'));
 buildAllModuleSeeds(root);
 const bundle=collectPackage(root),bytes=encodePackage(bundle),name=releaseName(bundle.version);
+if(bytes.length>MAX_UPDATE_BYTES)throw Error(`更新包超过下载上限: ${bytes.length} > ${MAX_UPDATE_BYTES}`);
 mkdirSync(out,{recursive:true});writeFileSync(join(out,name),bytes);writeFileSync(join(out,name+'.sha256'),sha256(bytes)+'  '+name+'\n');
 const moduleAssets=[];
 for(const id of ALL_MODULE_IDS){

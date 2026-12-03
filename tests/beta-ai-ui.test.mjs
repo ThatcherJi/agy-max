@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
+import { evaluateCacheKeepAliveState } from '../lib/cache.mjs';
 
 const betaAiSource = readFileSync(new URL('../packages/chat-flow/native-beta-ai.js', import.meta.url), 'utf8');
 const panelsSource = readFileSync(new URL('../lib/native-panels.js', import.meta.url), 'utf8');
@@ -559,7 +560,11 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-actualMaxTokens'));
   assert.equal(collectText(ctxCatTree).includes('\u00b7'), false);
 
-  // Verify the 5 numeric fill-in inputs pre-fill recommended defaults and commit custom values (including 0 for off)
+  // Numeric inputs pre-fill defaults and commit custom values (including 0 for off).
+  const quotaInput = findByTestId(ctxCatTree, 'agy-cache-keepalive-min-quota-percent');
+  assert.equal(quotaInput.props.defaultValue, '15');
+  quotaInput.props.onBlur({ target: { value: '0' } });
+  assert.equal(curOpts.cacheKeepAliveMinQuotaPercent, 0);
   const minInput = findByTestId(ctxCatTree, 'agy-cache-keepalive-min-tokens');
   const pingsInput = findByTestId(ctxCatTree, 'agy-cache-keepalive-max-pings');
   const maxSessInput = findByTestId(ctxCatTree, 'agy-cache-keepalive-max-sessions');
@@ -780,7 +785,11 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   // Dual-ring window: one trigger shows 5h (outer) and weekly (inner) with both percentages.
   delete uiCtx.__agyPowertools;
   mounted.length = 0;
-  uiCtx.__agyInitialSettings = { ...uiCtx.__agyInitialSettings, cacheKeepAlive: true, composerQuotaWindow: 'both', composerIndicatorCompact: false, tokenUnit: 'zh', currency: 'CNY' };
+  uiCtx.__agyDashboard.evaluateCacheKeepAliveState = evaluateCacheKeepAliveState;
+  const manualCompacts = [];
+  uiCtx.__agyNativeAdapter.isConversationIdleForKeepAlive = () => true;
+  uiCtx.__agyNativeAdapter.sendBackgroundCompact = async cid => { manualCompacts.push(cid); return { ok: true }; };
+  uiCtx.__agyInitialSettings = { ...uiCtx.__agyInitialSettings, cacheKeepAlive: true, cacheKeepAliveMinQuotaPercent: 25, composerQuotaWindow: 'both', composerIndicatorTone: 'semantic', composerIndicatorCompact: false, tokenUnit: 'zh', currency: 'CNY' };
   vm.runInContext(nativeUiSource, uiCtx);
   await new Promise(r => setTimeout(r, 30));
   const dualStrip = expand(mounted.find(m => m.mount.dataset.agyPowertoolsRoot === 'ring').tree);
@@ -793,6 +802,14 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   assert.ok(findByTestId(dualStrip, 'agy-dual-quota-ring'), 'expected concentric dual ring');
   const allText = node => node == null || node === false ? '' : typeof node !== 'object' ? String(node) : Array.isArray(node) ? node.map(allText).join(' ') : allText(node.children);
   const statsText = allText(dualStrip);
+  assert.equal(findByTestId(dualStrip, 'agy-cache-pill-trigger').props['data-cache-stage'], 'warm');
+  assert.match(findByTestId(dualStrip, 'agy-cache-pill-trigger').props.style.color, /--success/);
+  assert.match(allText(findByTestId(dualStrip, 'agy-cache-status-banner')), /25%/);
+  const manual = findByTestId(dualStrip, 'agy-cache-compact-now-btn');
+  assert.equal(manual.props.disabled, false);
+  manual.props.onClick();
+  assert.deepEqual(manualCompacts, ['conv-pin']);
+  await new Promise(resolve => setImmediate(resolve));
   assert.match(statsText, /12\.3万/, 'Chinese token unit');
   assert.match(statsText, /¥6\.70/, 'CNY at the fallback rate until the live rate arrives');
   uiCtx.__agyPowertools.dispose();

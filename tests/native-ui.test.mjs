@@ -1300,11 +1300,11 @@ test('composer under-card status strip mounts outside .surface-composer-card aft
     cacheObservation: () => ({ lastRequestAtMs: requestAt, assumedWindowMs: 300_000, remainingMs: 15_000 }),
     evaluateCacheKeepAliveState
   };
-  const renderCacheEffects = (conversationId, contextWindow, data = { conversationId, contextWindow }) => {
+  const renderCacheEffects = (conversationId, contextWindow, data = { conversationId, contextWindow }, quotaInfo = null) => {
     const effects = [];
     p.context.React.useEffect = effect => effects.push(effect);
     testIds.clear();
-    walk(rootEl.type({ ...rootEl.props, conversationId, data }));
+    walk(rootEl.type({ ...rootEl.props, conversationId, data, quotaInfo }));
     p.context.React.useEffect = () => {};
     assert.equal(testIds.has('agy-cache-pill-trigger'), false);
     assert.equal(testIds.has('agy-composer-under-strip'), false);
@@ -1331,6 +1331,15 @@ test('composer under-card status strip mounts outside .surface-composer-card aft
   renderCacheEffects('conv-bg-compact', { usedTokens: 100_000, activePayloadBytes: thresholdBytes });
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(compactCalls, ['conv-under', 'conv-compact', 'conv-bg-compact']);
+
+  const renderLowQuota = () => renderCacheEffects('conv-bg-quota', { usedTokens: 220_000 }, undefined, { fraction: .18 });
+  await change({ cacheKeepAliveMinQuotaPercent: 25 });
+  renderLowQuota();
+  assert.ok(!pingCalls.includes('conv-bg-quota'));
+  await change({ cacheKeepAliveMinQuotaPercent: 0 });
+  renderLowQuota();
+  assert.ok(pingCalls.includes('conv-bg-quota'));
+  await new Promise(resolve => setImmediate(resolve));
 
   p.context.__agyPowertools.dispose();
 });

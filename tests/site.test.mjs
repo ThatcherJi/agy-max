@@ -26,16 +26,17 @@ test('buildSite generates bilingual pages with valid relative assets', () => {
   const outDir = mkdtempSync(join(tmpdir(), 'agy-max-site-'));
   try {
     const result = buildSite({ root, outDir });
-    assert.equal(result.images, 9);
+    assert.equal(result.images, 18);
     assert.equal(existsSync(join(outDir, '.nojekyll')), true);
 
     for (const relPage of ['index.html', 'zh/index.html']) {
       const pagePath = join(outDir, relPage);
       assert.equal(existsSync(pagePath), true, `missing ${relPage}`);
       const html = readFileSync(pagePath, 'utf8');
-      assert.match(html, new RegExp(`v${result.version.replaceAll('.', '\\.')}`));
+      assert.equal(html.match(/class="release-ver mono">([^<]+)/)?.[1], `v${result.version}`, `${relPage}: newest changelog entry`);
       assert.equal(html.includes('·'), false, `${relPage} must not contain middle dot separators`);
 
+      assert.ok(html.includes(relPage === 'index.html' ? './assets/images/en/hero-workspace.png' : '../assets/images/hero-workspace.png'));
       for (const ref of extractLocalRefs(html)) {
         const resolved = resolve(dirname(pagePath), ref);
         const target = ref.endsWith('/') ? join(resolved, 'index.html') : resolved;
