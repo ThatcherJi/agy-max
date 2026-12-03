@@ -1284,7 +1284,8 @@ test('composer under-card status strip mounts outside .surface-composer-card aft
   // With no visible indicators, the focused split pane still schedules cache actions.
   await change({
     composerCachePill: false, contextRing: false, speedStats: false,
-    composerQuota: false, gitStatusPill: false, cacheKeepAlive: true
+    composerQuota: false, gitStatusPill: false, cacheKeepAlive: true,
+    cacheKeepAliveMaxSessions: 1, cacheHotCompactMaxSessions: 1
   });
   let focusedPaneId = 'ping';
   const adapter = p.context.__agyNativeAdapter;
@@ -1315,10 +1316,21 @@ test('composer under-card status strip mounts outside .surface-composer-card aft
   assert.deepEqual(compactCalls, ['conv-under']);
   renderCacheEffects('conv-ping', { usedTokens: 200_000 });
   assert.deepEqual(pingCalls, ['conv-ping']);
+  await new Promise(resolve => setImmediate(resolve));
   focusedPaneId = 'compact';
   renderCacheEffects('conv-compact', { usedTokens: 100_000, activePayloadBytes: thresholdBytes });
   assert.deepEqual(compactCalls, ['conv-under', 'conv-compact']);
   await new Promise(resolve => setImmediate(resolve));
+
+  // Multi-session pool (default 5/5): unfocused background warm chats also ping & compact serially up to cap
+  await change({ cacheKeepAliveMaxSessions: 5, cacheHotCompactMaxSessions: 5 });
+  focusedPaneId = 'ping';
+  renderCacheEffects('conv-bg-warm', { usedTokens: 220_000 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(pingCalls, ['conv-ping', 'conv-bg-warm']);
+  renderCacheEffects('conv-bg-compact', { usedTokens: 100_000, activePayloadBytes: thresholdBytes });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(compactCalls, ['conv-under', 'conv-compact', 'conv-bg-compact']);
 
   p.context.__agyPowertools.dispose();
 });

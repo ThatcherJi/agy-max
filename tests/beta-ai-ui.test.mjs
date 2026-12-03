@@ -552,24 +552,36 @@ test('Settings & Page persist tab memory in localStorage, render 4-protocol AI p
   assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-cacheKeepAlive'));
   assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-cacheKeepAliveMinTokens'));
   assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-cacheKeepAliveMaxPings'));
+  assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-cacheKeepAliveMaxSessions'));
   assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-cacheHotCompactMinTokens'));
+  assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-cacheHotCompactMaxSessions'));
   assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-contextLimit'));
   assert.ok(findByTestId(ctxCatTree, 'agy-setting-row-actualMaxTokens'));
   assert.equal(collectText(ctxCatTree).includes('\u00b7'), false);
 
-  // Verify the 3 numeric fill-in inputs pre-fill recommended defaults and commit custom values (including 0 for off)
+  // Verify the 5 numeric fill-in inputs pre-fill recommended defaults and commit custom values (including 0 for off)
   const minInput = findByTestId(ctxCatTree, 'agy-cache-keepalive-min-tokens');
   const pingsInput = findByTestId(ctxCatTree, 'agy-cache-keepalive-max-pings');
+  const maxSessInput = findByTestId(ctxCatTree, 'agy-cache-keepalive-max-sessions');
   const compactInput = findByTestId(ctxCatTree, 'agy-cache-hot-compact-min-tokens');
+  const compactSessInput = findByTestId(ctxCatTree, 'agy-cache-hot-compact-max-sessions');
   assert.equal(minInput.props.defaultValue, '150');
   assert.equal(pingsInput.props.defaultValue, '3');
+  assert.equal(maxSessInput.props.defaultValue, '5');
   assert.equal(compactInput.props.defaultValue, '280');
+  assert.equal(compactSessInput.props.defaultValue, '5');
   minInput.props.onBlur({ target: { value: '185' } });
   assert.equal(curOpts.cacheKeepAliveMinTokens, 185000);
   pingsInput.props.onBlur({ target: { value: '4' } });
   assert.equal(curOpts.cacheKeepAliveMaxPings, 4);
+  maxSessInput.props.onBlur({ target: { value: '8' } });
+  assert.equal(curOpts.cacheKeepAliveMaxSessions, 8);
   compactInput.props.onBlur({ target: { value: '0' } });
   assert.equal(curOpts.cacheHotCompactMinTokens, 0);
+  compactSessInput.props.onBlur({ target: { value: '60' } });
+  assert.equal(curOpts.cacheHotCompactMaxSessions, 60);
+  compactSessInput.props.onBlur({ target: { value: '0' } });
+  assert.equal(curOpts.cacheHotCompactMaxSessions, 0);
 
   // Renamed 'beta' category ('数据') no longer holds contextLimit
   storage.set('agy-max:settings-cat', 'beta');

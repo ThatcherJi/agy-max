@@ -9,9 +9,12 @@ import {
   attributeCacheDrop,
   normalizeCacheModelKey,
   evaluateCacheKeepAliveState,
+  selectActiveCacheSessionPools,
   verifyKeepAlivePingResult,
   KEEPALIVE_INTERVAL_MS,
   KEEPALIVE_DEADLINE_MS,
+  KEEPALIVE_MAX_SESSIONS,
+  HOT_COMPACT_MAX_SESSIONS,
   HOT_COMPACT_TOTAL_MS
 } from '../lib/cache.mjs';
 import { evaluateCacheKeepAliveHook, readTranscriptLatestTokens } from '../lib/cache-keepalive-hook.mjs';
@@ -22,13 +25,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 test('cache observation countdown is explicitly estimated and never invents server expiration', () => {
-  const request = { timestampMs: 1000, model: 'Gemini 4 Carbon', inputTokens: 10, cacheReadTokens: 90, conversationId: 'c-1' };
+  const request = { timestampMs: 1000, model: 'Gemini 4 Neon', inputTokens: 10, cacheReadTokens: 90, conversationId: 'c-1' };
   const first = cacheObservation([request], 61000);
   assert.equal(first.remainingMs, 240000);
   assert.equal(first.hitPercent, 90);
   assert.equal(first.estimated, true);
   assert.equal(first.serverExpiresAtMs, null);
   assert.equal(cacheObservation([request], 61000, 'c-1').remainingMs, 240000);
+  assert.equal(cacheObservation([{ ...request, model: 'Gemini 4 Carbon' }], 31000).remainingMs, 90000);
   assert.equal(cacheObservation([request], 61000, 'c-other'), null);
   const elapsed = cacheObservation([request], 401000);
   assert.equal(elapsed.remainingMs, 0);
@@ -490,25 +494,38 @@ test('normalizeSettings and readTranscriptLatestTokens validate configurable thr
   const defaults = normalizeSettings({});
   assert.equal(defaults.cacheKeepAliveMinTokens, 150_000);
   assert.equal(defaults.cacheKeepAliveMaxPings, 3);
+  assert.equal(defaults.cacheKeepAliveMaxSessions, 5);
   assert.equal(defaults.cacheHotCompactMinTokens, 280_000);
+  assert.equal(defaults.cacheHotCompactMaxSessions, 5);
 
   const custom = normalizeSettings({
     cacheKeepAliveMinTokens: 200_000,
     cacheKeepAliveMaxPings: 5,
-    cacheHotCompactMinTokens: 0
+    cacheKeepAliveMaxSessions: 8,
+    cacheHotCompactMinTokens: 0,
+    cacheHotCompactMaxSessions: 120
   });
   assert.equal(custom.cacheKeepAliveMinTokens, 200_000);
   assert.equal(custom.cacheKeepAliveMaxPings, 5);
+  assert.equal(custom.cacheKeepAliveMaxSessions, 8);
   assert.equal(custom.cacheHotCompactMinTokens, 0);
+  assert.equal(custom.cacheHotCompactMaxSessions, 120);
+
+  const customZeroCompact = normalizeSettings({ cacheHotCompactMaxSessions: 0 });
+  assert.equal(customZeroCompact.cacheHotCompactMaxSessions, 0);
 
   const invalid = normalizeSettings({
     cacheKeepAliveMinTokens: 500,
     cacheKeepAliveMaxPings: 99,
-    cacheHotCompactMinTokens: -10
+    cacheKeepAliveMaxSessions: 0,
+    cacheHotCompactMinTokens: -10,
+    cacheHotCompactMaxSessions: -1
   });
   assert.equal(invalid.cacheKeepAliveMinTokens, 150_000);
   assert.equal(invalid.cacheKeepAliveMaxPings, 3);
+  assert.equal(invalid.cacheKeepAliveMaxSessions, 5);
   assert.equal(invalid.cacheHotCompactMinTokens, 280_000);
+  assert.equal(invalid.cacheHotCompactMaxSessions, 5);
 
   const dir = mkdtempSync(join(tmpdir(), 'agy-tx-'));
   try {
@@ -529,41 +546,52 @@ test('normalizeSettings and readTranscriptLatestTokens validate configurable thr
   }
 });
 
-test('calibrateModelCacheTtl learns per-model TTL bidirectionally and ignores non-TTL drops', () => {
+test('calibrateModelCacheTtl learns per-model TTL bidirectionally, caps probabilistic Gemini LRU tails, and filters poisoned/error chains', () => {
   assert.equal(normalizeCacheModelKey('Gemini 4 Neon (XHigh)'), 'gemini-4-neon');
   assert.equal(normalizeCacheModelKey('Orchestrator Gemini 4 Neon Extra High'), 'gemini-4-neon');
   assert.equal(normalizeCacheModelKey('Claude Sonnet 4.6 (Thinking)'), 'claude-sonnet-4-6');
 
   const base = 1_700_000_000_000;
-  // Cross-session Neon warm hit after 12 minutes -> promotes to 15m (900_000ms)
+  // Carbon defaults to 2m (120s) and triggers keep-alive ping at 90s
+  const carbonReq = { id: 'cb1', conversationId: 'cb', model: 'Gemini 4 Carbon (High)', timestampMs: base, inputTokens: 5_000, cacheReadTokens: 195_000 };
+  const carbonObsAt90s = cacheObservation([carbonReq], base + 90_000, 'cb');
+  assert.equal(carbonObsAt90s.assumedWindowMs, 120_000);
+  const carbonEvalAt90s = evaluateCacheKeepAliveState({
+    observation: carbonObsAt90s, contextTokens: 200_000, isForeground: true, isIdle: true,
+    keepAliveEnabled: true, now: base + 90_000
+  });
+  assert.equal(carbonEvalAt90s.stage, 'expiring');
+  assert.equal(carbonEvalAt90s.action, 'ping');
+
+  // Consistent 12m warm hits on Claude 1h tier promote to 15m (900_000ms), ignoring non-TTL drops
   const crossHistory = [
-    { id: 'h1', conversationId: 'old-1', model: 'Gemini 4 Neon (High)', timestampMs: base, inputTokens: 20_000, cacheReadTokens: 0 },
-    { id: 'h2', conversationId: 'old-1', model: 'Gemini 4 Neon (XHigh)', timestampMs: base + 720_000, inputTokens: 2_000, cacheReadTokens: 19_000 },
+    { id: 'h1', conversationId: 'old-1', model: 'Claude Sonnet 4.6', timestampMs: base, inputTokens: 20_000, cacheReadTokens: 0 },
+    { id: 'h2', conversationId: 'old-1', model: 'Claude Sonnet 4.6 (Thinking)', timestampMs: base + 720_000, inputTokens: 2_000, cacheReadTokens: 19_000 },
+    { id: 'h2b', conversationId: 'old-1b', model: 'Claude Sonnet 4.6', timestampMs: base + 800_000, inputTokens: 20_000, cacheReadTokens: 0 },
+    { id: 'h2c', conversationId: 'old-1b', model: 'Claude Sonnet 4.6', timestampMs: base + 1_530_000, inputTokens: 2_000, cacheReadTokens: 19_000 },
     // Compaction + short drop + account switch must NOT tighten TTL
-    { id: 'h3', conversationId: 'old-2', model: 'Gemini 4 Neon (High)', timestampMs: base + 1_000_000, inputTokens: 2_000, cacheReadTokens: 50_000, accountEmail: 'a@test.com' },
-    { id: 'h4', conversationId: 'old-2', model: 'Gemini 4 Neon (High)', timestampMs: base + 1_200_000, inputTokens: 55_000, cacheReadTokens: 0, accountEmail: 'b@test.com' },
-    { id: 'h5', conversationId: 'old-3', model: 'Gemini 4 Neon (High)', timestampMs: base + 2_000_000, inputTokens: 2_000, cacheReadTokens: 50_000 },
-    { id: 'h5c', conversationId: 'old-3', model: 'Gemini 4 Neon (High)', kind: 'compaction', timestampMs: base + 2_100_000, inputTokens: 50_000, cacheReadTokens: 0 },
-    { id: 'h6', conversationId: 'old-3', model: 'Gemini 4 Neon (High)', timestampMs: base + 2_200_000, inputTokens: 20_000, cacheReadTokens: 0 },
-    // Short 45s prefix drop (<120s) must NOT tighten TTL
-    { id: 'h7', conversationId: 'old-4', model: 'Gemini 4 Neon (High)', timestampMs: base + 3_000_000, inputTokens: 2_000, cacheReadTokens: 50_000 },
-    { id: 'h8', conversationId: 'old-4', model: 'Gemini 4 Neon (High)', timestampMs: base + 3_045_000, inputTokens: 52_000, cacheReadTokens: 0 }
+    { id: 'h3', conversationId: 'old-2', model: 'Claude Sonnet 4.6', timestampMs: base + 1_600_000, inputTokens: 2_000, cacheReadTokens: 50_000, accountEmail: 'a@test.com' },
+    { id: 'h4', conversationId: 'old-2', model: 'Claude Sonnet 4.6', timestampMs: base + 1_800_000, inputTokens: 55_000, cacheReadTokens: 0, accountEmail: 'b@test.com' },
+    { id: 'h5', conversationId: 'old-3', model: 'Claude Sonnet 4.6', timestampMs: base + 2_000_000, inputTokens: 2_000, cacheReadTokens: 50_000 },
+    { id: 'h5c', conversationId: 'old-3', model: 'Claude Sonnet 4.6', kind: 'compaction', timestampMs: base + 2_100_000, inputTokens: 50_000, cacheReadTokens: 0 },
+    { id: 'h6', conversationId: 'old-3', model: 'Claude Sonnet 4.6', timestampMs: base + 2_200_000, inputTokens: 20_000, cacheReadTokens: 0 },
+    // Short 45s prefix drop (<60s) must NOT tighten TTL
+    { id: 'h7', conversationId: 'old-4', model: 'Claude Sonnet 4.6', timestampMs: base + 3_000_000, inputTokens: 2_000, cacheReadTokens: 50_000 },
+    { id: 'h8', conversationId: 'old-4', model: 'Claude Sonnet 4.6', timestampMs: base + 3_045_000, inputTokens: 52_000, cacheReadTokens: 0 }
   ];
-  const learned = calibrateModelCacheTtl(crossHistory, 'Gemini 4 Neon (High)');
+  const learned = calibrateModelCacheTtl(crossHistory, 'Claude Sonnet 4.6');
   assert.equal(learned.windowMs, 900_000);
   assert.equal(learned.source, 'learned');
-  assert.equal(learned.warmSamples, 1);
+  assert.equal(learned.warmSamples, 2);
   assert.equal(learned.coldSamples, 0);
 
   // Current session leverages cross-session calibration and scales keep-alive timing to 15m window
-  const activeReq = { id: 'c1', conversationId: 'live-1', model: 'Gemini 4 Neon (XHigh)', timestampMs: base + 5_000_000, inputTokens: 5_000, cacheReadTokens: 195_000 };
+  const activeReq = { id: 'c1', conversationId: 'live-1', model: 'Claude Sonnet 4.6', timestampMs: base + 5_000_000, inputTokens: 5_000, cacheReadTokens: 195_000 };
   const obsAt6m = cacheObservation([activeReq], activeReq.timestampMs + 360_000, 'live-1', crossHistory);
   assert.equal(obsAt6m.assumedWindowMs, 900_000);
   assert.equal(obsAt6m.ttlSource, 'learned');
   assert.equal(obsAt6m.remainingMs, 540_000);
 
-  // Precomputed modelCacheTtls map from telemetry state RPC works without loading full dashboard in UI,
-  // and buildModelCacheTtlMap memoizes the exact same object reference per requests array.
   const ttlMap1 = buildModelCacheTtlMap(crossHistory);
   const ttlMap2 = buildModelCacheTtlMap(crossHistory);
   assert.strictEqual(ttlMap1, ttlMap2);
@@ -587,6 +615,36 @@ test('calibrateModelCacheTtl learns per-model TTL bidirectionally and ignores no
   });
   assert.equal(stateAt13m20s.stage, 'expiring');
   assert.equal(stateAt13m20s.action, 'ping');
+
+  // Probabilistic Gemini LRU: lucky 40m tail hits, reverted-ping artifacts (cacheRead > prevTotal),
+  // and intervening errors never inflate Neon/Carbon past safe survival cliff (4m / 2m)
+  const lruHistory = [
+    // Old >7d stale outage event ignored by 7-day sliding window
+    { id: 'old0', conversationId: 'stale', model: 'Gemini 4 Neon (XHigh)', timestampMs: base - 9 * 86_400_000, inputTokens: 30_000, cacheReadTokens: 0 },
+    { id: 'old1', conversationId: 'stale', model: 'Gemini 4 Neon (XHigh)', timestampMs: base - 9 * 86_400_000 + 70_000, inputTokens: 32_000, cacheReadTokens: 0 },
+    // Intervening error breaks chain (must not treat e1->e3 as 50m warm hit)
+    { id: 'e1', conversationId: 'err-c', model: 'Claude Opus 4.6', timestampMs: base, inputTokens: 40_000, cacheReadTokens: 0 },
+    { id: 'e2', conversationId: 'err-c', model: 'Claude Opus 4.6', timestampMs: base + 2_980_000, inputTokens: 42_000, cacheReadTokens: 0, error: 'stream broken', status: 'error' },
+    { id: 'e3', conversationId: 'err-c', model: 'Claude Opus 4.6', timestampMs: base + 3_000_000, inputTokens: 2_000, cacheReadTokens: 40_000 },
+    // Reverted keep-alive ping artifact (cacheRead > prev.totalIn + 16) ignored
+    { id: 'p1', conversationId: 'ping-c', model: 'Claude Opus 4.6', timestampMs: base + 4_000_000, inputTokens: 40_000, cacheReadTokens: 0 },
+    { id: 'p2', conversationId: 'ping-c', model: 'Claude Opus 4.6', timestampMs: base + 6_400_000, inputTokens: 2_000, cacheReadTokens: 40_800 },
+    // Neon: 5 hits in 3-4m (100%), 3/5 (60% < 88%) in 4-5m, plus lucky 40m tail hits -> stops at 4m (240_000ms)
+    ...Array.from({ length: 5 }, (_, i) => ([
+      { id: `nw3a-${i}`, conversationId: `nw3-${i}`, model: 'Gemini 4 Neon (XHigh)', timestampMs: base + i * 10_000, inputTokens: 30_000, cacheReadTokens: 0 },
+      { id: `nw3b-${i}`, conversationId: `nw3-${i}`, model: 'Gemini 4 Neon (XHigh)', timestampMs: base + i * 10_000 + 200_000, inputTokens: 2_000, cacheReadTokens: 29_000 }
+    ])).flat(),
+    ...Array.from({ length: 5 }, (_, i) => ([
+      { id: `nw4a-${i}`, conversationId: `nw4-${i}`, model: 'Gemini 4 Neon (XHigh)', timestampMs: base + 500_000 + i * 10_000, inputTokens: 30_000, cacheReadTokens: 0 },
+      { id: `nw4b-${i}`, conversationId: `nw4-${i}`, model: 'Gemini 4 Neon (XHigh)', timestampMs: base + 500_000 + i * 10_000 + 260_000, inputTokens: i < 3 ? 2_000 : 32_000, cacheReadTokens: i < 3 ? 29_000 : 0 }
+    ])).flat(),
+    { id: 'tail1', conversationId: 'tail-1', model: 'Gemini 4 Neon (XHigh)', timestampMs: base + 1_000_000, inputTokens: 30_000, cacheReadTokens: 0 },
+    { id: 'tail2', conversationId: 'tail-1', model: 'Gemini 4 Neon (XHigh)', timestampMs: base + 3_400_000, inputTokens: 2_000, cacheReadTokens: 29_000 }
+  ];
+  const lruMap = buildModelCacheTtlMap(lruHistory);
+  assert.equal(lruMap['gemini-4-neon'].windowMs, 240_000);
+  assert.equal(lruMap['gemini-4-neon'].source, 'tightened');
+  assert.equal(lruMap['claude-opus-4-6'], undefined);
 
   // Downward tightening: cold idle expiry at 3m30s (210s) tightens default 5m down to 3m (180_000ms)
   const coldReqs = [
@@ -658,4 +716,52 @@ test('attributeCacheDrop accurately classifies all five drop causes and ignores 
 
   // Hygiene guard: cache.mjs never contains the middle-dot separator (U+00B7)
   assert.equal(readFileSync(new URL('../lib/cache.mjs', import.meta.url), 'utf8').includes('\u00B7'), false);
+});
+
+test('selectActiveCacheSessionPools prioritizes foreground + LRU warm chats and enforces separate keep-alive & compact session caps', () => {
+  assert.equal(KEEPALIVE_MAX_SESSIONS, 5);
+  assert.equal(HOT_COMPACT_MAX_SESSIONS, 5);
+  const now = 1_000_000;
+  const items = [
+    // Cold chat (> window) never steals a slot even with newest timestamp
+    { cid: 'cold-new', contextTokens: 350_000, pingCount: 0, lastTouchAtMs: now - 400_000, assumedWindowMs: 300_000, lastActiveAtMs: now - 1_000 },
+    // Exhausted pings (3/3) frees its keep-alive slot, while staying eligible for compactPool (>=280k)
+    { cid: 'exhausted-big', contextTokens: 320_000, pingCount: 3, lastTouchAtMs: now - 260_000, assumedWindowMs: 300_000, lastActiveAtMs: now - 2_000 },
+    // Warm background chats ordered by lastActiveAtMs (LRU)
+    { cid: 'bg-1', contextTokens: 200_000, pingCount: 1, lastTouchAtMs: now - 100_000, assumedWindowMs: 300_000, lastActiveAtMs: now - 10_000 },
+    { cid: 'bg-2', contextTokens: 300_000, pingCount: 0, lastTouchAtMs: now - 100_000, assumedWindowMs: 300_000, lastActiveAtMs: now - 20_000 },
+    { cid: 'bg-3', contextTokens: 310_000, pingCount: 0, lastTouchAtMs: now - 100_000, assumedWindowMs: 300_000, lastActiveAtMs: now - 30_000 },
+    // Foreground chat always wins slot #1 even if older lastActiveAtMs
+    { cid: 'fg-main', contextTokens: 180_000, pingCount: 0, lastTouchAtMs: now - 260_000, assumedWindowMs: 300_000, lastActiveAtMs: now - 90_000, isForeground: true }
+  ];
+
+  const capped2 = selectActiveCacheSessionPools(items, { maxKeepAliveSessions: 2, maxCompactSessions: 2, now });
+  assert.deepEqual([...capped2.keepAlivePool], ['fg-main', 'bg-1']);
+  assert.deepEqual([...capped2.compactPool], ['exhausted-big']);
+
+  const fgOnly = selectActiveCacheSessionPools(items, { maxKeepAliveSessions: 1, maxCompactSessions: 1, now });
+  assert.deepEqual([...fgOnly.keepAlivePool], ['fg-main']);
+  assert.deepEqual([...fgOnly.compactPool], []);
+
+  const compactOff = selectActiveCacheSessionPools(items, { maxKeepAliveSessions: 5, maxCompactSessions: 0, now });
+  assert.equal(compactOff.keepAlivePool.size, 4);
+  assert.equal(compactOff.compactPool.size, 0);
+
+  const uncappedCompact = selectActiveCacheSessionPools(items, { maxKeepAliveSessions: 5, maxCompactSessions: 100, now });
+  assert.equal(uncappedCompact.compactLimit, 100);
+  assert.equal(uncappedCompact.compactPool.size, 3);
+
+  // Background session in pool triggers ping even when isForeground === false
+  const bgObs = { lastRequestAtMs: now - 260_000, assumedWindowMs: 300_000, remainingMs: 40_000 };
+  const bgState = evaluateCacheKeepAliveState({
+    observation: bgObs, contextTokens: 200_000, isForeground: false,
+    inKeepAlivePool: true, inCompactPool: false, isIdle: true, keepAliveEnabled: true, now
+  });
+  assert.equal(bgState.action, 'ping');
+
+  const outOfPoolState = evaluateCacheKeepAliveState({
+    observation: bgObs, contextTokens: 200_000, isForeground: false,
+    inKeepAlivePool: false, inCompactPool: false, isIdle: true, keepAliveEnabled: true, now
+  });
+  assert.equal(outOfPoolState.action, 'none');
 });
