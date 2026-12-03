@@ -141,6 +141,7 @@ export function createSshTabsStore({ filePath }) {
         host,
         configFile: typeof item?.configFile === 'string' ? item.configFile.trim() : '',
         pinned: Boolean(item?.pinned),
+        ...(item?.ignoreAccount ? { ignoreAccount: true } : {}),
         updatedAtMs: Number(item?.updatedAtMs) || Date.now()
       });
     }
@@ -157,7 +158,7 @@ export function createSshTabsStore({ filePath }) {
     return clean;
   }
 
-  function upsert(host, { configFile, pinned } = {}) {
+  function upsert(host, { configFile, pinned, ignoreAccount } = {}) {
     const cleanHost = String(host || '').trim();
     if (!cleanHost) return list();
     const cur = list();
@@ -167,6 +168,7 @@ export function createSshTabsStore({ filePath }) {
         ...cur[idx],
         ...(typeof configFile === 'string' && configFile ? { configFile: configFile.trim() } : {}),
         ...(typeof pinned === 'boolean' ? { pinned } : {}),
+        ...(typeof ignoreAccount === 'boolean' ? { ignoreAccount } : {}),
         updatedAtMs: Date.now()
       };
     } else {
@@ -174,6 +176,7 @@ export function createSshTabsStore({ filePath }) {
         host: cleanHost,
         configFile: typeof configFile === 'string' ? configFile.trim() : '',
         pinned: Boolean(pinned),
+        ...(ignoreAccount ? { ignoreAccount: true } : {}),
         updatedAtMs: Date.now()
       });
     }
@@ -209,9 +212,29 @@ export function createWindowRelay({
   const connectingHosts = new Set();
   const closedUnpinnedHosts = new Set();
   const upgradingHosts = new Set();
+  const serverVersions = new Map(); // host -> newest running remote hub server version
+  const maxVersions = new Map(); // host -> Antigravity Max version installed on the server
+  const emails = new Map(); // targetId -> signed-in Google account shown by that window
+  let emailsCheckedAt = 0;
 
   function getHubList() {
     return typeof hubWindows?.list === 'function' ? hubWindows.list() : [];
+  }
+
+  // Each window's page reports the account its own language server is signed in to.
+  async function refreshAccounts() {
+    if (Date.now() - emailsCheckedAt < 4000) return;
+    emailsCheckedAt = Date.now();
+    let changed = false;
+    const windows = getHubList();
+    await Promise.all(windows.map(async win => {
+      const email = await hubWindows.evalIn(win.targetId, 'globalThis.__agyNativeAdapter?.capabilities?.()?.email||""', { timeout: 1500 }).catch(() => '');
+      const next = typeof email === 'string' ? email.trim().toLowerCase() : '';
+      if ((emails.get(win.targetId) || '') !== next) changed = true;
+      emails.set(win.targetId, next);
+    }));
+    for (const id of emails.keys()) if (!windows.some(win => win.targetId === id)) emails.delete(id);
+    if (changed) broadcastRefresh();
   }
 
   function findLocalWindow(list = getHubList()) {
@@ -287,18 +310,6 @@ export function createWindowRelay({
     return false;
   }
 
-  async function minimizeWindow(targetId, sourceBounds) {
-    if (!targetId || sourceBounds?.windowState === 'fullscreen') return;
-    try {
-      const info = await hubWindows.cdpSend(targetId, 'Browser.getWindowForTarget', { targetId });
-      if (Number.isInteger(info?.windowId)) {
-        await hubWindows.cdpSend(targetId, 'Browser.setWindowBounds', { windowId: info.windowId, bounds: { windowState: 'minimized' } });
-        return;
-      }
-    } catch {}
-    await hubWindows.evalIn(targetId, 'globalThis.electronNative?.minimize?.()').catch(() => {});
-  }
-
   function buildTabsSnapshot(callerHost = '') {
     const windows = getHubList();
     const openHosts = new Set(windows.map(w => w.sshHost).filter(Boolean));
@@ -323,13 +334,20 @@ export function createWindowRelay({
       }
     }
 
-    const tabs = visibleSaved.map(t => ({
-      host: t.host,
-      configFile: t.configFile || '',
-      pinned: Boolean(t.pinned),
-      open: openHosts.has(t.host),
-      connecting: connectingHosts.has(t.host)
-    }));
+    const tabs = visibleSaved.map(t => {
+      const win = findHostWindow(t.host, windows);
+      return {
+        host: t.host,
+        configFile: t.configFile || '',
+        pinned: Boolean(t.pinned),
+        open: openHosts.has(t.host),
+        connecting: connectingHosts.has(t.host),
+        ignoreAccount: Boolean(t.ignoreAccount),
+        email: (win && emails.get(win.targetId)) || '',
+        serverVersion: serverVersions.get(t.host) || '',
+        maxVersion: maxVersions.get(t.host) || ''
+      };
+    });
 
     const configHosts = listLocalSshConfigHosts({ home });
     const recentHosts = readRecentAppSshHosts(userDataDir);
@@ -355,10 +373,13 @@ export function createWindowRelay({
       });
     }
 
+    void refreshAccounts().catch(() => {});
+    const localWin = findLocalWindow(windows);
     return {
       ok: true,
       currentHost: callerHost || '',
-      localOpen: Boolean(findLocalWindow(windows)),
+      localOpen: Boolean(localWin),
+      localEmail: (localWin && emails.get(localWin.targetId)) || '',
       tabs,
       availableHosts: [...candidateMap.values()]
     };
@@ -411,9 +432,6 @@ export function createWindowRelay({
         await hubWindows.cdpSend(localWin.targetId, 'Page.bringToFront').catch(() => {});
       }
       if (!localWin) throw Error('未找到本机窗口');
-      if (sourceTargetId && localWin.targetId !== sourceTargetId) {
-        await minimizeWindow(sourceTargetId, sourceBounds);
-      }
       broadcastRefresh();
       return { ok: true, host: '' };
     }
@@ -435,9 +453,6 @@ export function createWindowRelay({
         ).catch(() => {});
       }
       await hubWindows.cdpSend(destWin.targetId, 'Page.bringToFront').catch(() => {});
-      if (sourceTargetId && sourceTargetId !== destWin.targetId) {
-        await minimizeWindow(sourceTargetId, sourceBounds);
-      }
       broadcastRefresh();
       return { ok: true, host: destHost, reused: true };
     }
@@ -468,9 +483,6 @@ export function createWindowRelay({
       if (!destWin) throw Error('远端窗口仍在加载，请从顶栏再次选择该服务器');
       await applyWindowBounds(destWin.targetId, sourceBounds);
       await hubWindows.cdpSend(destWin.targetId, 'Page.bringToFront').catch(() => {});
-      if (sourceTargetId && sourceTargetId !== destWin.targetId) {
-        await minimizeWindow(sourceTargetId, sourceBounds);
-      }
       return { ok: true, host: destHost, reused: false };
     } finally {
       connectingHosts.delete(destHost);
@@ -535,7 +547,31 @@ export function createWindowRelay({
     const target = findHostWindow(validateDestination(host));
     if (!target || target.sshKind !== 'ssh' || target.targetId !== targetId || !syncRemote) return;
     const nativeHost = await hubWindows.evalIn(targetId, 'globalThis.sshRemote?.getState?.().then(state => state.currentHost)');
-    if (nativeHost === host) await syncRemote(host);
+    if (nativeHost !== host) return;
+    const status = await syncRemote(host);
+    const newest = (Array.isArray(status?.serverVersions) ? status.serverVersions : [])
+      .filter(v => typeof v === 'string' && /^\d+(\.\d+)+$/.test(v))
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
+    if (newest) serverVersions.set(host, newest); else serverVersions.delete(host);
+    if (typeof status?.version === 'string' && status.version) maxVersions.set(host, status.version); else maxVersions.delete(host);
+    broadcastRefresh();
+  }
+
+  async function relogin(host) {
+    const target = findHostWindow(validateDestination(host));
+    if (!target) throw Error('请先连接此 SSH 服务器');
+    await hubWindows.cdpSend(target.targetId, 'Page.bringToFront').catch(() => {});
+    // Native sign-in inside that window: the remote language server keeps its own credentials.
+    await hubWindows.evalIn(target.targetId, 'globalThis.__agyNativeAdapter?.startAccountLogin?.()', { awaitPromise: false });
+    emailsCheckedAt = 0;
+    return { ok: true };
+  }
+
+  function ignoreAccount(host, ignore = true) {
+    const targetHost = validateDestination(host);
+    tabsStore.upsert(targetHost, { ignoreAccount: Boolean(ignore) });
+    broadcastRefresh();
+    return { ok: true };
   }
 
   async function upgrade(host) {
@@ -577,7 +613,6 @@ export function createWindowRelay({
       if (!reopened) throw Error('远端服务未重新连接，请从本机再次打开该服务器');
       if (bounds) await applyWindowBounds(reopened.targetId, bounds);
       try { await hubWindows.cdpSend(reopened.targetId, 'Page.bringToFront'); } catch {}
-      await minimizeWindow(local.targetId, bounds);
       const result = { ok: true, version };
       void hubWindows.evalIn(reopened.targetId, `globalThis.__agySshTabsUpgradeResult?.(${JSON.stringify(result)})`).catch(() => {});
       return result;
@@ -598,6 +633,8 @@ export function createWindowRelay({
     closeTab,
     pinTab,
     provision,
+    relogin,
+    ignoreAccount,
     upgrade,
     broadcastRefresh
   };

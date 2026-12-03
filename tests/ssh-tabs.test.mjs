@@ -67,7 +67,7 @@ test('parseSshConfigHosts and readRecentAppSshHosts extract concrete SSH hosts c
   }
 });
 
-test('window relay aligns target window bounds, switches in-place, minimizes old window, and keeps remote running on close', async () => {
+test('window relay aligns target window bounds, switches in place without minimizing any window, and keeps remote running on close', async () => {
   const f = makeTempFixture();
   try {
     writeFileSync(join(f.home, '.ssh', 'config'), 'Host autodl-4090\n  HostName 1.2.3.4\n  User root\n  Port 2222\n');
@@ -131,18 +131,20 @@ test('window relay aligns target window bounds, switches in-place, minimizes old
     assert.equal(snap1.tabs[0].host, 'autodl-4090');
     assert.equal(snap1.tabs[0].open, true);
 
-    // 2. Switching from Local -> existing autodl-4090 snaps bounds to {120, 70, 1440, 900}, unminimizes autodl, minimizes Local
+    // 2. Switching from Local -> existing autodl-4090 snaps bounds to {120, 70, 1440, 900}, restores autodl, and leaves Local as is
     const sw1 = await relay.switchTo({ sourceTargetId: 'win-local', callerHost: '', targetHost: 'autodl-4090' });
     assert.equal(sw1.reused, true);
     assert.deepEqual(windows.get('win-autodl').bounds, { left: 120, top: 70, width: 1440, height: 900, windowState: 'normal' });
-    assert.equal(windows.get('win-local').bounds.windowState, 'minimized');
+    assert.equal(windows.get('win-local').bounds.windowState, 'normal');
 
-    // 3. Switching from autodl-4090 -> brand-new seeta-a100 connects via Local window, aligns bounds, and minimizes autodl-4090
+    // 3. Switching from autodl-4090 -> brand-new seeta-a100 connects via Local window and aligns bounds; autodl-4090 stays put
     windows.get('win-autodl').bounds = { left: 180, top: 90, width: 1500, height: 920, windowState: 'normal' };
     const sw2 = await relay.switchTo({ sourceTargetId: 'win-autodl', callerHost: 'autodl-4090', targetHost: 'seeta-a100' });
     assert.equal(sw2.reused, false);
     assert.deepEqual(windows.get('win-seeta').bounds, { left: 180, top: 90, width: 1500, height: 920, windowState: 'normal' });
-    assert.equal(windows.get('win-autodl').bounds.windowState, 'minimized');
+    assert.equal(windows.get('win-autodl').bounds.windowState, 'normal');
+    // Switching only raises the target: no window is ever minimized, so tiled side-by-side windows stay tiled.
+    assert.equal(events.some(e => e.params?.bounds?.windowState === 'minimized' || e.expr?.includes('minimize')), false);
 
     // 4. Pin seeta-a100, then close only its local window (keepPinnedTab=true): window closes, remote never receives stopServer, tab stays pinned!
     relay.pinTab('seeta-a100', true);
@@ -168,6 +170,78 @@ test('window relay aligns target window bounds, switches in-place, minimizes old
   }
 });
 
+test('server tabs report each window\'s signed-in account, the running server version, and remembered account ignores', async () => {
+  const f = makeTempFixture();
+  try {
+    const accounts = { local: 'Me@Example.com', remote: 'other@example.com' };
+    const hubWindows = {
+      list: () => [
+        { targetId: 'local', sshHost: '', sshKind: 'local' },
+        { targetId: 'remote', sshHost: 'gpu-box', sshKind: 'ssh' }
+      ],
+      evalIn: async (targetId, expr) => {
+        if (expr.includes('capabilities')) return accounts[targetId];
+        if (expr.includes('getState')) return 'gpu-box';
+        return null;
+      },
+      cdpSend: async () => ({})
+    };
+    const tabsStore = createSshTabsStore({ filePath: f.tabsFile });
+    const relay = createWindowRelay({
+      hubWindows, tabsStore, validateDestination: validateSshDestination, home: f.home, userDataDir: f.userDataDir,
+      syncRemote: async () => ({ version: '1.4.6', enabled: true, serverVersions: ['2.35.1', '2.36.0', 'bogus'] })
+    });
+    relay.snapshot('');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await relay.provision('gpu-box', 'remote');
+    const snap = relay.snapshot('');
+    assert.equal(snap.localEmail, 'me@example.com');
+    const tab = snap.tabs.find(t => t.host === 'gpu-box');
+    assert.equal(tab.email, 'other@example.com');
+    assert.equal(tab.serverVersion, '2.36.0');
+    assert.equal(tab.maxVersion, '1.4.6');
+    assert.equal(tab.ignoreAccount, false);
+
+    relay.ignoreAccount('gpu-box', true);
+    assert.equal(relay.snapshot('').tabs.find(t => t.host === 'gpu-box').ignoreAccount, true);
+    relay.ignoreAccount('gpu-box', false);
+    assert.equal(relay.snapshot('').tabs.find(t => t.host === 'gpu-box').ignoreAccount, false);
+  } finally {
+    f.clean();
+  }
+});
+
+test('remote Max sync pushes local settings only when the server differs, and reports server versions', async () => {
+  const calls = [];
+  let remoteSettings = { language: 'en', efficientIO: false };
+  const install = createRemoteMaxInstaller({
+    targetOf: () => ({ host: 'user@host', port: '' }),
+    configOf: () => ({ configFile: '' }),
+    installedBundle: () => ({ version: '1.4.6', bytes: Buffer.from('x') }),
+    latestBundle: async () => null,
+    compareVersions,
+    execute(_exe, args) {
+      const parts = args.at(-1).split(' ');
+      const mode = parts[parts.length - 3];
+      const payload = JSON.parse(Buffer.from(parts.at(-1).slice(1, -1), 'base64').toString('utf8'));
+      calls.push({ mode, payload });
+      if (mode === 'settings') remoteSettings = { ...remoteSettings, ...payload.settings };
+      const settings = Object.fromEntries((payload.keys || []).filter(k => k in remoteSettings).map(k => [k, remoteSettings[k]]));
+      const out = Promise.resolve({ stdout: 'AGY_MAX_REMOTE=' + JSON.stringify({ version: '1.4.6', enabled: true, serverVersions: ['2.35.1'], settings }) + '\n' });
+      out.child = { stdin: { on() {}, end() {} } };
+      return out;
+    }
+  });
+  const local = { language: 'zh-CN', efficientIO: true, newerKeyUnknownRemotely: 1 };
+  const first = await install('h', { settings: local });
+  assert.deepEqual(calls.map(c => c.mode), ['status', 'settings']);
+  assert.deepEqual(calls[1].payload.settings, local);
+  assert.deepEqual(first.serverVersions, ['2.35.1']);
+  calls.length = 0;
+  await install('h', { settings: local });
+  assert.deepEqual(calls.map(c => c.mode), ['status'], 'no push when the server already matches; unknown keys are ignored');
+});
+
 test('SSH Max install uses the connected SSH config, fills missing installs once, and upgrades without downgrading', async () => {
   let version = '';
   let enabled = false;
@@ -191,7 +265,7 @@ test('SSH Max install uses the connected SSH config, fills missing installs once
         end(bytes) {
           if (bytes) {
             writes.push(bytes);
-            version = /'1\.4\.7'$/.test(command) ? '1.4.7' : '1.4.6';
+            version = /'1\.4\.7' '[^']*'$/.test(command) ? '1.4.7' : '1.4.6';
             enabled = true;
           }
           input.resolve();
