@@ -1688,7 +1688,7 @@ test('ComposerGoalBar renders floating pill with checklist progress and expands 
 
   let savedPayloads = [];
   let goalState = {
-    text: '重构配额模块并补齐测试',
+    text: '[Pasted text #2 +40 lines] 重构配额模块并补齐测试',
     status: 'active',
     startedAtMs: Date.now() - 85000,
     updatedAtMs: Date.now() - 10000,
@@ -1765,6 +1765,7 @@ test('ComposerGoalBar renders floating pill with checklist progress and expands 
   const checkChip = findByTestId(pillTree, 'agy-goal-checklist-chip');
   assert.ok(checkChip);
   assert.equal(checkChip.children[0], '✓ 1/2');
+  assert.equal(findByTestId(pillTree, 'agy-goal-bar-text').children[0], '【粘贴的文本 #2 · 40 行】 重构配额模块并补齐测试');
 
   // Clicking edit button expands GoalInlineDeck directly inside the goal-bar slot (zero document.body drawer)
   stateSlots = [];
@@ -1773,7 +1774,7 @@ test('ComposerGoalBar renders floating pill with checklist progress and expands 
   const deckTree = evalTree(renderedByMount.get(goalMount));
   assert.equal(deckTree.props['data-testid'], 'agy-goal-editor');
   assert.ok(deckTree.props.className.includes('agy-goal-deck'));
-  assert.ok(findByTestId(deckTree, 'agy-goal-textarea'));
+  assert.equal(findByTestId(deckTree, 'agy-goal-textarea').props.value, '【粘贴的文本 #2 · 40 行】 重构配额模块并补齐测试');
   assert.ok(findByTestId(deckTree, 'agy-goal-checklist'));
   assert.ok(findByTestId(deckTree, 'agy-goal-guardrails'));
   assert.ok(findByTestId(deckTree, 'agy-goal-clear-btn'));
@@ -1791,6 +1792,7 @@ test('ComposerGoalBar renders floating pill with checklist progress and expands 
   await new Promise(r => setTimeout(r, 30));
 
   assert.equal(savedPayloads.length, 1);
+  assert.equal(savedPayloads[0].text, '[Pasted text #2 +40 lines] 重构配额模块并补齐测试');
   assert.equal(savedPayloads[0].checklist.length, 3);
   assert.equal(savedPayloads[0].checklist[2].text, '检查无多余文件改动');
   assert.deepEqual(savedPayloads[0].guardrails, ['run_tests', 'minimal_diff']);

@@ -150,6 +150,25 @@ test('master switch restores renamed native hooks and reuses saved enhancements 
   adapter.dispose();assert.equal(context.renamedResolve,nativeResolve);assert.equal(context.renamedSegment,nativeSegment);
 });
 
+test('/goal with long pastes keeps the paste refs, not chip ids or pasted bodies',async()=>{
+  const service={forkConversation(){},sendUserCascadeMessage:payload=>payload};
+  const element={'__reactFiber$fixture':{tag:10,type:{},memoizedProps:{value:service},return:null}};
+  const built='/goal [Pasted text #1 +2 lines] 写好代码\n\n---\n[Pasted text #1 +2 lines]\n第一行\n第二行';
+  const context=vm.createContext({document:{querySelector:()=>element,querySelectorAll:()=>[]},I:{},tc:(_,value)=>structuredClone(value),Wb:(_,value)=>value,
+    __agyLongPaste:{prepareOutgoingPayload:payload=>({build:async()=>({...payload,items:[{chunk:{case:'text',value:built}}]}),commit(){},recover(){}})}});
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js',import.meta.url),'utf8'),context);
+  const adapter=context.__agyNativeAdapter;
+  const detected=[];adapter.onGoalDetected((_,goal)=>detected.push(goal.text));
+  adapter.setGoalBar(true);
+  // Before the paste build a chip is still its bare id in the text.
+  const sent=await service.sendUserCascadeMessage({cascadeId:'conv-paste',items:[{chunk:{case:'text',value:'/goal 3f2a9c1e-0000-4000-8000-000000000001 写好代码'}}]});
+  assert.deepEqual(detected,['[Pasted text #1 +2 lines] 写好代码']);
+  const goalPrompt=sent.cascadeConfig.plannerConfig.promptSectionCustomizationConfig.appendPromptSections.find(p=>p.title==='powertools_active_goal')?.content||'';
+  assert.ok(goalPrompt.includes('<GOAL>\n[Pasted text #1 +2 lines] 写好代码'));
+  assert.ok(goalPrompt.includes('pasted in full')&&!goalPrompt.includes('第一行'));
+  adapter.dispose();
+});
+
 test('native fork inherits history via ForkConversation without sending a model prompt', async () => {
   const calls = [];
   const service = { async getCascadeTrajectory() { return { trajectory: { steps: [{metadata:{index:42},step:{case:'plannerResponse'}},{metadata:{index:43},step:{case:'systemMessage'}},{metadata:{index:44},step:{case:'userInput'}}] } }; }, async forkConversation(request) { calls.push(request); return { newCascadeId: 'new-id', newProjectId: 'project-id', forkedAtStepIndex: 183, warnings: [] }; } };
