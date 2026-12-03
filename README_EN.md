@@ -14,7 +14,7 @@
   </p>
   <!-- plugin-badges:end -->
   <p>
-    <a href="README.md">简体中文</a> |
+    <a href="README.md">Chinese (zh-CN)</a> |
     <strong>English</strong>
   </p>
   <p>
@@ -29,7 +29,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/images/hero-workspace.png" alt="Antigravity Max workspace" width="100%" />
+  <img src="docs/images/en/hero-workspace.png" alt="Antigravity Max workspace" width="100%" />
 </p>
 
 > **Vision &amp; Open-Source Credits**: `Antigravity Max` is independently maintained as an all-in-one batteries-included workbench for Antigravity 2.0. Its debugging attachment and telemetry foundation are derived from [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) (MIT), its optical themes and workbench UX draw inspiration from [RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism), and it ships with [INK-Q/agy-fast](https://github.com/INK-Q/agy-fast) (MIT) enabled out of the box with a one-click toggle to turn it off anytime. See [Credits &amp; Open-Source Origins](#credits--open-source-origins) below.
@@ -74,11 +74,11 @@ On top of these foundations, `Antigravity Max` adds an **under-card Git &amp; te
   </tr>
   <tr>
     <td>
-      <img src="docs/images/card-composer.png" alt="Context window and speed stats" width="100%" />
+      <img src="docs/images/en/card-composer.png" alt="Context window and speed stats" width="100%" />
       <p>Check the Git status pill, context usage ring (or liquid vial), cache reuse, and generation speed in the clean under-card composer strip.</p>
     </td>
     <td>
-      <img src="docs/images/card-overview-panel.png" alt="Overview task progress and quota" width="100%" />
+      <img src="docs/images/en/card-overview-panel.png" alt="Overview task progress and quota" width="100%" />
       <p>Track live execution steps, per-step durations, and remaining model quotas in the right Overview panel; click headers to collapse.</p>
     </td>
   </tr>
@@ -88,11 +88,11 @@ On top of these foundations, `Antigravity Max` adds an **under-card Git &amp; te
   </tr>
   <tr>
     <td>
-      <img src="docs/images/card-dashboard-light.png" alt="Usage overview in light theme" width="100%" />
+      <img src="docs/images/en/card-dashboard-light.png" alt="Usage overview in light theme" width="100%" />
       <p>Defaults to the current weekly quota cycle, displaying request counts, tokens, cache hit rate, estimated cost, a 53-week heatmap, and model health.</p>
     </td>
     <td>
-      <img src="docs/images/card-dashboard-dark.png" alt="Usage overview in dark theme" width="100%" />
+      <img src="docs/images/en/card-dashboard-dark.png" alt="Usage overview in dark theme" width="100%" />
       <p>Follows light and dark themes, comparing token share, cost share, cache hit rate, and generation speed across models.</p>
     </td>
   </tr>
@@ -102,11 +102,11 @@ On top of these foundations, `Antigravity Max` adds an **under-card Git &amp; te
   </tr>
   <tr>
     <td>
-      <img src="docs/images/card-requests.png" alt="Request events and cache anomalies" width="100%" />
+      <img src="docs/images/en/card-requests.png" alt="Request events and cache anomalies" width="100%" />
       <p>Filter requests by account, model, conversation, and status, and flag short-interval cache drops while ignoring cold starts and compactions.</p>
     </td>
     <td>
-      <img src="docs/images/card-accounts.png" alt="Multi-account switching and quota management" width="100%" />
+      <img src="docs/images/en/card-accounts.png" alt="Multi-account switching and quota management" width="100%" />
       <p>With the Multi-Account Switcher module installed, store and switch multiple Google accounts locally via OS native keyrings, with 5-hour and weekly quota views in one place.</p>
     </td>
   </tr>
@@ -116,11 +116,11 @@ On top of these foundations, `Antigravity Max` adds an **under-card Git &amp; te
   </tr>
   <tr>
     <td>
-      <img src="docs/images/card-settings.png" alt="Language and display settings" width="100%" />
+      <img src="docs/images/en/card-settings.png" alt="Language and display settings" width="100%" />
       <p>Switch display languages live and filter settings by category; with the Interface &amp; Optics module installed, add scene presets, optical palettes, and user bubble tints.</p>
     </td>
     <td>
-      <img src="docs/images/card-proxy.png" alt="No-TUN application proxy settings" width="100%" />
+      <img src="docs/images/en/card-proxy.png" alt="No-TUN application proxy settings" width="100%" />
       <p>With the Standalone Proxy module installed, route only Antigravity through HTTP or SOCKS5 with built-in connectivity checks and Force HTTP/1.1.</p>
     </td>
   </tr>
@@ -141,7 +141,7 @@ Six modules are installed by default. The three optional modules are Interface &
 
 ### Default modules
 
-- **Telemetry & Quota: context, dual-ring quota, speed sparkline, and local usage dashboard**: Shows an inline Codex-style 5h / weekly quota ring (including a dual-ring mode) and wavy breakdown popover next to the model selector, plus a live context ring (cache reuse, compaction count, Orchestrator per-model bars) and speed dial (decode-phase `tok/s`, 14-request speed sparkline, TTFT, model/tool time, and estimated cost with `万 / 亿` Chinese units, live CNY `¥` exchange rate conversion, and `CHECKPOINT` compaction token accounting) below the composer; parses native `update_steps` checklists in the right Overview panel; and opens a 53-week heatmap, per-request log, cache anomaly alerts, error copy, and quota estimates under **Plugins -> Antigravity Max**.
+- **Telemetry & Quota: context, dual-ring quota, speed sparkline, and local usage dashboard**: Shows an inline Codex-style 5h / weekly quota ring (including a dual-ring mode) and wavy breakdown popover next to the model selector, plus a live context ring (cache reuse, compaction count, Orchestrator per-model bars) and speed dial (decode-phase `tok/s`, 14-request speed sparkline, TTFT, model/tool time, and estimated cost with localized compact token units, live multi-currency exchange rate conversion, and `CHECKPOINT` compaction token accounting) below the composer; parses native `update_steps` checklists in the right Overview panel; and opens a 53-week heatmap, per-request log, cache anomaly alerts, error copy, and quota estimates under **Plugins -> Antigravity Max**.
 - **Chat Flow: branch, edit, move, PowerSlider, and AI Assist**: Fork full-history sessions (including subagent chats), revise sent messages in place, drag sidebar conversations between projects or drop one onto the composer to insert a native `@` mention, fold or detach `/btw` side questions, and choose between previewable inline chips, private `pasted-N.txt` attachments, and regular pasting for long text, and locally convert attached Word / Excel / PPT / large PDF / CSV files into structured Markdown or lossless on-disk spill indexes (preserving original files, full Markdown, per-sheet CSVs, and embedded images) to prevent oversized payload disconnects; includes a 1:1 Codex two-stage spring-physics PowerSlider with per-model effort memory, streaming/bilingual thinking translation, batched step and command summary translation, and empty-composer ghost-text intent prediction (`Tab` to accept, powered by free Google/Edge Translate or custom OpenAI / Responses / Anthropic / Gemini providers stored in the OS keychain), alongside full Markdown export, `/goal` bar, `[Image #N]` inline image chips, narrow-window Overview pinning, code-block folding, inline step diffs, pragmatic coding mode, and `/code-review`.
 - **Workspace & Navigation: Codex-style workflow suite**: Millisecond full-text search across local and SSH transcripts (`Cmd+Opt+F` / `Ctrl+Alt+F` jumping straight to matched turns with one-click code/command copy), an active-sessions bell next to the titlebar conversation picker with a persisted sidebar `Priority` running/unread list, one-click archived chats manager, project pinning, and a non-locking composer Git status &amp; read-only Unified Diff pill (`+X / -Y`).
 - **Workspace & Navigation: native Side Panel File Tree and external editor jump**: Integrates a **File Tree** entry and persistent tab right inside Antigravity's native right Side Panel (filter project files, preview code / images / `.ipynb` notebooks, edit text files in place and save with `Cmd+S`, or pick and mount recent folders when no workspace is linked); right-click file links or File Tree rows to attach to chat, jump to exact `line:col` anchors in `Cursor` / `VS Code` / `Windsurf` / `Zed` / `Kiro` (falling back to the system text editor when none is installed), reveal in folder, or copy paths (including Windows LAN NAS / SMB shares).
@@ -253,7 +253,7 @@ Every setting applies live in **Antigravity Max -> Settings** and saves automati
 - **Inline dual-ring composer quota & wavy quota popover**: Shows a Codex-style quota ring right next to the model selector (Auto, 5h, Weekly, or concentric 5h + Weekly dual-ring mode) with reset countdown tooltips and an animated wavy per-group quota breakdown popover on click.
 - **Auto-attach long pasted text as native `pasted-N.txt`**: Plain-text pastes above the configurable threshold (1,000–8,000 chars) become native `pasted-N.txt` attachments stored only in the conversation's private folder; falls back to normal paste over 1 MB, with 5+ attachments, for file/image clipboards, or in native SSH windows, and re-inserts your text if attaching fails.
 - **Drag sidebar conversations into the composer & voice button fixes** (thanks @andrew05060414, PR #30 & PR #31): Drop a conversation onto the composer to insert a native `@` mention (falling back to `[Title](conversation://…)` without touching your draft); with "Restyle composer card" on, voice-mode buttons no longer deform and the light-mode dictation highlight stays visible.
-- **Richer telemetry, currency/units, and `update_steps` progress**: Added a 14-request throughput sparkline with single-line hover readout in session stats; added Chinese `万 / 亿` token units and live CNY `¥` cost conversion (refreshed daily, 6.7 fallback); counted `CHECKPOINT` compaction LLM calls as usage without dragging down decode speed; kept non-streamed replies from inflating `tok/s` and peak speed; and parsed the planner's native `update_steps` checklist in Overview progress.
+- **Richer telemetry, currency/units, and `update_steps` progress**: Added a 14-request throughput sparkline with single-line hover readout in session stats; added localized compact token units and live CNY cost conversion (refreshed daily, 6.7 fallback); counted `CHECKPOINT` compaction LLM calls as usage without dragging down decode speed; kept non-streamed replies from inflating `tok/s` and peak speed; and parsed the planner's native `update_steps` checklist in Overview progress.
 - **Workbench, Priority, and Settings ergonomics**: Added narrow-window Overview pinning (`pinOverview`) and a header pin button; stopped blank new chats from auto-opening the right sidebar; preserved expanded File Tree folders when switching chats in the same workspace; cleared `/btw` running latches, tracked split-pane views, and marked Priority rows read on click; cached `/btw` annotations by mtime and kept failed drag-move saves from leaking into later saves; stopped localization from rewriting conversation titles (such as "Details for x.md"); and added live settings search (including custom providers and model assignment) plus a two-step Reset confirmation guard.
 - **Module, updater, proxy, launcher, and SSH hardening**: Isolated each module's client script so one broken module cannot take down the UI; backed up and restored modules on failed swaps (retrying Windows locks), left removed modules alone when the manifest is unreadable, enforced the 16 MB cap while streaming, and gated modules by `coreRange`; module "Also delete" and full CLI uninstall now purge module data files plus OS-keychain account backups, SSH passwords, and AI provider keys (keeping index records if keychain deletion fails); detected legacy Optics users who only changed corner radius or frame rate; fell back to `releases.atom` when the GitHub API rate-limits; routed AI providers, translation, and pricing fetches through a built-in HTTP CONNECT / SOCKS5 tunnel; added `postUpdateMode` (`prompt` / `auto` / `silent`), auto-canceled the relaunch dialog once CDP connects, and protected custom launchers; retried SSH drops only before remote command start, blocked unknown local tools carrying out-of-project paths, and opened SSH file links ending in `:line[:col]`.
 - **Upgrade note**: This release updates scripts injected into the client. After upgrading, fully quit Antigravity (`⌘Q` on macOS) and reopen it.
