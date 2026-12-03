@@ -82,6 +82,50 @@ test('workbench-resource patches /main.js menu serializer, Appearance seeds, and
   assert.equal(fallbackCalls.some(c => c.method === 'Fetch.continueRequest' && c.params.requestId === 'req-2'), true);
 });
 
+test('opens the Max inspector in the native pane when the sidebar starts closed', () => {
+  const actions = [];
+  const reduxState = { sidePanel: {}, sidePanelV2: {} };
+  const store = { getState: () => reduxState, dispatch: action => actions.push(action) };
+  let visibleSlot = false;
+  const config = { uiConfig: { views: [{ entrypoint: 3, path: '/sidebar' }, { entrypoint: 1, path: '/', title: 'Antigravity Max' }] } };
+  const ext = {
+    provider: { getState: () => [{ sidecarId: 'agy-max/inspector', baseUrl: 'http://127.0.0.1:5000', config }] },
+    resolveSidecarUrl: (url, path) => `plugin://agy-max--inspector${new URL(path, url).pathname}`
+  };
+  let redesigned = true;
+  const get = key => key === 'extensibility' ? ext : key === 'auxPaneComponent' ? { redesignEnabled: redesigned } : undefined;
+  const source = { __reactFiber$fixture: { tag: 10, memoizedProps: { value: { getCache: new Map(), get } }, return: {
+    tag: 10, memoizedProps: { value: { store } }
+  } } };
+  const context = vm.createContext({
+    Map,
+    location: { pathname: '/c/test-conversation' },
+    document: { querySelector: selector => {
+      if (selector.includes('Message input')) return source;
+      if (selector.startsWith(':is(') && selector.endsWith(')[data-visible="true"]')) return visibleSlot ? {} : null;
+      return null;
+    } }
+  });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const open = context.__agyNativeAdapter.openMaxSidecarPane;
+  assert.equal(open(), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(actions)), [
+    { type: 'sidePanelV2/setContent', payload: { panelScope: { kind: 'cascadeId', cascadeId: 'test-conversation' },
+      content: { type: 'sidecarView', sidecarView: { sidecarId: 'agy-max/inspector', path: '/', url: 'plugin://agy-max--inspector/', title: 'Antigravity Max' } },
+      tabId: 'sidecar__agy-max/inspector__/', keepOpen: true } },
+    { type: 'sidePanel/setSidePanelOpen', payload: { panelScope: { kind: 'cascadeId', cascadeId: 'test-conversation' }, isOpen: true } }
+  ]);
+  visibleSlot = true;
+  assert.equal(open(), true);
+  assert.equal(actions.length, 2);
+  visibleSlot = false;
+  redesigned = false;
+  assert.equal(open(), true);
+  assert.equal(actions[2].type, 'sidePanel/setContent');
+  context.location.pathname = '/';
+  assert.equal(open(), false, 'the caller can open the management page from Home');
+});
+
 test('native-i18n menuLabel allowlist, user-project submenu protection, Fiber slash-command descriptions, and Korean pack', () => {
   const styles = [];
   const descEl = {
@@ -106,7 +150,7 @@ test('native-i18n menuLabel allowlist, user-project submenu protection, Fiber sl
     setAttribute(k, v) { this.attrs.set(k, String(v)); },
     removeAttribute(k) { this.attrs.delete(k); }
   };
-  const optionRow = { __reactFiber$abc: null };
+  const optionRow = {};
   const builtInFiber = {
     stateNode: null,
     memoizedProps: {
@@ -117,7 +161,11 @@ test('native-i18n menuLabel allowlist, user-project submenu protection, Fiber sl
     },
     return: { stateNode: optionRow }
   };
-  descEl.parentElement = { __reactFiber$abc: builtInFiber };
+  descEl.__reactFiber$abc = builtInFiber;
+  descEl.parentElement = {};
+  descEl.matches = sel => sel.includes('menu-option-description');
+  const closest = descEl.closest;
+  descEl.closest = sel => descEl.matches(sel) ? descEl : closest(sel);
 
   const customOptionRow = { __reactFiber$abc: null };
   const userSkillFiber = {
@@ -168,10 +216,11 @@ test('native-i18n menuLabel allowlist, user-project submenu protection, Fiber sl
     querySelectorAll: sel => (sel.includes('data-agy-command-description') ? [descEl, customSkillEl] : [])
   };
 
+  let onMutations;
   const ctx = vm.createContext({
     document,
     NodeFilter: { SHOW_TEXT: 4 },
-    MutationObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class { constructor(callback) { onMutations = callback; } observe() {} disconnect() {} },
     __agyToZhTw: toZhTw
   });
   ctx.globalThis = ctx;
@@ -183,16 +232,37 @@ test('native-i18n menuLabel allowlist, user-project submenu protection, Fiber sl
   assert.equal(loc.menuLabel('copy', 'Copy'), '复制');
   assert.equal(loc.menuLabel('copy-image-address', 'Copy Image Address'), '复制图片地址');
   assert.equal(loc.menuLabel('message-timestamp', '3m ago'), '3 分钟前');
+  assert.equal(loc.menuLabel('user-project-subitem-1', 'Open'), 'Open');
   assert.equal(loc.menuLabel('user-project-subitem-1', 'Archive'), 'Archive', 'Non-allowlisted menu item IDs must stay verbatim');
   assert.equal(userProjMenuNode.nodeValue, 'Archive', 'DOM menu item inside conversation-project-* must stay verbatim');
 
   assert.equal(descEl.getAttribute('data-agy-command-description'), '将会话历史压缩为摘要，腾出上下文空间。');
   assert.equal(customSkillEl.getAttribute('data-agy-command-description'), null, 'User skill with definitionPath must not be overwritten');
 
+  descEl.removeAttribute('data-agy-command-description');
+  onMutations([{ type: 'childList', target: {}, addedNodes: [descEl] }]);
+  assert.equal(descEl.getAttribute('data-agy-command-description'), '将会话历史压缩为摘要，腾出上下文空间。');
+  builtInFiber.pendingProps = { item: { item: { scopeItem: { case: 'recipe', value: {
+    recipeId: 'btw', title: 'btw', description: 'New wording for a quick side question', systemPrompt: ''
+  } } } } };
+  onMutations([{ type: 'childList', target: descEl, addedNodes: [] }]);
+  assert.equal(descEl.getAttribute('data-agy-command-description'), '发起侧边对话，不打断主对话。');
+  descEl.removeAttribute('data-agy-command-description');
+  const pickerInConversation = {
+    nodeType: 1, getAttribute: () => null,
+    closest: selector => selector.includes('[data-testid="conversation-view"]') ? {} : null,
+    querySelectorAll: () => [descEl]
+  };
+  onMutations([{ type: 'childList', target: {}, addedNodes: [pickerInConversation] }]);
+  assert.equal(descEl.getAttribute('data-agy-command-description'), '发起侧边对话，不打断主对话。');
+
   loc.apply('ko', false);
   assert.equal(loc.menuLabel('copy', 'Copy'), '복사');
   assert.equal(loc.menuLabel('message-timestamp', 'just now'), '방금');
-  assert.equal(descEl.getAttribute('data-agy-command-description'), '대화 기록을 요약해 컨텍스트 공간을 확보합니다.');
+  assert.equal(descEl.getAttribute('data-agy-command-description'), '기존 대화를 중단하지 않고 별도로 질문합니다.');
+  assert.equal(ctx.__agyI18n.uiText('主题与排版', 'Theme & typography', 'ko'), '테마 및 글꼴');
+  loc.apply('en', false);
+  assert.equal(descEl.getAttribute('data-agy-command-description'), null);
 });
 
 test('contextSnapshot incorporates live contextWindowUsage.tokenGroups on Turn 0 and apportions against providerInputTokens', () => {
