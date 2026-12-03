@@ -6,10 +6,10 @@ import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawn,spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
-import {collectPackage,writePackage,encodePackage,decodePackage,validatePackage,sha256,releaseName} from '../lib/package.mjs';
+import {collectPackage,writePackage,encodePackage,decodePackage,validatePackage,sha256,releaseName,MAX_UPDATE_BYTES} from '../lib/package.mjs';
 import {installationPaths,installPlugin,uninstallPlugin,atomicJson,assertOwnedPath,acquireLockFile,releaseLockFile,removePathSafe,parseLifecycleArgs,planLifecycle} from '../lib/lifecycle.mjs';
 import {createSettingsStore} from '../lib/settings.mjs';
-import {runUpdateJob,updateStatus,startUpdate,mergeLoopbackNoProxy} from '../lib/update-manager.mjs';
+import {runUpdateJob,updateStatus,startUpdate,mergeLoopbackNoProxy,fetchVerifiedUpdatePackage} from '../lib/update-manager.mjs';
 import {serveRuntime,stopRuntimes,waitForRuntime,runtimeRecords} from '../lib/runtime-control.mjs';
 
 const original=collectPackage(resolve('.')),stop=async()=>{};
@@ -192,6 +192,13 @@ test('update handoff copies a self-contained helper and rejects concurrent jobs'
     await assert.rejects(()=>startUpdate({home:s.home,currentVersion:older.version,expectedVersion:newer.version,project:{githubUrl:'https://github.com/test/project'},fetcher}),/更新正在进行/);
     const plan=JSON.parse(readFileSync(captured.path));await runUpdateJob(plan,{fetcher:async()=>new Response(bytes),verify:async()=>{}});assert.equal(existsSync(join(s.paths.data,'update.lock')),false);
   }finally{s.clean();}
+});
+
+test('update download reads past the v1.4.5 16 MiB limit and stops at MAX_UPDATE_BYTES',async()=>{
+  const asset={name:'a',url:'https://github.com/test/project/releases/download/v9.0.0/a',sha256:'0'.repeat(64)},fetchSize=size=>({fetcher:async()=>new Response(Buffer.alloc(size))});
+  // 17 MiB is read in full, so it fails on the checksum instead of the size limit.
+  await assert.rejects(()=>fetchVerifiedUpdatePackage(asset,'9.0.0',fetchSize(17*1024*1024)),/安装包校验失败/);
+  await assert.rejects(()=>fetchVerifiedUpdatePackage(asset,'9.0.0',fetchSize(MAX_UPDATE_BYTES+1)),/安装包超过大小限制/);
 });
 
 test('checksum-file fallback verifies the exact release asset and cleans partial jobs on error',async()=>{
