@@ -273,6 +273,12 @@ export const SITE_CONTENT = {
           url: 'https://github.com/imhanjie/agy-theme-pure',
           role: '原生质感与细节借鉴（MIT）',
           desc: '系统右键菜单汉化、Codex 与 Claude Code 双模配色与字体平滑、上下文分项占用、12 秒冷启动自动重开与原生设置入口。'
+        },
+        {
+          name: 'baocode-dev/baocode',
+          url: 'https://github.com/baocode-dev/baocode',
+          role: '对话交互设计借鉴（独立实现）',
+          desc: '/btw 侧边对话子会话树、输入框行内图片胶囊（带编号、悬停预览）等多处对话交互设计。'
         }
       ],
       communityNote: '同时感谢 LINUX DO 社区在日常开发工具折腾与开源交流中提供的启发。',
@@ -711,6 +717,12 @@ export const SITE_CONTENT = {
           url: 'https://github.com/imhanjie/agy-theme-pure',
           role: 'Native polish and details (MIT)',
           desc: 'Localized system context menus, Codex and Claude Code dual-mode palettes with font smoothing, per-category context usage, the 12-second cold-start reopen, and the stock Settings entry.'
+        },
+        {
+          name: 'baocode-dev/baocode',
+          url: 'https://github.com/baocode-dev/baocode',
+          role: 'Chat interaction design reference (independent implementation)',
+          desc: 'The nested /btw side-chat tree, numbered inline image chips with hover preview, and other chat interaction designs.'
         }
       ],
       communityNote: 'Also grateful to the LINUX DO community for everyday tooling ideas and open-source discussion.',

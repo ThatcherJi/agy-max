@@ -60,6 +60,7 @@
 | **[RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism)** | **交互与光学规格借鉴**：深浅光学配色体系、场景一键预设、水波试管上下文指示器、推理档位滑杆、长代码折叠、行内步骤 Diff、会话文件夹与桌宠理念 | 基于公开功能规格独立净室重实现（详见 [docs/PRISM_COMPATIBILITY.md](docs/PRISM_COMPATIBILITY.md)） |
 | **[INK-Q/agy-fast](https://github.com/INK-Q/agy-fast)** | **默认内置加速套件**：内置打包 `batch_search`、`apply_edits`、`quick_outline`、`read_slices`、`run_checks` 与 `SessionStart` 启动快照，大幅减少 Agent 工具往返轮次与 Token 消耗 | MIT License（默认自动部署启用，可在 **Antigravity Max -> 设置 -> 会话增强** 随时一键关闭） |
 | **[imhanjie/agy-theme-pure](https://github.com/imhanjie/agy-theme-pure)** | **原生质感与细节借鉴**：CDP `Fetch` `/main.js` 内存微补丁与系统右键菜单白名单汉化、`Codex` / `Claude Code` `light-dark()` 双模配色与字体平滑、`contextWindowUsage.tokenGroups` 分项账单、12 秒纯冷启动礼貌重开、官方设置入口及 SQLite WAL `immutable=1` 只读兜底 | MIT License |
+| **[baocode-dev/baocode](https://github.com/baocode-dev/baocode)** | **对话交互设计借鉴**：`/btw` 侧边对话子会话树（子对话缩进挂在主对话下方）、输入框行内图片胶囊（带编号、悬停预览、图号与模型对照）等多处对话交互 | GPL-3.0（只参考交互设计，在 Antigravity 客户端内独立实现） |
 
 在此基础上，`Antigravity Max` 进一步自研整合了**输入框下置 Git 与遥测状态栏、模型旁双环额度与水波浮窗、1:1 类 Codex 两段式弹簧 PowerSlider、AI 思考与步骤翻译及输入框意图预测、长文本粘贴转附件、本地 + SSH 历史全文搜索（`⌘+⌥+F`）、运行中会话铃铛与侧栏「优先事项」、`/goal` 常驻目标栏、顶栏服务器标签页、完整工具链 Markdown 复制及外部编辑器行列直达**等全套重度工程流特性。也感谢 [LINUX DO](https://linux.do) 社区在日常工具折腾与开源交流中提供的启发。
 
