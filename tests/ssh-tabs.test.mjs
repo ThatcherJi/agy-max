@@ -221,6 +221,7 @@ test('remote Max sync pushes local settings only when the server differs, and re
     latestBundle: async () => null,
     compareVersions,
     execute(_exe, args) {
+      if (args.at(-1).startsWith('sh -s --')) { const out = Promise.resolve({ stdout: 'AGY_MAX_PREP={"node":"system"}\n' }); out.child = { stdin: { on() {}, end() {} } }; return out; }
       const parts = args.at(-1).split(' ');
       const mode = parts[parts.length - 3];
       const payload = JSON.parse(Buffer.from(parts.at(-1).slice(1, -1), 'base64').toString('utf8'));
@@ -255,7 +256,9 @@ test('SSH Max install uses the connected SSH config, fills missing installs once
     latestBundle: async () => latest,
     compareVersions,
     execute(_exe, args) {
+      if (args.at(-1).startsWith('sh -s --')) { const out = Promise.resolve({ stdout: 'AGY_MAX_PREP={"node":"system"}\n' }); out.child = { stdin: { on() {}, end() {} } }; return out; }
       assert.ok(args.includes('StrictHostKeyChecking=yes'));
+      assert.ok(args.includes('ClearAllForwardings=yes'), 'helper ssh never takes the tunnel ports from ssh config');
       assert.deepEqual(args.slice(args.indexOf('-F'), -1), ['-F', '/path/with spaces/config', '--', 'user@host']);
       const command = args.at(-1);
       const input = Promise.withResolvers();

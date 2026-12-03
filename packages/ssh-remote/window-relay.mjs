@@ -207,6 +207,8 @@ export function createWindowRelay({
   home = homedir(),
   userDataDir = '',
   syncRemote,
+  prepareRemote,
+  restartStaleServer,
   sleep = ms => new Promise(r => setTimeout(r, ms))
 }) {
   const connectingHosts = new Set();
@@ -214,6 +216,7 @@ export function createWindowRelay({
   const upgradingHosts = new Set();
   const serverVersions = new Map(); // host -> newest running remote hub server version
   const maxVersions = new Map(); // host -> Antigravity Max version installed on the server
+  const restartedHosts = new Set(); // at most one automatic server restart per host per session
   const emails = new Map(); // targetId -> signed-in Google account shown by that window
   let emailsCheckedAt = 0;
 
@@ -468,6 +471,8 @@ export function createWindowRelay({
         throw new Error('未找到本地主窗口以发起原生 SSH 连接，请先点击「本机」打开主窗口');
       }
 
+      // Network setup first, so the server starts with the proxy when the host cannot reach Google itself.
+      if (prepareRemote) await Promise.race([prepareRemote(destHost).catch(() => null), sleep(20000)]);
       const connectRes = await hubWindows.evalIn(
         localWin.targetId,
         `globalThis.sshRemote?.connect?.(${JSON.stringify(destHost)},${JSON.stringify(resolvedConfigFile ? { configFile: resolvedConfigFile } : {})})`,
@@ -548,13 +553,32 @@ export function createWindowRelay({
     if (!target || target.sshKind !== 'ssh' || target.targetId !== targetId || !syncRemote) return;
     const nativeHost = await hubWindows.evalIn(targetId, 'globalThis.sshRemote?.getState?.().then(state => state.currentHost)');
     if (nativeHost !== host) return;
-    const status = await syncRemote(host);
+    if (prepareRemote) await prepareRemote(host);
+    // A failed Max install must not keep a server without proxy or Node from being restarted below.
+    let syncError = null;
+    const status = await syncRemote(host).catch(error => { syncError = error; return null; });
     const newest = (Array.isArray(status?.serverVersions) ? status.serverVersions : [])
       .filter(v => typeof v === 'string' && /^\d+(\.\d+)+$/.test(v))
       .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
     if (newest) serverVersions.set(host, newest); else serverVersions.delete(host);
     if (typeof status?.version === 'string' && status.version) maxVersions.set(host, status.version); else maxVersions.delete(host);
     broadcastRefresh();
+    // A server started before the proxy or Node was set up (first connect, restored window) lacks them: restart it once.
+    if (prepareRemote && restartStaleServer && !restartedHosts.has(host) && (await prepareRemote(host))?.stale > 0) {
+      restartedHosts.add(host);
+      // Close the window first: a window left on a stopped server only shows an error, and native connect reuses it.
+      await hubWindows.evalIn(targetId, 'globalThis.electronNative?.close?.()', { awaitPromise: false }).catch(() => {});
+      await sleep(300);
+      await hubWindows.pollNow?.().catch(() => {});
+      await restartStaleServer(host);
+      const local = findLocalWindow();
+      if (local) {
+        await hubWindows.evalIn(local.targetId, `globalThis.sshRemote?.connect?.(${JSON.stringify(host)})`, { timeout: 40000 }).catch(() => {});
+        const reopened = await waitForHostWindow(host, 20000, targetId);
+        if (reopened) await hubWindows.cdpSend(reopened.targetId, 'Page.bringToFront').catch(() => {});
+      }
+    }
+    if (syncError) throw syncError;
   }
 
   async function relogin(host) {

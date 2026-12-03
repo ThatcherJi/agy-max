@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { REMOTE_EGRESS_PORT } from './remote-egress.mjs';
 
 // Runs on the SSH host via `node -e`, so it must stay self-contained.
 async function remoteRuntime(mode, expectedVersion, payloadB64) {
@@ -82,29 +83,107 @@ async function remoteRuntime(mode, expectedVersion, payloadB64) {
   }
 }
 
+// Runs with plain `sh` before Node is guaranteed on the host. Args: <egress port> <prepare|restart|node>.
+export const REMOTE_PREP_SCRIPT = String.raw`set -u
+port=$1; action=$2
+dir="$HOME/.gemini/antigravity"; mkdir -p "$dir"
+envf="$dir/agy-max-remote-env.sh"; nodedir="$dir/agy-max-node"
+proxy="http://127.0.0.1:$port"
+ls_pids() { ps -eo pid=,args= 2>/dev/null | awk '/[.]antigravity-hub-server\/bin\/[^ ]*\/language_server/ {print $1}'; }
+listening() { awk -v port="$(printf '%04X' "$1" 2>/dev/null)" '$2 ~ ":"port"$" && $4 == "0A"' /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -q .; }
+# Our proxy, or the user's own one while its port is still up: leave the server alone. A dead proxy port means a stale server.
+proxied() {
+  _pv=$(tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | sed -n 's/^[Hh][Tt][Tt][Pp][Ss]_[Pp][Rr][Oo][Xx][Yy]=//p' | head -1)
+  [ -n "$_pv" ] || return 1; [ "$_pv" = "$proxy" ] && return 0
+  _pp=${'${'}_pv##*:}; _pp=${'${'}_pp%%/*}; case $_pp in ''|*[!0-9]*) return 0 ;; esac; listening "$_pp"
+}
+needs_proxy() { grep -q https_proxy "$envf" 2>/dev/null; }
+# The Antigravity server finds plugin sidecars' "node" on its own PATH, read from the login shell.
+path_has_node() { tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null | grep '^PATH=' | grep -q 'agy-max-node/bin'; }
+stale() { { needs_proxy && ! proxied "$1"; } || { [ -x "$nodedir/bin/node" ] && ! path_has_node "$1"; }; }
+# Only for the Antigravity server's environment (it sets ANTIGRAVITY_RESOLVING_ENVIRONMENT); plain logins are untouched.
+write_env() {
+  umask 077
+  { echo '# Written by Antigravity Max for the Antigravity server on this host.'
+    echo 'if [ -n "${'${'}ANTIGRAVITY_RESOLVING_ENVIRONMENT:-}" ]; then'
+    echo '  [ -x "$HOME/.gemini/antigravity/agy-max-node/bin/node" ] && export PATH="$HOME/.gemini/antigravity/agy-max-node/bin:$PATH"'
+    if [ "$1" = 1 ]; then
+      echo "  export http_proxy=$proxy https_proxy=$proxy HTTP_PROXY=$proxy HTTPS_PROXY=$proxy"
+      echo '  export no_proxy=localhost,127.0.0.1,::1 NO_PROXY=localhost,127.0.0.1,::1'
+    fi
+    echo 'fi'; } > "$envf"
+  shell=$(basename "$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f7)" 2>/dev/null); [ -n "$shell" ] || shell=$(basename "${'${'}SHELL:-sh}")
+  case $shell in
+    zsh) rc="$HOME/.zshenv" ;;
+    bash) rc="$HOME/.profile"; for _rcf in "$HOME/.bash_profile" "$HOME/.bash_login"; do [ -f "$_rcf" ] && { rc=$_rcf; break; }; done ;;
+    *) rc="$HOME/.profile" ;;
+  esac
+  grep -qF agy-max-remote-env.sh "$rc" 2>/dev/null || printf '\n%s\n' '[ -f "$HOME/.gemini/antigravity/agy-max-remote-env.sh" ] && . "$HOME/.gemini/antigravity/agy-max-remote-env.sh"  # Antigravity Max' >> "$rc"
+}
+if [ "$action" = restart ]; then
+  for p in $(ls_pids); do stale "$p" && kill -TERM "$p" 2>/dev/null; done
+  i=0; while [ $i -lt 20 ]; do left=0; for p in $(ls_pids); do stale "$p" && left=1; done; [ $left = 0 ] && break; sleep 0.5; i=$((i+1)); done
+  echo "AGY_MAX_PREP={\"restarted\":true}"; exit 0
+fi
+if [ "$action" = node ]; then
+  ok() { "$1" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||a===22&&b>=13?0:1)' 2>/dev/null; }
+  done_node() { if [ -x "$nodedir/bin/node" ]; then needs_proxy && write_env 1 || write_env 0; fi; echo "AGY_MAX_PREP={\"node\":\"$1\"${'${'}2:-}}"; exit 0; }
+  if command -v node >/dev/null 2>&1 && ok node; then done_node system; fi
+  if [ -x "$nodedir/bin/node" ] && ok "$nodedir/bin/node"; then done_node private; fi
+  case "$(uname -s)-$(uname -m)" in Linux-x86_64) arch=linux-x64 ;; Linux-aarch64|Linux-arm64) arch=linux-arm64 ;; *) echo "AGY_MAX_PREP={\"node\":\"unsupported\"}"; exit 0 ;; esac
+  command -v curl >/dev/null 2>&1 || { echo "AGY_MAX_PREP={\"node\":\"no-curl\"}"; exit 0; }
+  for via in "" "$proxy"; do
+    for base in https://npmmirror.com/mirrors/node https://nodejs.org/dist; do
+      v=$(https_proxy=$via curl -fsSL -m 20 "$base/index.json" 2>/dev/null | grep -o '"version":"v22\.[0-9]*\.[0-9]*"' | head -1 | cut -d'"' -f4)
+      [ -n "$v" ] || continue
+      f="node-$v-$arch.tar.gz"; t=$(mktemp -d)
+      if https_proxy=$via curl -fsSL -m 600 -o "$t/$f" "$base/$v/$f" && https_proxy=$via curl -fsSL -m 30 -o "$t/sums" "$base/$v/SHASUMS256.txt" \
+        && (cd "$t" && grep "  $f\$" sums | sha256sum -c - >/dev/null 2>&1) && mkdir -p "$t/x" && tar -xzf "$t/$f" -C "$t/x" --strip-components=1 \
+        && ok "$t/x/bin/node"; then
+        rm -rf "$nodedir" && mv "$t/x" "$nodedir"; rm -rf "$t"; done_node installed ",\"version\":\"$v\""
+      fi
+      rm -rf "$t"
+    done
+  done
+  echo "AGY_MAX_PREP={\"node\":\"failed\"}"; exit 0
+fi
+google=0
+if command -v curl >/dev/null 2>&1; then
+  curl -s -o /dev/null -m 6 --noproxy '*' https://oauth2.googleapis.com/ && google=1
+elif command -v wget >/dev/null 2>&1; then
+  wget -q -T 6 --no-proxy -O /dev/null https://oauth2.googleapis.com/ 2>/dev/null; rc=$?; { [ $rc -eq 0 ] || [ $rc -eq 8 ]; } && google=1
+else google=1; fi
+if [ $google = 0 ]; then write_env 1; elif [ -x "$nodedir/bin/node" ]; then write_env 0; else rm -f "$envf"; fi
+running=0; stale_count=0
+for p in $(ls_pids); do running=$((running+1)); stale "$p" && stale_count=$((stale_count+1)); done
+echo "AGY_MAX_PREP={\"google\":$google,\"running\":$running,\"stale\":$stale_count}"
+`;
+
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const execFileAsync = promisify(execFile);
 const settingsDiffer = (remote, local) => Boolean(remote) && Object.entries(local)
   .some(([key, value]) => Object.hasOwn(remote, key) && JSON.stringify(remote[key]) !== JSON.stringify(value));
 
 export function createRemoteMaxInstaller({
-  targetOf, configOf, installedBundle, latestBundle, compareVersions, execute = execFileAsync, env = process.env
+  targetOf, configOf, installedBundle, latestBundle, compareVersions, execute = execFileAsync, env = process.env, egressPort = REMOTE_EGRESS_PORT
 }) {
   const pending = new Map();
   const ssh = env.ANTIGRAVITY_SSH_BIN || (process.platform === 'win32' ? 'ssh.exe' : 'ssh');
 
-  async function run(host, mode, pkg, payload = {}) {
+  async function run(host, mode, pkg, payload = {}, script = null) {
     const { host: destination, port } = targetOf(host);
     const { configFile } = configOf(host);
     const args = ['-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8',
-      '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'PermitLocalCommand=no', '-o', 'RemoteCommand=none',
+      '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', '-o', 'PermitLocalCommand=no', '-o', 'RemoteCommand=none', '-o', 'ClearAllForwardings=yes',
       ...(port ? ['-p', port] : []), ...(configFile ? ['-F', configFile] : []), '--', destination];
-    const command = 'exec node -e ' + quote('(' + remoteRuntime.toString() + ')(...process.argv.slice(1)).catch(e=>{console.error(String(e?.message||e));process.exitCode=1})')
+    const command = 'n="$HOME/.gemini/antigravity/agy-max-node/bin/node"; [ -x "$n" ] || n=node; exec "$n" -e ' + quote('(' + remoteRuntime.toString() + ')(...process.argv.slice(1)).catch(e=>{console.error(String(e?.message||e));process.exitCode=1})')
       + ' ' + mode + ' ' + quote(pkg?.version || '') + ' ' + quote(Buffer.from(JSON.stringify(payload)).toString('base64'));
-    const query = execute(ssh, [...args, command], { timeout: mode === 'install' ? 240000 : mode === 'settings' ? 60000 : 12000, maxBuffer: 96 * 1024, windowsHide: true });
+    const remoteCommand = script ? `sh -s -- ${Number(payload.port)} ${mode}` : command;
+    const timeout = mode === 'install' || mode === 'node' ? 900000 : mode === 'settings' || mode === 'restart' ? 60000 : script ? 30000 : 12000;
+    const query = execute(ssh, [...args, remoteCommand], { timeout, maxBuffer: 96 * 1024, windowsHide: true });
     if (query.child?.stdin) {
       query.child.stdin.on('error', () => {});
-      query.child.stdin.end(pkg?.bytes);
+      query.child.stdin.end(script ?? pkg?.bytes);
     }
     let stdout;
     try { ({ stdout } = await query); }
@@ -112,12 +191,20 @@ export function createRemoteMaxInstaller({
       const stderr = String(error.stderr || '').trim().split('\n').find(line => /permission denied|host key|node: not found|安装失败|checksum/i.test(line));
       throw Error(stderr || (error.killed ? '等待远端 Antigravity Max 安装结果超时' : '无法通过 SSH 同步 Antigravity Max，请检查免交互登录及远端 Node.js 22.13+'));
     }
-    const result = String(stdout).split('\n').find(line => line.startsWith('AGY_MAX_REMOTE='));
-    if (!result) throw Error('无法核对远端 Antigravity Max 的安装状态');
-    return JSON.parse(result.slice('AGY_MAX_REMOTE='.length));
+    const marker = script ? 'AGY_MAX_PREP=' : 'AGY_MAX_REMOTE=';
+    const result = String(stdout).split('\n').find(line => line.startsWith(marker));
+    if (!result) throw Error(script ? '无法在远端完成网络与 Node.js 检查' : '无法核对远端 Antigravity Max 的安装状态');
+    return JSON.parse(result.slice(marker.length));
   }
 
-  return async function syncRemoteMax(host, { upgrade = false, settings = null } = {}) {
+  const prepare = (host, action = 'prepare') => run(host, action, null, { port: egressPort }, REMOTE_PREP_SCRIPT);
+  const NODE_ERRORS = {
+    unsupported: '远端系统不支持自动安装 Node.js（仅支持 Linux x64 / arm64），请手动安装 Node.js 22.13+',
+    'no-curl': '远端缺少 curl，无法自动安装 Node.js 22.13+',
+    failed: '远端下载 Node.js 22 失败，请检查服务器网络'
+  };
+
+  async function syncRemoteMax(host, { upgrade = false, settings = null } = {}) {
     const active = pending.get(host);
     if (active) {
       if (!upgrade) return active;
@@ -126,6 +213,8 @@ export function createRemoteMaxInstaller({
     }
     const payload = settings ? { keys: Object.keys(settings) } : {};
     const ensureInstalled = async () => {
+      const { node } = await prepare(host, 'node');
+      if (NODE_ERRORS[node]) throw Error(NODE_ERRORS[node]);
       const current = await run(host, 'status', null, payload);
       if (!upgrade && current.version) return current;
       const local = installedBundle();
@@ -151,5 +240,7 @@ export function createRemoteMaxInstaller({
     pending.set(host, task);
     try { return await task; }
     finally { if (pending.get(host) === task) pending.delete(host); }
-  };
+  }
+  syncRemoteMax.prepare = prepare;
+  return syncRemoteMax;
 }
