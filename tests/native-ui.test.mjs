@@ -1888,36 +1888,108 @@ test('right-clicking a chat image opens the image menu; icons and file links do 
   p.context.__agyPowertools.dispose();
 });
 
-test('right-clicking a priority conversation without a sidebar row opens its own context menu', async () => {
+test('right-clicking a priority conversation unifies items, left icons, and submenus with normal conversation menus', async () => {
   const p = page(true);
-  const rendered = [], calls = [];
-  let menuPage = 'main';
-  const summary = { annotations: { pinned: false }, trajectoryMetadata: { projectId: 'outside-of-project' } };
+  const rendered = [], calls = [], clipboard = [];
+  let menuPage = 'main', activeSub = null, renameDraft = '';
+  const summary = {
+    annotations: { pinned: false, title: '首尔行程规划' },
+    trajectoryMetadata: { projectId: 'proj-travel' }
+  };
+  p.context.navigator = { clipboard: { writeText: async text => { clipboard.push(text); } } };
   p.context.ReactDOM = { createRoot() { return { render(tree) { rendered.push(tree); }, unmount() {} }; } };
   p.context.React = {
+    Fragment: 'Fragment',
     createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
-    useState: value => value === 'main' ? [menuPage, next => { menuPage = next; }] : [value, () => {}],
+    useState: value => {
+      if (value === 'main') return [menuPage, next => { menuPage = next; }];
+      if (value === null) return [activeSub, next => { activeSub = next; }];
+      if (value === '') return [renameDraft, next => { renameDraft = next; }];
+      return [value, () => {}];
+    },
+    useRef: value => ({ current: value }),
     useLayoutEffect() {}, useEffect() {}
   };
+  vm.runInContext(readFileSync('packages/chat-flow/native-chat-tree.js', 'utf8'), p.context);
   p.context.__agyNativeAdapter = {
     wrap: tree => tree,
     installPage: () => true,
     store: () => ({ getState: () => ({ trajectorySummaries: { summaries: { 'hidden-conv': summary } } }) }),
-    conversationProjectId: () => 'outside-of-project',
+    useConversationProjectPin: () => ({ projectId: 'proj-travel', pinned: false, toggle: () => { calls.push(['pin-project']); } }),
+    conversationProjectId: () => 'proj-travel',
+    movableProjects: () => [
+      { id: 'proj-travel', name: 'Travel', archived: false, kind: 'folder' },
+      { id: 'proj-work', name: 'Work', archived: false, kind: 'folder' }
+    ],
     btwTreeSnapshot: () => ({ parentByChild: {} }),
-    isMovableConversation: () => false,
-    updateConversationAnnotations: async (ids, patch) => { calls.push(['update', ids[0], patch.pinned]); },
-    deleteConversations: async ids => { calls.push(['delete', ids[0]]); }
+    isMovableConversation: () => true,
+    updateConversationAnnotations: async (ids, patch) => { calls.push(['update', ids[0], patch]); },
+    deleteConversations: async ids => { calls.push(['delete', ids[0]]); return { ok: true }; }
   };
-  p.context.window = { addEventListener() {} };
+  p.context.window = { addEventListener() {}, removeEventListener() {}, innerWidth: 1280, innerHeight: 800 };
   p.context.CSS = { escape: value => value };
-  p.context.lHc = () => [{ id: 'archive', label: 'Archive' }, { id: 'delete', label: 'Delete' }];
+  p.context.lHc = () => [
+    { id: 'rename', label: 'Rename' },
+    { id: 'pin', label: 'Pin' },
+    { id: 'copy', type: 'submenu', label: 'Copy', items: [{ id: 'copy-1', label: 'Conversation ID' }] },
+    { type: 'separator' },
+    { id: 'archive', label: 'Archive' },
+    { id: 'delete', label: 'Delete' }
+  ];
   for (const name of ['IC', 'JC', 'KC', 'GC', 'dq']) p.context[name] = name;
-  p.context.__agyInitialSettings = { enabled: true, sidebarFocusBell: true };
+  p.context.__agyInitialPriorityState = {
+    open: true,
+    entries: [['hidden-conv', { attentionState: 'unread', updatedAtMs: 1000, title: '首尔行程规划', projectId: 'proj-travel', projectName: 'Travel' }]]
+  };
+  p.context.__agyInitialSettings = {
+    enabled: true,
+    sidebarFocusBell: true,
+    sidebarProjectPin: true,
+    conversationMove: true,
+    responseBranch: true,
+    copySessionMarkdown: true
+  };
+  p.document.removeEventListener = () => {};
+  p.document.head.appendChild = node => { node.isConnected = true; };
   p.document.body.appendChild = node => { node.isConnected = true; };
-  p.context.__agyPowertoolsHost = raw => { const req = JSON.parse(raw); queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, req.method === 'settings.get' ? { enabled: true } : {})); };
+  p.context.__agyPowertoolsHost = raw => {
+    const req = JSON.parse(raw);
+    queueMicrotask(() => p.context.__agyPowertoolsReceive(req.id, req.method === 'settings.get' ? p.context.__agyInitialSettings : {}));
+  };
   vm.runInContext(source, p.context);
   await new Promise(resolve => setImmediate(resolve));
+
+  // 1. Native row menu opened from a Priority item also receives "Remove from Priority" (close icon, never broken ligatures)
+  let expanded = 'false', obsCb = null;
+  const kebab = {
+    getAttribute: () => expanded,
+    click() {
+      expanded = 'true';
+      const nativeItems = p.context.lHc('hidden-conv', {});
+      const dismiss = nativeItems.find(it => it?.id === 'agy-priority-dismiss');
+      assert.ok(dismiss, 'native row menu opened from Priority must include Remove from Priority');
+      assert.equal(dismiss.icon.props.name, 'close');
+    }
+  };
+  p.context.MutationObserver = class { constructor(cb) { obsCb = cb; } observe() {} disconnect() { obsCb = null; } };
+  p.context.DOMRect = class { constructor(x, y) { Object.assign(this, { x, y, width: 0, height: 0 }); } };
+  const origQuery = p.document.querySelector;
+  p.document.querySelector = sel => sel === '.agy-sidebar-row a[href^="/c/hidden-conv"]'
+    ? { closest: () => ({ querySelector: s => s.includes('More options') ? kebab : {} }) }
+    : origQuery(sel);
+  for (const listener of p.callbacks.get('contextmenu')) listener({
+    clientX: 20, clientY: 30,
+    target: { closest: selector => selector.includes('agy-sidebar-focus-item') ? { dataset: { conversationId: 'hidden-conv' } } : null },
+    preventDefault() {}, stopPropagation() {}
+  });
+  p.document.querySelector = origQuery;
+  assert.equal(expanded, 'true');
+  expanded = 'false';
+  obsCb?.();
+  // Normal sidebar conversation menu must NOT inject Remove from Priority
+  assert.equal(p.context.lHc('hidden-conv', {}).some(it => it?.id === 'agy-priority-dismiss'), false);
+
+  // 2. Priority fallback menu (when project is collapsed) matches normal conversation menu items, order, GC left icons, and submenus
   const priority = { dataset: { conversationId: 'hidden-conv' } };
   const target = { closest: selector => selector.includes('agy-sidebar-focus-item') ? priority : null };
   let prevented = false;
@@ -1929,20 +2001,84 @@ test('right-clicking a priority conversation without a sidebar row opens its own
   assert.equal(prevented, true);
   const component = rendered.at(-1);
   assert.equal(component.type.name, 'PriorityConversationContextMenu');
-  const menu = () => component.type(component.props).children[1];
+  const renderTree = () => component.type(component.props);
+  const menu = () => {
+    const root = renderTree();
+    return root.type === 'Fragment' ? root.children[0].children[1] : root.children[1];
+  };
+  const submenu = () => {
+    const root = renderTree();
+    return root.type === 'Fragment' ? root.children[1] : null;
+  };
   const action = key => menu().children.find(child => child?.props?.['data-testid'] === `agy-priority-action-${key}`);
   const click = key => action(key).props.onClick({ preventDefault() {}, stopPropagation() {} });
+
   assert.equal(menu().props['data-testid'], 'agy-priority-context-menu');
-  assert.ok(action('copy-id'));
-  assert.equal(action('pin-project'), undefined);
+  // Verify exact unified action order and native GC rows (no broken drive_file_move or clear ligatures anywhere)
+  const serialized = JSON.stringify(menu());
+  assert.equal(serialized.includes('drive_file_move'), false);
+  assert.equal(serialized.includes('"clear"'), false);
+  const testIds = menu().children.map(c => c?.props?.['data-testid']).filter(Boolean);
+  assert.deepEqual(testIds, [
+    'agy-priority-action-rename',
+    'agy-priority-action-pin',
+    'agy-priority-action-pin-project',
+    'agy-priority-action-remove-project',
+    'agy-priority-action-move',
+    'agy-priority-action-fork',
+    'agy-priority-action-copy',
+    'agy-priority-action-dismiss',
+    'agy-priority-action-archive',
+    'agy-priority-action-delete'
+  ]);
+  assert.equal(action('pin').type, 'GC');
+  assert.equal(action('dismiss').props.icon.props.name, 'close');
+
+  // Hovering "移动到其他项目" opens floating project submenu with folder SVG icon
+  action('move').props.onMouseEnter();
+  assert.equal(submenu()?.props?.['data-testid'], 'context-menu-submenu-popup');
+  assert.equal(submenu()?.props?.['data-submenu-for'], 'agy-move-to-project');
+  const moveSubItem = submenu().children.find(c => c?.props?.['data-testid'] === 'agy-move-to-project-item-proj-work');
+  assert.ok(moveSubItem, 'project submenu lists target project');
+  assert.equal(moveSubItem.props.className, 'agy-ctx-submenu-item');
+  assert.equal(moveSubItem.children[0].type, 'svg', 'project submenu item has crisp SVG folder icon');
+
+  // Hovering "复制" opens Copy submenu containing Conversation Name, Conversation ID, and Copy as Markdown
+  action('copy').props.onMouseEnter();
+  assert.equal(submenu()?.props?.['data-submenu-for'], 'copy');
+  const copySubIds = submenu().children.map(c => c?.props?.['data-testid']).filter(Boolean);
+  assert.deepEqual(copySubIds, [
+    'agy-priority-action-copy-name',
+    'agy-priority-action-copy-id',
+    'agy-copy-session-md-menu-item'
+  ]);
+  submenu().children.find(c => c?.props?.['data-testid'] === 'agy-priority-action-copy-id').props.onClick({ preventDefault() {}, stopPropagation() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(clipboard, ['hidden-conv']);
+  activeSub = null;
+
+  // Pin toggles annotation
   click('pin');
-  assert.deepEqual(calls, [['update', 'hidden-conv', true]]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['update', 'hidden-conv', { pinned: true }]]);
+
+  // Rename updates conversation title
+  click('rename');
+  assert.equal(menuPage, 'rename');
+  renameDraft = '首尔五日游';
+  const renameConfirm = menu().children[0].children.find(c => c?.props?.className === 'agy-ctx-rename-actions').children[1];
+  renameConfirm.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ['update', 'hidden-conv', { title: '首尔五日游' }]);
+  menuPage = 'main';
+
+  // Delete requires confirmation
   assert.equal(action('confirm-delete'), undefined);
   click('delete');
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
   click('confirm-delete');
-  assert.deepEqual(calls.at(-1), ['delete', 'hidden-conv']);
   await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ['delete', 'hidden-conv']);
   p.context.__agyPowertools.dispose();
 });
 

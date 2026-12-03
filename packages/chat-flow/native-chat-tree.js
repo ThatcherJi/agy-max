@@ -89,6 +89,16 @@
       'M9 10l3 3-3 3'
     ], { size });
 
+    const projectFolderIcon = (size = 15, kind = 'folder') => kind === 'ssh'
+      ? svgIcon([
+          'M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z',
+          'M7 10l3 2.5L7 15',
+          'M12.5 15H16'
+        ], { size })
+      : svgIcon([
+          'M2 6a2 2 0 0 1 2-2h4l2 2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6z'
+        ], { size });
+
     function ensureStyle() {
       if (styleEl || !doc?.head) return;
       styleEl = doc.createElement('style');
@@ -725,6 +735,7 @@
         if (!result?.ok) throw new Error(result?.error || ui('移动会话失败', 'Failed to move conversation'));
         projectOverrides = { ...projectOverrides, [conversationId]: normalized };
         env.adapter?.applySingleProjectMove?.(conversationId, normalized);
+        env.onConversationMoved?.(conversationId, normalized);
         if (env.currentId?.() === conversationId) {
           try {
             await env.adapter?.router?.()?.navigate?.({
@@ -1541,6 +1552,7 @@
             items: otherProjects.map(proj => ({
               id: `agy-move-to-project-${proj.id}`,
               label: proj.name || proj.id,
+              icon: projectFolderIcon(15, proj.kind),
               testId: `agy-move-to-project-item-${proj.id}`,
               onClick: () => { void moveConversation(id, proj.id); }
             }))
