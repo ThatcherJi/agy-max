@@ -45,6 +45,34 @@ test('execution snapshot reads native lifecycle only for the requested conversat
   snapshot={...snapshot,turns:[]};assert.equal(context.__agyNativeAdapter.executionState('current'),null);
 });
 
+test('language server is busy for background work, and denies restart while summaries load', () => {
+  let trajectorySummaries = { summaries: {}, hasLoadedInitialSummaries: false };
+  const reduxStore = { getState: () => ({ trajectorySummaries }), dispatch() {} };
+  const agentStates = new Map();
+  const storeFiber = { tag: 10, memoizedProps: { value: { store: reduxStore } } };
+  const registryFiber = { tag: 10, memoizedProps: { value: { getAgentStates: () => agentStates } }, return: storeFiber };
+  const element = { '__reactFiber$fixture': registryFiber };
+  const context = vm.createContext({ document: { querySelector: () => element } });
+  vm.runInContext(readFileSync(new URL('../lib/native-client.js', import.meta.url), 'utf8'), context);
+  const { languageServerBusy } = context.__agyNativeAdapter;
+  assert.equal(languageServerBusy(), null);
+  trajectorySummaries = { summaries: { foreground: { status: 1 } }, hasLoadedInitialSummaries: true };
+  assert.equal(languageServerBusy(), false);
+
+  for (const background of [{ status: 3 }, { backgroundTaskCount: 1 }, { waitingSteps: [{}] }, { hasRunningSubagents: true }]) {
+    trajectorySummaries.summaries = { foreground: { status: 1 }, background: { annotations: { archived: true }, ...background } };
+    assert.equal(languageServerBusy(), true);
+  }
+  trajectorySummaries.summaries = { foreground: { status: 1 } };
+  trajectorySummaries.externalSummaries = { sideQuestion: { notFullyIdle: true } };
+  assert.equal(languageServerBusy(), true);
+  trajectorySummaries.externalSummaries = {};
+  agentStates.set('fresh', { provider: { getState: () => ({ status: 2 }) } });
+  assert.equal(languageServerBusy(), true);
+  agentStates.clear();
+  assert.equal(languageServerBusy(), false);
+});
+
 test('executionState surfaces SYSTEM_MESSAGE wakeup origin, notFullyIdle, and active subagents',()=>{
   const summaries={
     main:{notFullyIdle:true},
