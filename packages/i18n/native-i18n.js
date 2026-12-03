@@ -591,10 +591,12 @@
     }
     function pickerOptionFromEl(el){
       const row=el?.closest?.('[role="option"]');
-      const key=row&&Object.keys(row).find(k=>k.startsWith('__reactFiber$'));
+      const key=Object.keys(el||{}).find(k=>k.startsWith('__reactFiber$'))||
+        Object.keys(el?.parentElement||{}).find(k=>k.startsWith('__reactFiber$'));
+      if(!row)return null;
       if(!key)return null;
-      for(let fiber=el.parentElement?.[key];fiber&&fiber.stateNode!==row;fiber=fiber.return){
-        const option=fiber.memoizedProps?.item;
+      for(let fiber=el[key]||el.parentElement?.[key];fiber&&fiber.stateNode!==row;fiber=fiber.return){
+        const option=fiber.pendingProps?.item||fiber.memoizedProps?.item;
         if(option?.item?.scopeItem)return option;
       }
       return null;
@@ -607,13 +609,16 @@
       const info=scope?.value?.info;
       let name='',source='';
       if(scope?.case==='slashCommand'&&info?.type===1&&!info.plugin&&!info.definitionPath){
-        name=info.name||'';source=option.customDescription||'';
-      }else if(scope?.case==='recipe'&&scope.value?.recipeId==='btw'&&scope.value?.title==='btw'){
+        name=info.name||'';source=option.customDescription||info.modelFacingText||'';
+      }else if(scope?.case==='recipe'&&scope.value?.recipeId==='btw'&&scope.value?.title==='btw'&&!scope.value?.systemPrompt){
         name='btw';source=scope.value?.description||'';
       }
       let desc=null;
       if(name){
-        if(language==='ko')desc=globalThis.__agyKoLocale?.systemCommandDescriptions?.[name]?.[source]||koTranslation(source,false);
+        if(language==='ko'){
+          const entries=globalThis.__agyKoLocale?.systemCommandDescriptions?.[name];
+          desc=entries?.[source]||koTranslation(source,false)||(entries&&Object.values(entries)[0]);
+        }
         else if(language==='ja')desc=jaTranslation(source,false);
         else{const base=SYS_CMD_ZH[name]||nativeTranslation(source);desc=base?(isTraditional(language)?tw(base):base):null;}
       }
@@ -715,12 +720,14 @@
       if(root.nodeType===3){textNode(root);return;}
       if(root.nodeType!==1&&root.nodeType!==9)return;
       if(root.nodeType===1)attributes(root);
+      // The native picker also mounts inside conversation-view, whose message body stays verbatim.
+      if(root.matches?.(PICKER_DESC_SEL))localizePickerDescription(root);
+      for(const el of root.querySelectorAll?.(PICKER_DESC_SEL)||[])localizePickerDescription(el);
       const skipSel=onMarketplaceRoute()?baseExcluded:excluded;
       if(root.nodeType===1&&root.closest?.(skipSel))return;
       const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let node;
       while((node=walker.nextNode()))textNode(node);
       for(const el of root.querySelectorAll?.('[placeholder],[title],[aria-label]')||[])attributes(el);
-      for(const el of root.querySelectorAll?.(PICKER_DESC_SEL)||[])localizePickerDescription(el);
     }
     const observer=new MutationObserver(records=>{
       for(const record of records){
@@ -730,7 +737,11 @@
           textNode(record.target);
         }
         else if(record.type==='attributes')attributes(record.target);
-        else for(const node of record.addedNodes)scan(node);
+        else{
+          const descEl=record.target?.closest?.(PICKER_DESC_SEL);
+          if(descEl)localizePickerDescription(descEl);
+          for(const node of record.addedNodes)scan(node);
+        }
       }
       for(const [node]of originals)if(node.isConnected===false)originals.delete(node);
       for(const [el]of attrs)if(el.isConnected===false)attrs.delete(el);
