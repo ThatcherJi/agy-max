@@ -30,6 +30,15 @@ test('extractTranscriptGoal tracks /goal activation, completion, and cancellatio
   assert.equal(extractTranscriptGoal(cancelledSteps).status, 'cleared');
 });
 
+test('extractTranscriptGoal keeps pasted-text refs but drops the truncated paste bodies and hidden mentions', () => {
+  // Shape of a real transcript.jsonl step: the log keeps ~2KB at each end of the content and marks the cut.
+  const content = '<USER_REQUEST>\n/goal [Pasted text #5 +133 lines] [Pasted text #6 +121 lines]  写好代码并跑 smoke test\n\n---\n[Pasted text #5 +133 lines]\n# 实验计划\n1. 数据<truncated 38143 bytes>结束\n\n---\n[Pasted text #6 +121 lines]\n尾部@[]()\n</USER_REQUEST>';
+  const tx = extractTranscriptGoal([{ step_index: 4, type: 'USER_INPUT', content }]);
+  assert.equal(tx.text, '[Pasted text #5 +133 lines] [Pasted text #6 +121 lines]  写好代码并跑 smoke test');
+  const plain = extractTranscriptGoal([{ step_index: 0, type: 'USER_INPUT', content: '<USER_REQUEST>\n/goal 修好测试@[]()\n</USER_REQUEST>' }]);
+  assert.equal(plain.text, '修好测试');
+});
+
 test('createGoalsStore and resolveConversationGoal support live edits, pause/resume elapsed time, and clearing native goals', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-goals-'));
   try {
