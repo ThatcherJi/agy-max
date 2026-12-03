@@ -392,6 +392,15 @@
       }
     }
 
+    // shortcut: the password is the second line or the last token after the destination; extend if users paste other layouts.
+    function pastedPassword(text, parsed) {
+      if (!parsed?.valid || !parsed.hadTrailing || parsed.proxyJump || parsed.identityFile) return '';
+      const lines = String(text).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      const tokens = (lines[0] || '').split(/\s+/);
+      const candidate = lines.length > 1 ? lines[1] : tokens.at(-1);
+      return candidate && !candidate.includes(parsed.host) && !/\s/.test(candidate) ? candidate : '';
+    }
+
     function AddHostPopover({ anchorRect, onClose }) {
       const uiText = env.uiText;
       const [rawInput, setRawInput] = R.useState('');
@@ -429,7 +438,24 @@
               || Boolean(parsedCmd.identityFile)
               || Boolean(parsedCmd.proxyJump)
               || Boolean(parsedCmd.forwardAgent);
-            if (needSaveConfig) {
+            const password = pastedPassword(trimmed, parsedCmd);
+            let keyed = null;
+            if (password) {
+              // Used once to install Max's SSH key; never stored. Later setup (network, Node, Max) needs a password-free login.
+              keyed = await env.request('ssh.installKey', {
+                alias: parsedCmd.suggestedAlias,
+                host: parsedCmd.host,
+                user: parsedCmd.user,
+                port: parsedCmd.port || 22,
+                password
+              }, 60000).catch(err => {
+                env.notify?.({ title: uiText('未能自动配置免密登录', 'Could not set up key login'), message: err?.message || '' });
+                return null;
+              });
+            }
+            if (keyed) {
+              targetHost = keyed.alias || parsedCmd.suggestedAlias;
+            } else if (needSaveConfig) {
               const saved = await env.request('ssh.saveConfigHost', {
                 alias: parsedCmd.suggestedAlias,
                 host: parsedCmd.host,
@@ -486,7 +512,7 @@
           parsedCmd?.valid && h('div', {
             style: { fontSize: 11.5, color: 'var(--success, #16a34a)' }
           }, uiText(
-            `已解析 ${parsedCmd.user ? `${parsedCmd.user}@` : ''}${parsedCmd.host}${parsedCmd.port ? `:${parsedCmd.port}` : ''}${parsedCmd.hadTrailing ? '（已自动忽略末尾密码）' : ''}`,
+            `已解析 ${parsedCmd.user ? `${parsedCmd.user}@` : ''}${parsedCmd.host}${parsedCmd.port ? `:${parsedCmd.port}` : ''}${pastedPassword(rawInput.trim(), parsedCmd) ? '（将用末尾密码配置免密登录，密码不保存）' : ''}`,
             `Parsed ${parsedCmd.user ? `${parsedCmd.user}@` : ''}${parsedCmd.host}${parsedCmd.port ? `:${parsedCmd.port}` : ''}`
           )),
           errMsg && h('div', { style: { fontSize: 11.5, color: 'var(--error, #ef4444)' } }, errMsg),
