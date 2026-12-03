@@ -163,8 +163,8 @@ export const SITE_CONTENT = {
         {
           id: 'settings',
           tab: '多语言与光学',
-          title: '五语界面与 Prism 光学设置面板',
-          caption: '支持简/繁/粤/英/日切换、按分类筛选设置、内置 agy-fast 开关与脱敏配置备份还原；装上「界面与光学」模块后可用场景预设与光学配色。'
+          title: '六语界面与 Prism 光学设置面板',
+          caption: '支持简/繁/粤/英/日/韩切换、按分类筛选设置、内置 agy-fast 开关与脱敏配置备份还原；装上「界面与光学」模块后可用场景预设与光学配色。'
         },
         {
           id: 'proxy',
@@ -191,22 +191,22 @@ export const SITE_CONTENT = {
         {
           id: 'codex',
           title: '全套类 Codex 旗舰工作流与 AI 辅助',
-          desc: '毫秒级本地 + SSH 会话全文搜索（⌘+⌥+F）、运行中会话铃铛与「优先事项」、拖拽会话跨项目移动或拖入输入框插入 @ 引用、长文本粘贴自动转附件、1:1 Codex PowerSlider、AI 思考与步骤翻译、空闲输入框意图预测、/btw 子对话树与 /goal 悬浮目标栏。'
+          desc: '毫秒级本地 + SSH 会话全文搜索（⌘+⌥+F）、运行中会话铃铛与「优先事项」、拖拽会话跨项目移动或拖入输入框插入 @ 引用、长文本粘贴收成可编辑胶囊、1:1 Codex PowerSlider、AI 思考与步骤翻译、空闲输入框意图预测、/btw 子对话树与 /goal 悬浮目标栏。'
         },
         {
           id: 'prism',
           title: 'Prism 光学主题与水波试管（可选模块）',
-          desc: '装上「界面与光学」即可使用 Crystal / Obsidian / Alabaster / Warm 四套光学配色、场景预设与水波试管上下文指示器；两段式推理滑杆记忆、长代码折叠与行内 Diff 默认就有。'
+          desc: '装上「界面与光学」即可使用 Codex、Claude Code 配色和 Crystal / Obsidian / Alabaster / Warm 四套光学配色，以及场景预设与水波试管上下文指示器；两段式推理滑杆记忆、长代码折叠与行内 Diff 默认就有。'
         },
         {
           id: 'telemetry',
-          title: '双环额度、速度折线与 53 周本地看板',
-          desc: '模型旁内联 5h / 周双环额度与水波浮窗，纯本地只读解析 SQLite 与 JSONL，追踪缓存复用率、近 14 次请求速度折线、CHECKPOINT 压缩用量及中文「万/亿」与人民币汇率显示；数据库被占用时用量不清零、不倒退。'
+          title: '双环额度、缓存保温与 53 周本地看板',
+          desc: '模型旁内联 5h / 周双环额度与水波浮窗，纯本地只读解析 SQLite 与 JSONL，追踪缓存复用率、近 14 次请求速度折线与 CHECKPOINT 压缩用量，支持中文「万/亿」与人民币显示。缓存窗口按每个模型的实际命中记录估算，可选在到期前为空闲会话自动保温；数据库被占用时用量不清零、不倒退。'
         },
         {
           id: 'ssh-proxy',
-          title: '顶栏 SSH 标签、多账号与免 TUN 代理',
-          desc: '点击 + SSH 连接原生远端窗口，在顶栏切换主机。关闭标签后远端服务继续运行。多账号切换与免 TUN 代理可按需安装。'
+          title: '顶栏 SSH 服务器栏与内存守护',
+          desc: '窗口最上方的服务器栏在本机和各台 SSH 服务器之间切换，关闭标签后远端服务继续运行；服务器连不上 Google 时借本机网络，缺 Node.js 时自动装好并同步 Max。内存球显示各进程的实际占用，点一下清理闲置缓存和残留进程。'
         }
       ],
       visuals: {
@@ -221,9 +221,9 @@ export const SITE_CONTENT = {
         telemetryAlert: '短间隔掉缓存已标红',
         sshInput: 'ssh -p 2222 root@gpu-01 MyPass',
         sshParsed: '自动提取 root@gpu-01:2222',
-        sshDropped: '已丢弃末尾密码',
-        proxyTag: 'HTTP / SOCKS5 免 TUN',
-        keyringTag: '系统钥匙串隔离'
+        sshDropped: '密码只用一次，不保存',
+        proxyTag: '内存球一键清理',
+        keyringTag: '远端借本机网络'
       }
     },
     modules: {
@@ -267,6 +267,12 @@ export const SITE_CONTENT = {
           url: 'https://github.com/INK-Q/agy-fast',
           role: '默认内置加速套件（MIT）',
           desc: '内置打包 batch_search、apply_edits、quick_outline、read_slices、run_checks 与 SessionStart 启动快照，可在设置页随时一键关闭。'
+        },
+        {
+          name: 'imhanjie/agy-theme-pure',
+          url: 'https://github.com/imhanjie/agy-theme-pure',
+          role: '原生质感与细节借鉴（MIT）',
+          desc: '系统右键菜单汉化、Codex 与 Claude Code 双模配色与字体平滑、上下文分项占用、12 秒冷启动自动重开与原生设置入口。'
         }
       ],
       communityNote: '同时感谢 LINUX DO 社区在日常开发工具折腾与开源交流中提供的启发。',
@@ -322,10 +328,12 @@ export const SITE_CONTENT = {
         {
           version: 'v1.4.6',
           tag: '最新',
-          title: 'SSH 服务器栏、缓存保温与内存守护',
+          title: '内存守护、SSH 服务器栏与按模型估算的缓存窗口',
           highlights: [
-            '在顶部切换 SSH 窗口。远端无法直连 Google 时可借本机网络，使用时需保持本机在线。支持的 Linux 主机可安装用户专用 Node.js 并同步 Max；旧服务缺少所需环境时可能重启一次，请先保存任务。',
-            '按模型实际命中记录估算缓存窗口，分别限制自动保温与趁热压缩的会话数。剩余额度阈值默认 15%，可设为 0；保温暂停不再等于缓存已冷。支持编辑已发送的长文本胶囊，降低内存监控开销，修正深色侧栏与 SSH 周概览。',
+            '新增默认模块「内存加速与守护」：可拖动的内存球显示各进程的实际占用，点一下清理闲置会话缓存、残留进程和闲置数据库的 WAL 文件，不打断正在运行的任务；语言服务膨胀时可在全部空闲后重启。',
+            '新增默认模块「顶栏服务器标签页」，取代原来的「SSH 远端工程」：在窗口最上方切换本机和各台服务器的原生远端窗口。远端连不上 Google 时可借本机网络，使用时需保持本机在线；支持的 Linux 主机可安装用户专用 Node.js 并同步 Max。旧服务缺少所需环境时可能重启一次，请先保存任务。',
+            '缓存窗口按每个模型的实际命中记录估算，自动保温可守护多个空闲会话，保温与趁热压缩的会话数分别设上限。剩余额度阈值默认 15%，可设为 0；保温暂停不再等于缓存已冷。',
+            '新增韩语界面，系统右键菜单和斜杠命令说明跟随界面语言；原生设置侧栏新增 Max 入口；「界面与光学」新增 Codex 与 Claude Code 配色。长文本胶囊发送前后都能编辑，1 至 32 MiB 的纯文本粘贴保存为本地文件引用。',
             '移除「额度耗尽自动切换账号」，手动切号不受影响。',
             'v1.4.5 可以在应用内更新；v1.4.4 或更早版本请用 ZIP 覆盖安装，不要先卸载。'
           ]
@@ -593,7 +601,7 @@ export const SITE_CONTENT = {
         {
           id: 'settings',
           tab: 'Languages & Optics',
-          title: 'Five-language UI & Prism optical settings',
+          title: 'Six-language UI & Prism optical settings',
           caption: 'Switch UI languages, filter settings by category, toggle the built-in agy-fast accelerator, and back up sanitized JSON live; scene presets and optical themes arrive with the Interface & Optics module.'
         },
         {
@@ -621,22 +629,22 @@ export const SITE_CONTENT = {
         {
           id: 'codex',
           title: 'Codex-style workflow suite & AI Assist',
-          desc: 'Millisecond local + SSH chat search (⌘+⌥+F), active-sessions bell & Priority list, drag chats across projects or into the composer as @ mentions, auto-attach long pastes, 1:1 Codex PowerSlider, AI thinking/step translation, ghost-text intent prediction, /btw tree, and /goal bar.'
+          desc: 'Millisecond local + SSH chat search (⌘+⌥+F), active-sessions bell & Priority list, drag chats across projects or into the composer as @ mentions, editable long-paste chips, 1:1 Codex PowerSlider, AI thinking/step translation, ghost-text intent prediction, /btw tree, and /goal bar.'
         },
         {
           id: 'prism',
           title: 'Prism optics & liquid vial gauge (optional module)',
-          desc: 'Install Interface & Optics for four optical palettes (Crystal, Obsidian, Alabaster, Warm), scene presets, and the liquid vial context indicator; two-stage reasoning slider memory, code folding, and inline step diffs ship by default.'
+          desc: 'Install Interface & Optics for Codex and Claude Code palettes, four optical palettes (Crystal, Obsidian, Alabaster, Warm), scene presets, and the liquid vial context indicator; two-stage reasoning slider memory, code folding, and inline step diffs ship by default.'
         },
         {
           id: 'telemetry',
-          title: 'Dual-ring quota, speed sparkline & 53-week dashboard',
-          desc: 'Inline 5h / weekly dual-ring quota and wavy breakdown popover next to the model selector, plus local SQLite/JSONL analytics tracking cache reuse, 14-request speed sparklines, CHECKPOINT compaction usage, and Chinese units / live CNY rates without rollbacks on locked DBs.'
+          title: 'Dual-ring quota, cache keep-alive & 53-week dashboard',
+          desc: 'Inline 5h / weekly dual-ring quota and wavy breakdown popover next to the model selector, plus local SQLite/JSONL analytics tracking cache reuse, 14-request speed sparklines, and CHECKPOINT compaction usage. The cache window is estimated from the observed hits of each model, with optional keep-alive for idle conversations before it expires. Chinese units and live CNY rates are supported, and usage never rolls back on locked DBs.'
         },
         {
           id: 'ssh-proxy',
-          title: 'SSH server tabs, multi-account switching & no-TUN proxy',
-          desc: 'Use + SSH to open a native remote window and switch hosts in the top bar. Closing a tab keeps its remote service running. Multi-account switching and the app proxy install on demand.'
+          title: 'Top-bar SSH server bar & memory guard',
+          desc: 'The server bar at the top of the window switches between the local machine and each SSH server, and closing a tab keeps its remote service running. A server that cannot reach Google uses the desktop connection, and a missing Node.js is installed along with Max. The memory orb shows what each process really uses and clears idle caches and orphan processes in one click.'
         }
       ],
       visuals: {
@@ -651,9 +659,9 @@ export const SITE_CONTENT = {
         telemetryAlert: 'Short-gap cache drop flagged',
         sshInput: 'ssh -p 2222 root@gpu-01 MyPass',
         sshParsed: 'Parsed root@gpu-01:2222',
-        sshDropped: 'Password stripped',
-        proxyTag: 'HTTP / SOCKS5 no-TUN',
-        keyringTag: 'OS keyring isolated'
+        sshDropped: 'Password used once, never stored',
+        proxyTag: 'One-click memory cleanup',
+        keyringTag: 'Remote uses desktop network'
       }
     },
     modules: {
@@ -697,6 +705,12 @@ export const SITE_CONTENT = {
           url: 'https://github.com/INK-Q/agy-fast',
           role: 'Bundled default accelerator (MIT)',
           desc: 'Bundles batch_search, apply_edits, quick_outline, read_slices, run_checks, and SessionStart snapshots out of the box with a one-click Settings toggle.'
+        },
+        {
+          name: 'imhanjie/agy-theme-pure',
+          url: 'https://github.com/imhanjie/agy-theme-pure',
+          role: 'Native polish and details (MIT)',
+          desc: 'Localized system context menus, Codex and Claude Code dual-mode palettes with font smoothing, per-category context usage, the 12-second cold-start reopen, and the stock Settings entry.'
         }
       ],
       communityNote: 'Also grateful to the LINUX DO community for everyday tooling ideas and open-source discussion.',
@@ -752,10 +766,12 @@ export const SITE_CONTENT = {
         {
           version: 'v1.4.6',
           tag: 'Latest',
-          title: 'SSH server bar, cache keep-alive and memory monitoring',
+          title: 'Memory guard, SSH server bar and per-model cache windows',
           highlights: [
-            'Switch SSH windows from the server bar. A host that cannot reach Google directly can use the desktop connection while the desktop is online. Supported Linux hosts can install a user-local Node.js and sync Max. Save active work: a service missing the required environment may restart once.',
-            'Cache windows use observed hits per model, with separate conversation limits for keep-alive and hot compaction. Low quota pauses keep-alive without hiding cache warmth; the threshold defaults to 15% and can be turned off. Edit sent long-paste chips, use lighter memory monitoring, and see unattributed SSH usage in the weekly overview. Dark sidebar styling has also been corrected.',
+            'New default module, Memory Booster & Guard: a draggable memory orb shows what each process really uses. One click clears idle conversation caches, orphan processes and idle database WAL files without interrupting running tasks, and an oversized language server can be restarted once everything is idle.',
+            'New default module, Top-Bar SSH Server Tabs, replaces Single-Window SSH Projects: switch between native local and remote windows from the top of the window. A host that cannot reach Google can use the desktop connection while the desktop is online. Supported Linux hosts can install a user-local Node.js and sync Max. Save active work: a service missing the required environment may restart once.',
+            'Cache windows are estimated from the observed hits of each model. Keep-alive can cover several idle conversations, with separate limits for keep-alive and hot compaction. Low quota pauses keep-alive without hiding cache warmth; the threshold defaults to 15% and can be turned off.',
+            'Korean is available, and system context menus and slash command descriptions follow the interface language. The stock Settings sidebar has a Max entry, and Interface & Optics adds Codex and Claude Code palettes. Long-paste chips can be edited before and after sending, and plain-text pastes from 1 to 32 MiB are saved as local file mentions.',
             'Removed automatic account switching on quota exhaustion; manual switching is unchanged.',
             'Update in-app from v1.4.5. From v1.4.4 or earlier, install the release ZIP over the current copy without uninstalling.'
           ]
