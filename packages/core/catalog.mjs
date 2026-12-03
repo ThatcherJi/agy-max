@@ -78,8 +78,8 @@ export const MODULE_CATALOG = Object.freeze([
     category: 'core-pack',
     displayName: Object.freeze({ 'zh-CN': '多语言与市场汉化', 'zh-TW': '多語言與市場漢化', en: 'Localization & Marketplace i18n' }),
     description: Object.freeze({
-      'zh-CN': '客户端常用原生菜单简繁英日粤本地化、Swarm 面板汉化与插件市场英文描述自动翻译。',
-      'zh-TW': '客戶端常用原生選單簡繁英日粵本地化、Swarm 面板漢化與外掛市場英文描述自動翻譯。',
+      'zh-CN': '客户端常用原生菜单简繁粤英日韩本地化、Swarm 面板汉化与插件市场英文描述自动翻译。',
+      'zh-TW': '客戶端常用原生選單簡繁粵英日韓本地化、Swarm 面板漢化與外掛市場英文描述自動翻譯。',
       en: 'Multilingual UI localization, Swarm board translation, and automatic Marketplace catalog translation.'
     }),
     settingsKeys: Object.freeze(['language', 'marketplaceTranslate']),
