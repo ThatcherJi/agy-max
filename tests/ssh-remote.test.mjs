@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import {
   validateSshDestination,
@@ -228,6 +229,25 @@ test('createRemoteTelemetryBridge runs in-memory worker over child stdio, tolera
     assert.equal(remoteSearch.results[0].conversationId, 'conv-main');
     assert.match(remoteMd.markdown, /^# Homelab Perf\n/);
     assert.ok(remoteMd.markdown.includes('Analyze homelab performance'));
+
+    // File tree of an SSH window: the worker reads the server's own disk through the shared explorer.
+    const wsDir = join(dir, 'remote-project');
+    mkdirSync(join(wsDir, 'src'), { recursive: true });
+    writeFileSync(join(wsDir, 'src', 'main.py'), 'print("hi")\n');
+    const wsUri = pathToFileURL(wsDir).href;
+    await assert.rejects(() => bridge.workspace('homelab', 'listDir', { rootUri: wsUri }), /尚未授权/);
+    const recents = await bridge.workspace('homelab', 'recent', { clientWorkspaces: [{ uri: wsUri }] });
+    assert.ok(recents.some(item => item.name === 'remote-project'));
+    const listed = await bridge.workspace('homelab', 'listDir', { rootUri: wsUri });
+    assert.deepEqual(listed.entries.map(entry => [entry.name, entry.isDirectory]), [['src', true]]);
+    const found = await bridge.workspace('homelab', 'searchFiles', { rootUri: wsUri, query: 'main' });
+    assert.equal(found.entries[0].relPath, 'src/main.py');
+    const fileUri = found.entries[0].uri;
+    assert.equal((await bridge.workspace('homelab', 'readFile', { rootUri: wsUri, fileUri })).content, 'print("hi")\n');
+    await bridge.workspace('homelab', 'writeFile', { rootUri: wsUri, fileUri, content: 'print("bye")\n', overwrite: true });
+    assert.equal(readFileSync(join(wsDir, 'src', 'main.py'), 'utf8'), 'print("bye")\n');
+    assert.equal((await bridge.workspace('homelab', 'mount', wsDir)).name, 'remote-project');
+    await assert.rejects(() => bridge.workspace('homelab', 'pickFolder'), /不支持的远端文件操作/);
   } finally {
     await bridge.close();
   }

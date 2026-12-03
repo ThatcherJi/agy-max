@@ -24,6 +24,9 @@ export async function registerModule(bus, ctx) {
   const priorityScopeFor = sshHost => sshHost ? `ssh:${sshHost}` : 'local';
   const priority = createPriorityStore(ctx.dataDir);
   const explorer = createWorkspaceExplorer({ dataDir: ctx.dataDir, appDir: ctx.appDir });
+  // In an SSH window the tree reads the server's disk through the remote worker; URIs there are the server's own paths.
+  const remoteUri = uri => (typeof uri === 'string' && uri.trim() && !/^file:\/\//i.test(uri.trim()) ? resolveRemotePosixPath(uri) : uri);
+  const remoteWorkspace = (sshHost, op, args) => ctx.remote.workspace(sshHost, op, args);
 
   bus.on('priority.initialState', 'workspace-nav', (_cur, { sshHost }) =>
     priority.get(priorityScopeFor(sshHost))
@@ -122,37 +125,48 @@ export async function registerModule(bus, ctx) {
   });
 
   bus.registerRpc('workspace-nav', 'workspace.recent', async (request, rpcCtx) => {
-    if (await rpcCtx.resolveHost()) return { ok: true, sshRemote: true, workspaces: [] };
+    const sshHost = await rpcCtx.resolveHost();
+    if (sshHost) {
+      const clientWorkspaces = (Array.isArray(request.clientWorkspaces) ? request.clientWorkspaces : []).slice(0, 30)
+        .map(item => ({ ...(item && typeof item === 'object' ? item : {}), uri: remoteUri(item?.uri || item?.path || item) }));
+      return { ok: true, sshRemote: true, workspaces: await remoteWorkspace(sshHost, 'recent', { clientWorkspaces }) };
+    }
     return { ok: true, workspaces: explorer.recentWorkspaces({ clientWorkspaces: request.clientWorkspaces }) };
   });
 
   bus.registerRpc('workspace-nav', 'workspace.mount', async (request, rpcCtx) => {
-    if (await rpcCtx.resolveHost()) throw new Error('SSH 远端窗口请使用客户端原生远程工作区');
+    const sshHost = await rpcCtx.resolveHost();
+    if (sshHost) return remoteWorkspace(sshHost, 'mount', remoteUri(request.uri));
     return explorer.mountWorkspace(request.uri);
   });
 
   bus.registerRpc('workspace-nav', 'workspace.listDir', async (request, rpcCtx) => {
-    if (await rpcCtx.resolveHost()) throw new Error('SSH 远端窗口暂不支持本地文件树读取');
+    const sshHost = await rpcCtx.resolveHost();
+    if (sshHost) return remoteWorkspace(sshHost, 'listDir', { rootUri: remoteUri(request.rootUri), relPath: request.relPath });
     return explorer.listDir({ rootUri: request.rootUri, relPath: request.relPath });
   });
 
   bus.registerRpc('workspace-nav', 'workspace.searchFiles', async (request, rpcCtx) => {
-    if (await rpcCtx.resolveHost()) throw new Error('SSH 远端窗口暂不支持本地文件筛选');
+    const sshHost = await rpcCtx.resolveHost();
+    if (sshHost) return remoteWorkspace(sshHost, 'searchFiles', { rootUri: remoteUri(request.rootUri), query: request.query, limit: request.limit });
     return explorer.searchFiles({ rootUri: request.rootUri, query: request.query, limit: request.limit });
   });
 
   bus.registerRpc('workspace-nav', 'workspace.readFile', async (request, rpcCtx) => {
-    if (await rpcCtx.resolveHost()) throw new Error('SSH 远端窗口暂不支持本地文件预览');
+    const sshHost = await rpcCtx.resolveHost();
+    if (sshHost) return remoteWorkspace(sshHost, 'readFile', { rootUri: remoteUri(request.rootUri), fileUri: remoteUri(request.fileUri) });
     return explorer.readFilePreview({ rootUri: request.rootUri, fileUri: request.fileUri });
   });
 
   bus.registerRpc('workspace-nav', 'workspace.writeFile', async (request, rpcCtx) => {
-    if (await rpcCtx.resolveHost()) throw new Error('SSH 远端窗口暂不支持本地文件编辑');
-    return explorer.writeTextFile({ rootUri: request.rootUri, fileUri: request.fileUri, content: request.content, expectedMtimeMs: request.expectedMtimeMs, overwrite: request.overwrite === true });
+    const sshHost = await rpcCtx.resolveHost();
+    const edit = { content: request.content, expectedMtimeMs: request.expectedMtimeMs, overwrite: request.overwrite === true };
+    if (sshHost) return remoteWorkspace(sshHost, 'writeFile', { rootUri: remoteUri(request.rootUri), fileUri: remoteUri(request.fileUri), ...edit });
+    return explorer.writeTextFile({ rootUri: request.rootUri, fileUri: request.fileUri, ...edit });
   });
 
   bus.registerRpc('workspace-nav', 'workspace.pickFolder', async (_request, rpcCtx) => {
-    if (await rpcCtx.resolveHost()) throw new Error('SSH 远端窗口不支持打开本机文件夹选择器');
+    if (await rpcCtx.resolveHost()) throw new Error('SSH 远端窗口不能打开本机的文件夹选择器，请从最近的工作区里选择');
     return explorer.pickFolder();
   });
 }
