@@ -121,6 +121,7 @@ test('window relay aligns target window bounds, switches in place without minimi
       validateDestination: validateSshDestination,
       home: f.home,
       userDataDir: f.userDataDir,
+      onProgress: (host, stage) => events.push({ kind: 'progress', host, stage }),
       sleep: async () => {}
     });
 
@@ -141,6 +142,9 @@ test('window relay aligns target window bounds, switches in place without minimi
     windows.get('win-autodl').bounds = { left: 180, top: 90, width: 1500, height: 920, windowState: 'normal' };
     const sw2 = await relay.switchTo({ sourceTargetId: 'win-autodl', callerHost: 'autodl-4090', targetHost: 'seeta-a100' });
     assert.equal(sw2.reused, false);
+    // Only a new connection reports steps for the strip's progress bar; raising an open window is instant.
+    assert.deepEqual(events.filter(e => e.kind === 'progress').map(e => `${e.host}:${e.stage}`),
+      ['prepare', 'connect', 'window', 'done'].map(stage => `seeta-a100:${stage}`));
     assert.deepEqual(windows.get('win-seeta').bounds, { left: 180, top: 90, width: 1500, height: 920, windowState: 'normal' });
     assert.equal(windows.get('win-autodl').bounds.windowState, 'normal');
     // Switching only raises the target: no window is ever minimized, so tiled side-by-side windows stay tiled.
