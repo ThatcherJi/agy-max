@@ -209,6 +209,8 @@ export function createWindowRelay({
   syncRemote,
   prepareRemote,
   restartStaleServer,
+  // (host, stage): 'prepare' | 'connect' | 'window' | 'sync' | 'restart' | 'done', shown as the strip's progress bar.
+  onProgress = () => {},
   sleep = ms => new Promise(r => setTimeout(r, ms))
 }) {
   const connectingHosts = new Set();
@@ -472,7 +474,9 @@ export function createWindowRelay({
       }
 
       // Network setup first, so the server starts with the proxy when the host cannot reach Google itself.
+      onProgress(destHost, 'prepare');
       if (prepareRemote) await Promise.race([prepareRemote(destHost).catch(() => null), sleep(20000)]);
+      onProgress(destHost, 'connect');
       const connectRes = await hubWindows.evalIn(
         localWin.targetId,
         `globalThis.sshRemote?.connect?.(${JSON.stringify(destHost)},${JSON.stringify(resolvedConfigFile ? { configFile: resolvedConfigFile } : {})})`,
@@ -484,6 +488,7 @@ export function createWindowRelay({
         throw new Error(connectRes.message || `无法连接到 ${destHost}`);
       }
 
+      onProgress(destHost, 'window');
       destWin = await waitForHostWindow(destHost, 4500);
       if (!destWin) throw Error('远端窗口仍在加载，请从顶栏再次选择该服务器');
       await applyWindowBounds(destWin.targetId, sourceBounds);
@@ -491,6 +496,7 @@ export function createWindowRelay({
       return { ok: true, host: destHost, reused: false };
     } finally {
       connectingHosts.delete(destHost);
+      onProgress(destHost, 'done');
       broadcastRefresh();
     }
   }
@@ -553,6 +559,15 @@ export function createWindowRelay({
     if (!target || target.sshKind !== 'ssh' || target.targetId !== targetId || !syncRemote) return;
     const nativeHost = await hubWindows.evalIn(targetId, 'globalThis.sshRemote?.getState?.().then(state => state.currentHost)');
     if (nativeHost !== host) return;
+    onProgress(host, 'sync');
+    try {
+      await setUpServer(host, targetId);
+    } finally {
+      onProgress(host, 'done');
+    }
+  }
+
+  async function setUpServer(host, targetId) {
     if (prepareRemote) await prepareRemote(host);
     // A failed Max install must not keep a server without proxy or Node from being restarted below.
     let syncError = null;
@@ -566,6 +581,7 @@ export function createWindowRelay({
     // A server started before the proxy or Node was set up (first connect, restored window) lacks them: restart it once.
     if (prepareRemote && restartStaleServer && !restartedHosts.has(host) && (await prepareRemote(host))?.stale > 0) {
       restartedHosts.add(host);
+      onProgress(host, 'restart');
       // Close the window first: a window left on a stopped server only shows an error, and native connect reuses it.
       await hubWindows.evalIn(targetId, 'globalThis.electronNative?.close?.()', { awaitPromise: false }).catch(() => {});
       await sleep(300);

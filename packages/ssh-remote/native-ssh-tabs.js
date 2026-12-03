@@ -13,6 +13,8 @@
     let data = { currentHost: '', localOpen: true, localEmail: '', tabs: [], availableHosts: [] };
 
     let popoverOpen = false;
+    let addDialogOpen = false;
+    let progress = null; // { host, stage, startedAt } while a server is connecting or being set up
     let popoverAnchorRect = null;
     let contextMenu = null; // { x, y, tab }
     let card = null; // { host, kind: 'upgrade' | 'account', rect }
@@ -50,6 +52,35 @@
       styleEl.setAttribute('data-agy-ssh-tabs-style', '1');
       styleEl.textContent = `
         @keyframes agy-ssh-tab-spin { to { transform: rotate(360deg); } }
+        @keyframes agy-ssh-progress-slide { to { background-position: 28px 0; } }
+        .agy-ssh-progress {
+          position: fixed;
+          top: ${STRIP_H - 2}px;
+          left: 0;
+          right: 0;
+          z-index: 31;
+          height: 2px;
+          background: color-mix(in srgb, var(--primary, #3b82f6) 18%, transparent);
+          pointer-events: none;
+        }
+        .agy-ssh-progress-bar {
+          height: 100%;
+          background: repeating-linear-gradient(90deg, var(--primary, #3b82f6) 0 14px, color-mix(in srgb, var(--primary, #3b82f6) 55%, transparent) 14px 28px);
+          background-size: 28px 100%;
+          animation: agy-ssh-progress-slide 0.7s linear infinite;
+          transition: width 0.4s ease;
+        }
+        .agy-ssh-progress-label {
+          flex-shrink: 1;
+          min-width: 0;
+          margin-left: 6px;
+          overflow: hidden;
+          font-size: 11.5px;
+          color: var(--muted-foreground);
+          white-space: nowrap;
+          text-overflow: ellipsis;
+        }
+        @media (prefers-reduced-motion: reduce) { .agy-ssh-progress-bar { animation: none; } }
         /* shortcut: only the app's top container is resized; other 100vh/dvh descendants (none in 2.37) would overflow by the strip height. */
         html[data-agy-ssh-strip] #root { height: 100dvh; padding-top: ${STRIP_H}px; box-sizing: border-box; }
         html[data-agy-ssh-strip] #root > div:first-of-type { height: 100% !important; }
@@ -268,6 +299,78 @@
           cursor: pointer;
         }
         .agy-ssh-host-row:hover { background: var(--secondary); }
+        .agy-ssh-link-btn {
+          padding: 2px 6px;
+          border: 0;
+          border-radius: 6px;
+          background: transparent;
+          color: var(--primary);
+          font: inherit;
+          font-size: 12px;
+          cursor: pointer;
+        }
+        .agy-ssh-link-btn:hover { background: var(--secondary); }
+        .agy-ssh-dialog-mask {
+          position: fixed;
+          inset: 0;
+          z-index: 2147482700;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          background: rgba(0, 0, 0, 0.38);
+          -webkit-app-region: no-drag;
+          app-region: no-drag;
+        }
+        .agy-ssh-dialog {
+          width: min(560px, 94vw);
+          max-height: 92vh;
+          overflow-y: auto;
+          border-radius: 14px;
+          border: 1px solid var(--border);
+          background: var(--card, var(--background));
+          color: var(--foreground);
+          box-shadow: 0 24px 64px rgba(0, 0, 0, 0.32);
+          font-size: 12.5px;
+        }
+        .agy-ssh-dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 18px 4px; }
+        .agy-ssh-dialog-title { margin: 0; font-size: 15px; font-weight: 600; }
+        .agy-ssh-dialog-sub { margin: 3px 0 0; color: var(--muted-foreground); font-size: 12px; }
+        .agy-ssh-dialog-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 14px; padding: 12px 18px 16px; }
+        .agy-ssh-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+        .agy-ssh-dialog .agy-ssh-pop-input { box-sizing: border-box; }
+        .agy-ssh-field[data-wide] { grid-column: 1 / -1; }
+        .agy-ssh-field > label, .agy-ssh-field-label { font-weight: 500; }
+        .agy-ssh-field-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+        .agy-ssh-hint { color: var(--muted-foreground); font-size: 11.5px; }
+        .agy-ssh-host-port { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 14px; }
+        .agy-ssh-seg { display: inline-flex; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); }
+        .agy-ssh-seg > button {
+          height: 26px;
+          padding: 0 14px;
+          border: 0;
+          border-radius: 6px;
+          background: transparent;
+          color: var(--foreground);
+          font: inherit;
+          font-size: 12px;
+          cursor: pointer;
+        }
+        .agy-ssh-seg > button[aria-checked="true"] { background: var(--primary); color: var(--primary-foreground); }
+        .agy-ssh-seg > button:focus-visible, .agy-ssh-link-btn:focus-visible, .agy-ssh-btn-ghost:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+        .agy-ssh-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border); }
+        .agy-ssh-btn-ghost {
+          height: 31px;
+          padding: 0 13px;
+          border-radius: 7px;
+          border: 1px solid var(--border);
+          background: var(--secondary);
+          color: var(--foreground);
+          font: inherit;
+          font-size: 12px;
+          cursor: pointer;
+          white-space: nowrap;
+        }
+        .agy-ssh-btn-ghost:disabled { opacity: 0.5; cursor: default; }
         .agy-ssh-ctx-menu {
           position: fixed;
           z-index: 2147482650;
@@ -329,6 +432,9 @@
             availableHosts: Array.isArray(res.availableHosts) ? res.availableHosts : []
           };
           hydrated = true;
+          // A window that loaded mid-connection missed the pushed steps; one that missed the end drops the bar here.
+          if (res.progress?.host) setProgress(String(res.progress.host), String(res.progress.stage));
+          else if (progress && PROGRESS_STAGES[progress.stage][0] === 4) progress = null;
           emit();
         }
       } catch {
@@ -339,16 +445,37 @@
       return data;
     }
 
+    // step, bar width in percent, zh, en
+    const PROGRESS_STAGES = {
+      prepare: [1, 12, '检查服务器网络和环境', 'Checking the server network and environment'],
+      connect: [2, 45, '连接服务器并启动远端服务', 'Connecting and starting the remote service'],
+      window: [3, 75, '打开远端窗口', 'Opening the remote window'],
+      sync: [4, 90, '检查并同步远端的 Antigravity Max', 'Checking and syncing Antigravity Max on the server'],
+      restart: [4, 95, '重启远端服务并重新连接', 'Restarting the remote service and reconnecting']
+    };
+    function setProgress(host, stage) {
+      if (!Object.hasOwn(PROGRESS_STAGES, stage)) {
+        if (progress?.host !== host) return;
+        progress = null;
+      } else {
+        progress = { host, stage, startedAt: progress?.host === host ? progress.startedAt : Date.now() };
+      }
+      emit();
+    }
+
     async function handleSwitch(targetHost, configFile = '') {
       const normTarget = String(targetHost || '').trim();
       const curHost = data.currentHost || currentSshHostFromWindow();
       if (normTarget === curHost || switchingHost !== null) return;
       switchingHost = normTarget;
+      // A server whose window is not open yet takes a while: show the bar at once, the host reports the later steps.
+      if (normTarget && !data.tabs.some(tab => tab.host === normTarget && tab.open)) setProgress(normTarget, 'prepare');
       popoverOpen = false;
       contextMenu = null;
       emit();
       try {
-        await env.request('sshTabs.switch', { host: normTarget, configFile }, 45000);
+        // The host allows 20 s of network setup, 40 s for the native connection and 4.5 s for the window.
+        await env.request('sshTabs.switch', { host: normTarget, configFile }, 90000);
         await refreshData();
       } catch (err) {
         env.notify?.({
@@ -357,6 +484,8 @@
         });
       } finally {
         switchingHost = null;
+        // Setting up the server after its window opens ('sync', 'restart') is ended by the host, not by this request.
+        if (progress?.host === normTarget && PROGRESS_STAGES[progress.stage]?.[0] < 4) progress = null;
         emit();
       }
     }
@@ -489,8 +618,14 @@
           style: { top: `${top}px`, left: `${left}px` },
           onKeyDown: ev => { if (ev.key === 'Escape') onClose(); }
         },
-          h('div', { style: { fontWeight: 600, fontSize: 12.5 } },
-            uiText('连接远程 SSH 服务器（同位置切窗）', 'Open SSH Server Tab')
+          h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
+            h('span', { style: { fontWeight: 600, fontSize: 12.5 } }, uiText('连接远程 SSH 服务器（同位置切窗）', 'Open SSH Server Tab')),
+            h('button', {
+              type: 'button',
+              className: 'agy-ssh-link-btn',
+              'data-testid': 'agy-ssh-add-server',
+              onClick: () => { onClose(); addDialogOpen = true; emit(); }
+            }, uiText('+ 新增服务器', '+ New server'))
           ),
           h('form', {
             style: { display: 'flex', gap: 6 },
@@ -539,6 +674,184 @@
           filteredHosts.length === 0 && !parsedCmd && h('div', {
             style: { padding: '6px 4px', fontSize: 11.5, color: 'var(--muted-foreground)' }
           }, uiText('未找到 ~/.ssh/config 主机，可直接输入或粘贴 ssh 命令连接。', 'No ~/.ssh/config hosts found. Paste an ssh command above.'))
+        )
+      );
+    }
+
+    // The add-server form. A password is used once to install Max's key and is never stored; the remote side is always Antigravity's own service.
+    function AddServerDialog({ onClose }) {
+      const uiText = env.uiText;
+      const [form, setForm] = R.useState({ host: '', port: '22', user: 'root', name: '', auth: 'password', password: '', keyPath: '', jump: '' });
+      const [busy, setBusy] = R.useState(''); // '' | 'save' | 'connect'
+      const [errMsg, setErrMsg] = R.useState('');
+      const set = patch => { setForm(prev => ({ ...prev, ...patch })); setErrMsg(''); };
+
+      const knownHosts = R.useMemo(() => {
+        const known = new Map(data.availableHosts.map(item => [item.host, item]));
+        for (const item of data.tabs) if (!known.has(item.host)) known.set(item.host, item);
+        return [...known.values()];
+      }, [data]);
+
+      // Pasting "user@host:port" or a whole ssh command into the host field fills the other fields.
+      const onHostPaste = ev => {
+        const text = String(ev.clipboardData?.getData('text/plain') || '').trim();
+        const command = typeof parseSshCommand === 'function' ? parseSshCommand(text) : null;
+        if (command?.valid) {
+          ev.preventDefault();
+          const password = pastedPassword(text, command);
+          set({
+            host: command.host,
+            ...(command.user ? { user: command.user } : {}),
+            ...(command.port ? { port: String(command.port) } : {}),
+            ...(command.identityFile ? { auth: 'key', keyPath: command.identityFile } : {}),
+            ...(command.proxyJump ? { jump: command.proxyJump } : {}),
+            ...(password ? { auth: 'password', password } : {})
+          });
+          return;
+        }
+        const m = text.match(/^(?:([A-Za-z0-9_][\w.-]*)@)?([A-Za-z0-9][A-Za-z0-9.-]*)(?::(\d{1,5}))?$/);
+        if (!m || (!m[1] && !m[3])) return;
+        ev.preventDefault();
+        set({ host: m[2], ...(m[1] ? { user: m[1] } : {}), ...(m[3] ? { port: m[3] } : {}) });
+      };
+
+      const submit = async connect => {
+        if (busy) return;
+        const host = form.host.trim();
+        const user = form.user.trim();
+        const port = Number(form.port);
+        const fail = (zh, en) => setErrMsg(uiText(zh, en));
+        if (!host) return fail('请填写主机', 'Enter a host');
+        if (!Number.isInteger(port) || port < 1 || port > 65535) return fail('端口要在 1 到 65535 之间', 'The port must be between 1 and 65535');
+        const suggested = typeof parseSshCommand === 'function' ? parseSshCommand(`ssh -p ${port} ${user ? `${user}@` : ''}${host}`) : null;
+        const alias = form.name.trim() || suggested?.suggestedAlias || '';
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(alias)) return fail('名称只能用字母、数字、点、横线和下划线', 'Use letters, digits, dots, hyphens and underscores in the name');
+        if (knownHosts.some(item => item.host === alias)) return fail(`已有名为 ${alias} 的服务器，请换一个名称`, `A server named ${alias} already exists; choose another name`);
+        if (form.auth === 'password' && !form.password) return fail('请填写密码，或把登录方式改成私钥或自动', 'Enter the password, or switch to key or automatic login');
+        if (form.auth === 'key' && !form.keyPath.trim()) return fail('请填写私钥文件的路径', 'Enter the path of the private key file');
+
+        setBusy(connect ? 'connect' : 'save');
+        setErrMsg('');
+        try {
+          const entry = { alias, host, user, port, proxyJump: form.jump, source: 'form' };
+          if (form.auth === 'password') await env.request('ssh.installKey', { ...entry, password: form.password }, 60000);
+          else await env.request('ssh.saveConfigHost', { ...entry, identityFile: form.auth === 'key' ? form.keyPath.trim() : '' }, 10000);
+          await refreshData();
+          onClose();
+          if (connect) void handleSwitch(alias);
+          else env.notify?.({
+            title: uiText(`已保存服务器 ${alias}`, `Saved server ${alias}`),
+            message: uiText('在「+ SSH」的列表里点一下就能连接', 'Pick it from the + SSH list to connect')
+          });
+        } catch (err) {
+          setErrMsg(err?.message || uiText('保存失败', 'Could not save the server'));
+          setBusy('');
+        }
+      };
+
+      const field = (id, label, control, { wide = false, hint = '' } = {}) => h('div', { className: 'agy-ssh-field', 'data-wide': wide ? '' : undefined },
+        h('label', { htmlFor: id }, label),
+        control,
+        hint && h('span', { className: 'agy-ssh-hint' }, hint)
+      );
+      const input = (id, key, props = {}) => h('input', {
+        id,
+        className: 'agy-ssh-pop-input',
+        value: form[key],
+        autoComplete: 'off',
+        spellCheck: false,
+        onChange: ev => set({ [key]: ev.target.value }),
+        ...props
+      });
+      const authModes = [
+        ['password', uiText('密码', 'Password')],
+        ['key', uiText('私钥', 'Private key')],
+        ['auto', uiText('自动', 'Automatic')]
+      ];
+
+      return h('div', {
+        className: 'agy-ssh-dialog-mask',
+        'data-testid': 'agy-ssh-add-dialog',
+        onMouseDown: ev => { if (ev.target === ev.currentTarget && !busy) onClose(); },
+        onKeyDown: ev => { if (ev.key === 'Escape' && !busy) onClose(); }
+      },
+        h('form', {
+          className: 'agy-ssh-dialog',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-labelledby': 'agy-ssh-add-title',
+          onSubmit: ev => { ev.preventDefault(); void submit(true); }
+        },
+          h('div', { className: 'agy-ssh-dialog-head' },
+            h('div', null,
+              h('h2', { id: 'agy-ssh-add-title', className: 'agy-ssh-dialog-title' }, uiText('新增 SSH 服务器', 'Add an SSH server')),
+              h('p', { className: 'agy-ssh-dialog-sub' }, uiText(
+                '保存后会出现在「+ SSH」的服务器列表里，点一下就能连接。远端使用 Antigravity 原生服务。',
+                'Saved servers appear in the + SSH list. The server runs the native Antigravity service.'
+              ))
+            ),
+            h('button', { type: 'button', className: 'agy-ssh-link-btn', style: { color: 'var(--muted-foreground)', fontSize: 16, lineHeight: 1 }, 'aria-label': uiText('关闭', 'Close'), disabled: Boolean(busy), onClick: onClose }, '×')
+          ),
+          h('div', { className: 'agy-ssh-dialog-body' },
+            h('div', { className: 'agy-ssh-host-port' },
+              field('agy-ssh-add-host', uiText('主机', 'Host'), input('agy-ssh-add-host', 'host', {
+                autoFocus: true,
+                placeholder: uiText('域名或 IP，粘贴 user@host:port 会自动拆开', 'Domain or IP; paste user@host:port to split it'),
+                onPaste: onHostPaste
+              })),
+              field('agy-ssh-add-port', uiText('端口', 'Port'), input('agy-ssh-add-port', 'port', { inputMode: 'numeric' }))
+            ),
+            field('agy-ssh-add-user', uiText('用户名', 'User'), input('agy-ssh-add-user', 'user')),
+            field('agy-ssh-add-name', uiText('名称（可选）', 'Name (optional)'), input('agy-ssh-add-name', 'name', { placeholder: uiText('如 prod-gpu', 'e.g. prod-gpu') })),
+            h('div', { className: 'agy-ssh-field', 'data-wide': '' },
+              h('div', { className: 'agy-ssh-field-row' },
+                h('span', { className: 'agy-ssh-field-label', id: 'agy-ssh-add-auth-label' }, uiText('登录方式', 'Sign-in method')),
+                h('div', { className: 'agy-ssh-seg', role: 'radiogroup', 'aria-labelledby': 'agy-ssh-add-auth-label' },
+                  authModes.map(([mode, label]) => h('button', {
+                    key: mode,
+                    type: 'button',
+                    role: 'radio',
+                    'aria-checked': String(form.auth === mode),
+                    'data-testid': `agy-ssh-add-auth-${mode}`,
+                    onClick: () => set({ auth: mode })
+                  }, label))
+                )
+              ),
+              form.auth === 'password' && input('agy-ssh-add-password', 'password', {
+                type: 'password',
+                'aria-label': uiText('密码', 'Password'),
+                placeholder: uiText('密码', 'Password')
+              }),
+              form.auth === 'key' && input('agy-ssh-add-key', 'keyPath', {
+                'aria-label': uiText('私钥文件路径', 'Private key path'),
+                placeholder: '~/.ssh/id_ed25519'
+              }),
+              h('span', { className: 'agy-ssh-hint' }, form.auth === 'password'
+                ? uiText('只用一次，用来把公钥装到服务器上，之后免密登录。密码不会保存。', 'Used once to install a public key on the server for password-free login. It is never stored.')
+                : form.auth === 'key'
+                  ? uiText('填本机上私钥文件的路径。', 'The path of the private key file on this computer.')
+                  : uiText('使用 ssh-agent 或 ~/.ssh 里的默认密钥。', 'Uses ssh-agent or the default keys in ~/.ssh.'))
+            ),
+            field('agy-ssh-add-jump', uiText('跳板机（可选）', 'Jump host (optional)'), h('select', {
+              id: 'agy-ssh-add-jump',
+              className: 'agy-ssh-pop-input',
+              value: form.jump,
+              onChange: ev => set({ jump: ev.target.value })
+            },
+              h('option', { value: '' }, uiText('不使用，直接连接', 'None, connect directly')),
+              // A pasted command may name a jump host that is not in the list.
+              form.jump && !knownHosts.some(item => item.host === form.jump) && h('option', { value: form.jump }, form.jump),
+              knownHosts.map(item => h('option', { key: item.host, value: item.host }, item.detail ? `${item.host} (${item.detail})` : item.host))
+            ), { wide: true }),
+            errMsg && h('div', { className: 'agy-ssh-field', 'data-wide': '', role: 'alert', style: { color: 'var(--error, #ef4444)' } }, errMsg)
+          ),
+          h('div', { className: 'agy-ssh-dialog-foot' },
+            h('button', { type: 'button', className: 'agy-ssh-btn-ghost', disabled: Boolean(busy), onClick: onClose }, uiText('取消', 'Cancel')),
+            h('button', { type: 'button', className: 'agy-ssh-btn-ghost', 'data-testid': 'agy-ssh-add-save', disabled: Boolean(busy), onClick: () => void submit(false) },
+              busy === 'save' ? uiText('保存中…', 'Saving…') : uiText('保存', 'Save')),
+            h('button', { type: 'submit', className: 'agy-ssh-pop-btn', 'data-testid': 'agy-ssh-add-connect', disabled: Boolean(busy) },
+              busy === 'connect' ? uiText('保存中…', 'Saving…') : uiText('保存并连接', 'Save and connect'))
+          )
         )
       );
     }
@@ -609,9 +922,26 @@
         return () => listeners.delete(fn);
       }, []);
 
+      // Tick once a second while connecting so the elapsed time shows the window is not frozen.
+      const connecting = Boolean(progress);
+      R.useEffect(() => {
+        if (!connecting) return undefined;
+        const timer = setInterval(() => force(n => n + 1), 1000);
+        return () => clearInterval(timer);
+      }, [connecting]);
+
       if (!enabled) return null;
 
       const uiText = env.uiText;
+      // shortcut: a step whose end was never reported is dropped after 5 minutes; no known step takes that long.
+      const shown = progress && Date.now() - progress.startedAt < 300000 ? progress : null;
+      const [step, percent, zhStep, enStep] = shown ? PROGRESS_STAGES[shown.stage] : [];
+      const seconds = shown ? Math.max(0, Math.round((Date.now() - shown.startedAt) / 1000)) : 0;
+      // Step 4 runs after the window is open, also for windows restored at startup.
+      const progressText = shown && uiText(
+        `${step < 4 ? '正在连接' : '正在设置'} ${shown.host}：${zhStep}（第 ${step}/4 步，已用 ${seconds} 秒）`,
+        `${step < 4 ? 'Connecting to' : 'Setting up'} ${shown.host}: ${enStep} (step ${step} of 4, ${seconds}s)`
+      );
       const curHost = data.currentHost || currentSshHostFromWindow();
       const isLocalActive = !curHost;
       const openCard = (ev, host, kind) => {
@@ -725,13 +1055,24 @@
               if (popoverOpen) void refreshData();
               emit();
             }
-          }, svg(ICON.plus, 13), 'SSH')
+          }, svg(ICON.plus, 13), 'SSH'),
+          shown && h('span', { className: 'agy-ssh-progress-label', 'data-testid': 'agy-ssh-progress-label', role: 'status' }, progressText)
         ),
+        shown && h('div', {
+          className: 'agy-ssh-progress',
+          'data-testid': 'agy-ssh-progress',
+          role: 'progressbar',
+          'aria-valuemin': 0,
+          'aria-valuemax': 100,
+          'aria-valuenow': percent,
+          'aria-valuetext': progressText
+        }, h('div', { className: 'agy-ssh-progress-bar', style: { width: `${percent}%` } })),
         globalThis.ReactDOM.createPortal(h(R.Fragment, null,
           popoverOpen && h(AddHostPopover, {
             anchorRect: popoverAnchorRect,
             onClose: () => { popoverOpen = false; emit(); }
           }),
+          addDialogOpen && h(AddServerDialog, { onClose: () => { addDialogOpen = false; emit(); } }),
           contextMenu && h(TabContextMenu, {
             menu: contextMenu,
             onClose: () => { contextMenu = null; emit(); }
@@ -855,6 +1196,7 @@
     const onWindowFocus = () => { if (enabled) ensureOverlay(); void refreshData(); };
     win?.addEventListener('focus', onWindowFocus);
     globalThis.__agySshTabsRefresh = () => { void refreshData(); };
+    globalThis.__agySshTabsProgress = update => setProgress(String(update?.host || ''), String(update?.stage || ''));
     globalThis.__agySshTabsUpgradeResult = result => env.notify?.({
       title: result.error
         ? env.uiText('远端安装或升级未完成', 'Remote installation or upgrade did not finish')
@@ -869,6 +1211,7 @@
       enabled = Boolean(modEnabled && curSettings?.sshServerTabs !== false);
       if (!enabled) {
         popoverOpen = false;
+        addDialogOpen = false;
         contextMenu = null;
         card = null;
         removeOverlay();
@@ -885,6 +1228,7 @@
       enabled = false;
       if (globalThis.__agySshTabsRefresh) delete globalThis.__agySshTabsRefresh;
       delete globalThis.__agySshTabsUpgradeResult;
+      delete globalThis.__agySshTabsProgress;
       win?.removeEventListener('focus', onWindowFocus);
       try { overlayRoot?.unmount?.(); } catch {}
       removeOverlay();

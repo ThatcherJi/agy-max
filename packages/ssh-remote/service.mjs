@@ -7,7 +7,7 @@ import { installSshKey } from './ssh-key.mjs';
 export async function registerModule(bus, ctx) {
   const importCoreLib = name => import(pathToFileURL(join(ctx.pluginRoot, 'lib', name)).href);
   const [
-    { saveHostToSshConfig },
+    { saveHostToSshConfig, isValidProxyJump },
     { parseSshTarget, resolveSshWindowConfig, validateSshDestination },
     { antigravityUserDataDir },
     { collectPackage, encodePackage },
@@ -88,6 +88,14 @@ export async function registerModule(bus, ctx) {
     return prep;
   };
   const tabsStore = createSshTabsStore({ filePath: join(ctx.dataDir, 'ssh-tabs.json') });
+  // The window the user is looking at changes mid-connection (source, then the new server window), so tell all of them.
+  let currentProgress = null;
+  const reportProgress = (host, stage) => {
+    if (stage !== 'done') currentProgress = { host, stage };
+    else if (currentProgress?.host === host) currentProgress = null;
+    const call = `globalThis.__agySshTabsProgress?.(${JSON.stringify({ host, stage })})`;
+    for (const { targetId } of ctx.hubWindows?.list() || []) void ctx.hubWindows.evalIn(targetId, call, { awaitPromise: false }).catch(() => {});
+  };
   const relay = createWindowRelay({
     hubWindows: ctx.hubWindows,
     tabsStore,
@@ -96,7 +104,8 @@ export async function registerModule(bus, ctx) {
     userDataDir,
     syncRemote,
     prepareRemote,
-    restartStaleServer: host => installRemoteMax.prepare(host, 'restart')
+    restartStaleServer: host => installRemoteMax.prepare(host, 'restart'),
+    onProgress: reportProgress
   });
 
   // Keyed by window: a reconnect after an upgrade opens a new window and is checked again.
@@ -118,7 +127,7 @@ export async function registerModule(bus, ctx) {
     const sourceTargetId = rpcCtx.clientId || '';
 
     if (request.method === 'sshTabs.list') {
-      return relay.snapshot(callerHost);
+      return { ...relay.snapshot(callerHost), progress: currentProgress };
     }
     if (request.method === 'sshTabs.switch') {
       return relay.switchTo({
@@ -152,20 +161,24 @@ export async function registerModule(bus, ctx) {
 
   bus.registerRpc('ssh-remote', 'ssh.installKey', async (request, rpcCtx) => {
     if (rpcCtx.sshKind === 'ssh') throw Error('只能在本机窗口配置免密登录');
-    if (!ctx.settings.get().sshCommandPaste) throw new Error('SSH 命令识别已关闭');
+    // The setting switches off recognising pasted commands; the add-server form is an explicit request.
+    if (request.source !== 'form' && !ctx.settings.get().sshCommandPaste) throw new Error('SSH 命令识别已关闭');
     const user = String(request.user || '').trim();
     const host = String(request.host || '').trim();
     const port = Number(request.port) || 0;
     const destination = validateSshDestination(`${user ? `${user}@` : ''}${host}`);
     if (port && (!Number.isInteger(port) || port < 1 || port > 65535)) throw Error('无效的 SSH 端口');
-    const { identityFile } = await installSshKey({ targetArgs: [...(port ? ['-p', String(port)] : []), '--', destination], password: request.password, home: ctx.home });
-    const saved = saveHostToSshConfig({ alias: request.alias, host, user, port, identityFile });
+    const proxyJump = String(request.proxyJump || '').trim();
+    if (proxyJump && !isValidProxyJump(proxyJump)) throw Error('无效的 ProxyJump 参数');
+    const targetArgs = [...(port ? ['-p', String(port)] : []), ...(proxyJump ? ['-J', proxyJump] : []), '--', destination];
+    const { identityFile } = await installSshKey({ targetArgs, password: request.password, home: ctx.home });
+    const saved = saveHostToSshConfig({ alias: request.alias, host, user, port, identityFile, proxyJump });
     relay.broadcastRefresh();
     return saved;
   });
 
   bus.registerRpc('ssh-remote', 'ssh.saveConfigHost', async (request) => {
-    if (!ctx.settings.get().sshCommandPaste) throw new Error('SSH 命令识别已关闭');
+    if (request.source !== 'form' && !ctx.settings.get().sshCommandPaste) throw new Error('SSH 命令识别已关闭');
     const saved = saveHostToSshConfig({
       alias: request.alias,
       host: request.host,
