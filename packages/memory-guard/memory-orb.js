@@ -1,6 +1,7 @@
 (() => {
   const STORAGE_POS_KEY = 'agy-max:memory-orb-pos-v1';
-  const POLL_VISIBLE_MS = 15000;
+  const POLL_DETAILS_MS = 15_000;
+  const POLL_INDICATOR_MS = 60_000;
   const DEFAULT_HEALTHY_CAP_MB = 5500;
 
   function toneInfo(snapshot, uiText) {
@@ -81,6 +82,8 @@
     let lastError = '';
     let popoverOpen = false;
     let pollTimer = null;
+    let pollInterval = 0;
+    let visiblePanels = 0;
     let toastTimer = null;
     let reconnectTimer = null;
 
@@ -132,6 +135,8 @@
     let dockLabelEl = null;
     let dockBadgeEl = null;
     const cleanups = [];
+    doc?.addEventListener?.('visibilitychange', ensurePolling);
+    cleanups.push(() => doc?.removeEventListener?.('visibilitychange', ensurePolling));
 
     function isActive() {
       const opts = env.options?.() || {};
@@ -148,14 +153,13 @@
       styleEl = doc.createElement('style');
       styleEl.dataset.agyMemoryGuardStyle = '';
       styleEl.textContent = `
-        @keyframes agy-mem-eco-breathe{0%,100%{opacity:.92}50%{opacity:.46}}
-        html[data-agy-memory-eco] [style*="-webkit-mask-position"],
-        html[data-agy-memory-eco] [class*="shimmer"],
-        html[data-agy-memory-eco] [data-testid*="shimmer"],
-        html[data-agy-memory-eco] [data-testid="worked-for-collapsible"] [class*="animate-"]{
-          animation:agy-mem-eco-breathe 2.2s ease-in-out infinite!important;
+        html[data-agy-memory-eco] [data-testid="conversation-view"] .animate-shimmer-text{color:var(--muted-foreground)}
+        html[data-agy-memory-eco] [data-testid="conversation-view"] .animate-shimmer-text :is(.shimmer-text-mask,.shimmer-text-content){
+          display:contents;
+          animation:none!important;
           -webkit-mask-image:none!important;
           mask-image:none!important;
+          will-change:auto;
         }
         @keyframes agy-mem-spin{to{transform:rotate(360deg)}}
         .agy-mem-orb-anchor{
@@ -309,7 +313,7 @@
     }
 
     function wakeWave(boostAmp = 2.6) {
-      if (!waveFrontEl || !waveBackEl) return;
+      if (orbRoot?.style.display !== 'block' || doc?.visibilityState === 'hidden' || !waveFrontEl || !waveBackEl) return;
       if (typeof win?.matchMedia === 'function' && win.matchMedia('(prefers-reduced-motion: reduce)').matches) {
         displayLevel = targetLevel;
         const tone = toneInfo(snapshot, uiText);
@@ -327,7 +331,7 @@
 
     function stepWave() {
       rafId = 0;
-      if (disposed || !waveFrontEl || !waveBackEl) return;
+      if (disposed || orbRoot?.style.display !== 'block' || doc?.visibilityState === 'hidden' || !waveFrontEl || !waveBackEl) return;
       const speed = boosting ? 0.34 : 0.085;
       wavePhase += speed;
       displayLevel += (targetLevel - displayLevel) * (boosting ? 0.14 : 0.1);
@@ -498,19 +502,19 @@
       const onContext = e => {
         e.preventDefault();
         popoverOpen = !popoverOpen;
-        syncDom();
+        sync();
       };
       const onDetailClick = e => {
         e.stopPropagation();
         popoverOpen = !popoverOpen;
-        syncDom();
+        sync();
       };
       const onDocDown = e => {
         if (!popoverOpen) return;
         const t = e.target;
         if (popoverEl?.contains?.(t) || orbRoot?.contains?.(t) || dockPillBtn?.contains?.(t)) return;
         popoverOpen = false;
-        syncDom();
+        sync();
       };
       const onResize = () => clampOrbPos(false);
 
@@ -559,7 +563,7 @@
         dockPillBtn.addEventListener?.('contextmenu', e => {
           e.preventDefault();
           popoverOpen = !popoverOpen;
-          syncDom();
+          sync();
         });
       }
       if (dockPillBtn.parentElement !== stripRight) {
@@ -581,7 +585,7 @@
       const tone = toneInfo(snap, uiText);
       const totalMb = Number(snap?.totalMb) || 0;
       const orphansCount = snap?.orphans?.length || 0;
-      const isTurnBusy = Boolean(env.isTurnRunning?.());
+      const isTurnBusy = env.isLanguageServerBusy?.() !== false;
       const popKey = [
         snap?.updatedAtMs || 0,
         totalMb,
@@ -683,7 +687,7 @@
       ecoRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-size:11.5px';
       const ecoTxt = doc.createElement('span');
       ecoTxt.style.color = 'var(--muted-foreground)';
-      ecoTxt.textContent = uiText('省电降帧（停用流光重绘）', 'Eco mode (pause shimmer)');
+      ecoTxt.textContent = uiText('省电样式（停用等待流光）', 'Eco mode (pause waiting shimmer)');
       const ecoChk = doc.createElement('input');
       ecoChk.type = 'checkbox';
       ecoChk.checked = Boolean(opts.memoryEcoCss);
@@ -696,9 +700,8 @@
       foot.appendChild(ecoRow);
 
       const lsMb = Number(snap?.lsMb) || 0;
-      const savableMb = Math.max(0, lsMb - 340);
       const cooldownMs = Number(snap?.lsCooldownRemainingMs) || 0;
-      const canRestart = Boolean(!restartingLs && !isTurnBusy && snap?.canRestartLs && savableMb >= 260);
+      const canRestart = Boolean(!restartingLs && !isTurnBusy && snap?.canRestartLs);
       const lsBtn = doc.createElement('button');
       lsBtn.type = 'button';
       lsBtn.dataset.testid = 'agy-memory-pop-restart-ls';
@@ -711,17 +714,17 @@
         lsLeft.textContent = uiText('正在平滑重连语言管家...', 'Reconnecting LS...');
         lsRight.textContent = uiText('请稍候', 'Wait');
       } else if (isTurnBusy) {
-        lsLeft.textContent = uiText('AI 回复中，已锁定防中断', 'Locked while AI runs');
+        lsLeft.textContent = uiText('等待所有会话与后台任务空闲', 'Waiting for all sessions and background tasks to be idle');
         lsRight.textContent = uiText('空闲可用', 'Idle only');
       } else if (cooldownMs > 0) {
         lsLeft.textContent = uiText('深度回血冷却保护中', 'Cooldown active');
         lsRight.textContent = `${Math.ceil(cooldownMs / 60000)}m`;
-      } else if (savableMb < 260) {
-        lsLeft.textContent = uiText('语言管家很清爽，无需重启', 'Language server healthy');
+      } else if (!snap?.canRestartLs) {
+        lsLeft.textContent = uiText('当前无需或无法重启语言管家', 'Language server restart unavailable');
         lsRight.textContent = formatMemShort(lsMb, 'gb');
       } else {
         lsLeft.textContent = uiText('深度回血：重启语言管家', 'Restart Language Server');
-        lsRight.textContent = uiText(`可省 ~${formatMemShort(savableMb, 'gb')}`, `Save ~${formatMemShort(savableMb, 'gb')}`);
+        lsRight.textContent = formatMemShort(lsMb, 'gb');
       }
       lsBtn.appendChild(lsLeft);
       lsBtn.appendChild(lsRight);
@@ -735,7 +738,7 @@
       openPanelBtn.textContent = uiText('打开「内存优化」完整面板', 'Open Memory Optimization Panel');
       openPanelBtn.addEventListener?.('click', () => {
         popoverOpen = false;
-        syncDom();
+        sync();
         env.openManagementTab?.('memory');
       });
       foot.appendChild(openPanelBtn);
@@ -750,6 +753,7 @@
       const opts = env.options?.() || {};
 
       if (active && opts.memoryEcoCss) {
+        ensureStyle();
         if (!doc.documentElement.hasAttribute?.('data-agy-memory-eco')) {
           doc.documentElement.setAttribute?.('data-agy-memory-eco', '');
         }
@@ -845,9 +849,13 @@
 
     async function refreshSnapshot(force = false) {
       if (!isActive()) return null;
-      if (loadingPromise && !force) return loadingPromise;
+      if (loadingPromise) return loadingPromise;
       const cid = env.currentId?.() || '';
-      const p = Promise.resolve(env.request?.('memory.snapshot', { conversationId: cid }, 8000))
+      const p = Promise.resolve(env.request?.('memory.snapshot', {
+        conversationId: cid,
+        details: visiblePanels > 0 || popoverOpen,
+        force
+      }, 8000))
         .then(res => {
           if (res?.ok && !disposed) {
             snapshot = res;
@@ -867,6 +875,21 @@
       return p;
     }
 
+    function boostSummary(result, text) {
+      const parts = [];
+      const delta = Number(result.sampledDeltaMb) || 0;
+      const orphans = Number(result.killedOrphansCount) || 0;
+      const wals = Number(result.checkpointedWalCount) || 0;
+      if (delta <= -1) parts.push(text(`采样占用下降 ${Math.abs(delta)} MiB`, `Sampled memory down ${Math.abs(delta)} MiB`));
+      if (delta >= 1) parts.push(text(`采样占用上升 ${delta} MiB`, `Sampled memory up ${delta} MiB`));
+      if (orphans) parts.push(text(`清理 ${orphans} 个残留进程`, `Reaped ${orphans} orphans`));
+      if (wals) parts.push(text(
+        `归并 ${wals} 个闲置日志，回收磁盘 ${result.reclaimedWalDiskMb} MiB`,
+        `Merged ${wals} idle WALs, recovered ${result.reclaimedWalDiskMb} MiB on disk`
+      ));
+      return parts.join(text('，', ', ')) || text('未发现可清理的残留进程或闲置日志', 'No reclaimable orphans or idle WALs found');
+    }
+
     async function triggerBoost() {
       if (boosting || !isActive()) return null;
       boosting = true;
@@ -883,34 +906,7 @@
         boosting = false;
         notifyChange();
 
-        if (res) {
-          const freed = Number(res.freedMb) || 0;
-          const orph = Number(res.killedOrphansCount) || 0;
-          const wals = Number(res.checkpointedWalCount) || 0;
-          if (freed >= 15 || orph > 0 || wals > 0) {
-            const parts = [];
-            if (freed > 0) parts.push(uiText(`已释放 ${freed} MB`, `Freed ${freed} MB`));
-            if (orph > 0) parts.push(uiText(`清理 ${orph} 个残留进程`, `${orph} orphans reaped`));
-            if (wals > 0) parts.push(uiText(`归并 ${wals} 个闲置日志`, `${wals} WALs merged`));
-            showToast(parts.join('，'), '#10b981');
-          } else if ((snapshot?.lsMb || 0) > 2000) {
-            showToast(
-              uiText(
-                `常规垃圾已清零；语言管家占 ${formatMemShort(snapshot.lsMb, 'gb')}，空闲可做深度回血`,
-                `Caches clean; Language Server uses ${formatMemShort(snapshot.lsMb, 'gb')}`
-              ),
-              '#f59e0b'
-            );
-          } else {
-            showToast(
-              uiText(
-                `当前很清爽 (${formatMemShort(snapshot?.totalMb || 0, 'gb')})，无需额外清理`,
-                `Already healthy (${formatMemShort(snapshot?.totalMb || 0, 'gb')})`
-              ),
-              '#10b981'
-            );
-          }
-        }
+        if (res) showToast(boostSummary(res, uiText), '#10b981');
         return res;
       } catch (err) {
         boosting = false;
@@ -923,26 +919,31 @@
 
     async function triggerRestartLs() {
       if (restartingLs || !isActive()) return null;
-      const busyNow = Boolean(env.isTurnRunning?.());
+      const busyNow = env.isLanguageServerBusy?.() !== false;
       restartingLs = true;
       lastError = '';
       notifyChange();
 
       try {
         const res = await env.request?.('memory.restartLs', { isBusy: busyNow }, 10000);
-        const beforeMb = Number(res?.beforeLsMb) || Number(snapshot?.lsMb) || 0;
-        showToast(uiText('正在平滑重启语言管家，几秒后自动恢复...', 'Restarting Language Server...'), '#10b981');
+        const previousPid = res?.lsPid;
+        showToast(uiText('正在确认语言管家重启…', 'Waiting for the language server to restart…'), '#10b981');
         clearTimeout(reconnectTimer);
-        reconnectTimer = setTimeout(async () => {
-          restartingLs = false;
+        const deadline = Date.now() + 15_000;
+        const checkReconnect = async () => {
           const fresh = await refreshSnapshot(true);
-          const afterMb = Number(fresh?.lsMb) || 0;
-          const saved = Math.max(0, Math.round(beforeMb - afterMb));
-          notifyChange();
-          if (saved > 50) {
-            showToast(uiText(`深度回血完成，语言管家已释放 ${saved} MB`, `Language Server restarted, saved ${saved} MB`), '#10b981');
+          if (disposed) return;
+          const reconnected = Boolean(fresh?.lsPid && fresh.lsPid !== previousPid);
+          if (!reconnected && Date.now() < deadline) {
+            reconnectTimer = setTimeout(checkReconnect, 2_000);
+            return;
           }
-        }, 3200);
+          restartingLs = false;
+          if (!reconnected) lastError = uiText('暂未检测到语言管家重新启动', 'Language server restart has not been detected');
+          notifyChange();
+          if (reconnected) showToast(uiText('已检测到新的语言管家进程', 'New language server process detected'), '#10b981');
+        };
+        reconnectTimer = setTimeout(checkReconnect, 2_000);
         return res;
       } catch (err) {
         restartingLs = false;
@@ -954,25 +955,26 @@
     }
 
     function ensurePolling() {
-      if (!isActive()) {
-        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-        return;
-      }
-      if (!snapshot && !loadingPromise) {
-        void refreshSnapshot();
-      }
-      if (!pollTimer && typeof setInterval === 'function') {
-        pollTimer = setInterval(() => {
-          if (disposed || !isActive()) return;
-          if (doc && doc.visibilityState === 'hidden') return;
-          void refreshSnapshot();
-        }, POLL_VISIBLE_MS);
-      }
+      const visible = isActive() && doc?.visibilityState !== 'hidden';
+      const details = visible && (visiblePanels > 0 || popoverOpen);
+      const indicator = visible && (orbRoot?.style.display === 'block'
+        || (dockPillBtn?.style.display === 'inline-flex' && dockPillBtn.isConnected !== false));
+      const interval = details ? POLL_DETAILS_MS : indicator ? POLL_INDICATOR_MS : 0;
+      if (interval === pollInterval) return;
+      if (pollTimer !== null) clearInterval(pollTimer);
+      pollTimer = null;
+      const refresh = interval && (!pollInterval || interval < pollInterval);
+      pollInterval = interval;
+      if (!interval) return;
+      if (refresh) void refreshSnapshot(true);
+      pollTimer = setInterval(() => {
+        if (doc?.visibilityState !== 'hidden') void refreshSnapshot();
+      }, interval);
     }
 
     function sync() {
-      ensurePolling();
       syncDom();
+      ensurePolling();
     }
 
     function renderSettingsRows(api) {
@@ -1032,8 +1034,8 @@
         }),
         toggle(
           'memoryEcoCss',
-          text('省电降帧样式（压制高耗能流光重绘）', 'Eco animation mode (suppress heavy shimmer)'),
-          text('将客户端流式等待期间高频触发主线程重排重绘的遮罩流光动画替换为轻量 GPU 呼吸动画，降低渲染进程 CPU 与风扇噪音。', 'Replace main-thread mask-position shimmer animations with lightweight GPU opacity breathing to lower renderer CPU usage.')
+          text('省电样式（停用对话等待流光）', 'Eco mode (pause conversation shimmer)'),
+          text('对话中的等待状态用静态文字显示。', 'Show the conversation waiting status as static text.')
         ),
         toggle(
           'memoryAutoCleanConsole',
@@ -1052,9 +1054,17 @@
     }
 
     function renderPanel(api) {
-      const { R, h, t, text, card, Uy, TP } = api;
+      const { R, h, t, text, card, Uy, TP, active = true } = api;
       if (R?.useEffect) {
-        R.useEffect(() => { void refreshSnapshot(); }, []);
+        R.useEffect(() => {
+          if (!active) return;
+          visiblePanels++;
+          ensurePolling();
+          return () => {
+            visiblePanels--;
+            ensurePolling();
+          };
+        }, [active]);
       }
       const options = env.options?.() || {};
       const snap = snapshot;
@@ -1065,11 +1075,9 @@
       const topProcs = snap?.topProcesses || [];
       const b = snap?.buckets || {};
       const wals = snap?.walSummary || {};
-      const isTurnBusy = Boolean(env.isTurnRunning?.());
-      const lsMb = Number(snap?.lsMb) || 0;
-      const savableLsMb = Math.max(0, lsMb - 340);
+      const isTurnBusy = env.isLanguageServerBusy?.() !== false;
       const cooldownMs = Number(snap?.lsCooldownRemainingMs) || 0;
-      const canRestartLs = Boolean(!restartingLs && !isTurnBusy && snap?.canRestartLs && savableLsMb >= 260);
+      const canRestartLs = Boolean(!restartingLs && !isTurnBusy && snap?.canRestartLs);
 
       const bigOrbSvg = h('div', {
         style: {
@@ -1179,12 +1187,7 @@
                     style: { fontSize: 12, color: 'var(--pt-success-text, #10b981)', fontWeight: 500 },
                     'data-testid': 'agy-memory-last-boost'
                   },
-                    lastBoostResult.freedMb > 0 || lastBoostResult.killedOrphansCount > 0 || lastBoostResult.checkpointedWalCount > 0
-                      ? text(
-                        `上次加速：释放 ${lastBoostResult.freedMb} MB，清理 ${lastBoostResult.killedOrphansCount} 个残留进程，归并 ${lastBoostResult.checkpointedWalCount} 个闲置日志`,
-                        `Last boost: freed ${lastBoostResult.freedMb} MB, reaped ${lastBoostResult.killedOrphansCount} orphans, merged ${lastBoostResult.checkpointedWalCount} WALs`
-                      )
-                      : text('上次检查：常规缓存与残留进程均已干净', 'Last check: caches and orphan list are already clean')))),
+                    boostSummary(lastBoostResult, text)))),
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
                 h(Uy, {
                   variant: 'primary',
@@ -1200,7 +1203,7 @@
                   type: 'button',
                   disabled: !canRestartLs,
                   title: isTurnBusy
-                    ? text('AI 正在回复中，等本轮结束后可安全重启语言管家', 'Locked while an AI turn is running')
+                    ? text('等待所有会话与后台任务空闲后再重启语言管家', 'All sessions and background tasks must be idle to restart')
                     : (cooldownMs > 0
                       ? text('冷却保护中，防止触发客户端连续重启熔断', 'Cooldown active to prevent max-restart lockouts')
                       : text('不关闭窗口，平滑重启体积膨胀的 language_server', 'Gracefully restart bloated language_server without closing windows')),
@@ -1209,10 +1212,10 @@
                 }, restartingLs
                   ? text('正在重连语言管家...', 'Reconnecting...')
                   : (isTurnBusy
-                    ? text('深度回血（AI 运行中已锁）', 'Deep Restart (Busy)')
+                    ? text('深度回血（等待全部空闲）', 'Deep Restart (Waiting for idle)')
                     : (cooldownMs > 0
                       ? text(`深度回血（冷却 ${Math.ceil(cooldownMs / 60000)}m）`, `Deep Restart (${Math.ceil(cooldownMs / 60000)}m)`)
-                      : text(savableLsMb >= 260 ? `深度回血（可省 ~${formatMemShort(savableLsMb, 'gb')}）` : '深度回血：重启语言管家', 'Restart Language Server')))))),
+                      : text('深度回血：重启语言管家', 'Restart Language Server')))))),
             lastError && h('div', { role: 'alert', className: 'text-error', style: { fontSize: 12 } }, lastError)),
           h(Uy, {
             variant: 'ghost',
@@ -1296,7 +1299,9 @@
       renderSettingsSection,
       dispose() {
         disposed = true;
-        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        if (pollTimer !== null) clearInterval(pollTimer);
+        pollTimer = null;
+        pollInterval = 0;
         clearTimeout(toastTimer);
         clearTimeout(reconnectTimer);
         if (rafId && typeof cancelAnimationFrame === 'function') {

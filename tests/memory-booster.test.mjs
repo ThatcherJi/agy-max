@@ -17,6 +17,7 @@ import {
   runSafeMemoryBoost,
   setLsCooldownFile
 } from '../lib/memory-booster.mjs';
+import { registerModule as registerMemoryGuard } from '../packages/memory-guard/service.mjs';
 import { pruneDatabaseCache, readDatabase } from '../lib/database.mjs';
 import { createSettingsStore, DEFAULT_SETTINGS } from '../lib/settings.mjs';
 import { createModuleRegistry } from '../packages/core/module-registry.mjs';
@@ -182,25 +183,30 @@ test('runSafeMemoryBoost reaps verified orphans, checkpoints only idle WALs, and
 
     assert.deepEqual(killed, [9090]);
     assert.equal(boost1.killedOrphansCount, 1);
-    assert.equal(boost1.freedMb, 112);
+    assert.equal(boost1.sampledDeltaMb, -112);
+    assert.equal(boost1.killedOrphansMb, 112);
     assert.equal(boost1.consoleClearedCount, 2);
     assert.equal(boost1.dbCachePrunedCount, 3);
     assert.equal(boost1.checkpointedWalCount, 1);
 
-    // Second click right away when already clean -> honestly reports 0 MB freed
+    // An unrelated RSS change must stay separate from cleanup counts.
+    let scans = 0;
     const boost2 = await runSafeMemoryBoost({
       appDir: dir,
       activeConversationId: 'active-conv',
       platform: 'darwin',
       selfPid: 101,
-      listProcesses,
+      listProcesses: async () => (await listProcesses()).map(proc => proc.pid === 100
+        ? { ...proc, rssMb: scans++ === 0 ? 440 : 240 }
+        : proc),
       terminateOrphan: async () => false,
-      onDiscardCaches: async () => ({ consoleCleared: 1, dbCachePruned: 0 }),
       checkpointWals: () => ({ checkpointedCount: 0, reclaimedDiskMb: 0 }),
       settleMs: 0
     });
-    assert.equal(boost2.freedMb, 0);
+    assert.equal(boost2.sampledDeltaMb, -200);
+    assert.equal('freedMb' in boost2, false);
     assert.equal(boost2.killedOrphansCount, 0);
+    assert.equal(boost2.reclaimedWalDiskMb, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -222,22 +228,38 @@ test('restartLanguageServerSafely enforces busy lock, SSH guard, and 10-minute c
     /SSH/
   );
 
-  const scheduled = [];
+  const signaled = [];
+  let scheduledRestart;
   const baseNow = 1_700_000_000_000;
+  const attempt = {
+    listProcesses, platform: 'darwin', selfPid: 299, now: baseNow,
+    signalProcess: pid => signaled.push(pid),
+    scheduleRestart: callback => { scheduledRestart = callback; }
+  };
+  await assert.rejects(() => restartLanguageServerSafely({ ...attempt, checkActivity: async () => true }), /后台任务正在运行/);
+  await assert.rejects(() => restartLanguageServerSafely({ ...attempt, checkActivity: async () => null }), /无法确认/);
+  await assert.rejects(() => restartLanguageServerSafely({
+    ...attempt,
+    listProcesses: async () => {
+      const procs = await listProcesses();
+      return [...procs, { ...procs[1], pid: 301 }];
+    }
+  }), /多个本地语言管家/);
+  assert.equal(scheduledRestart, undefined);
+  let busy = false;
+  await restartLanguageServerSafely({ ...attempt, checkActivity: async () => busy });
+  busy = true;
+  await scheduledRestart();
+  assert.deepEqual(signaled, [], 'a task starting before the signal cancels the restart');
+
   const ok = await restartLanguageServerSafely({
-    isBusy: false,
-    isRemoteSsh: false,
-    platform: 'darwin',
-    selfPid: 299,
-    listProcesses,
-    scheduleKill: (pid, delay) => scheduled.push({ pid, delay }),
-    now: baseNow
+    ...attempt, checkActivity: async () => false
   });
   assert.equal(ok.ok, true);
   assert.equal(ok.lsPid, 205);
   assert.equal(ok.beforeLsMb, 2800);
-  assert.equal(scheduled.length, 1);
-  assert.equal(scheduled[0].pid, 205);
+  await scheduledRestart();
+  assert.deepEqual(signaled, [205]);
 
   // Immediate retry within 10m cooldown is rejected
   await assert.rejects(
@@ -246,7 +268,7 @@ test('restartLanguageServerSafely enforces busy lock, SSH guard, and 10-minute c
       platform: 'darwin',
       selfPid: 299,
       listProcesses,
-      scheduleKill: () => {},
+      scheduleRestart: () => {},
       now: baseNow + 60_000
     }),
     /冷却|分钟后再试/
@@ -263,10 +285,10 @@ test('language_server restart cooldown survives a sidecar restart via the cooldo
       { pid: 205, ppid: 1, rssMb: 2800, etime: '02:00', cmd: '/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --subclient_type hub' }
     ];
     const baseNow = 1_700_000_000_000;
-    await restartLanguageServerSafely({ platform: 'darwin', selfPid: 299, listProcesses, scheduleKill: () => {}, now: baseNow });
+    await restartLanguageServerSafely({ platform: 'darwin', selfPid: 299, listProcesses, scheduleRestart: () => {}, now: baseNow });
     resetMemoryBoosterStateForTests(); // simulates the sidecar process restarting with the language_server
     await assert.rejects(
-      () => restartLanguageServerSafely({ platform: 'darwin', selfPid: 299, listProcesses, scheduleKill: () => {}, now: baseNow + 60_000 }),
+      () => restartLanguageServerSafely({ platform: 'darwin', selfPid: 299, listProcesses, scheduleRestart: () => {}, now: baseNow + 60_000 }),
       /分钟后再试/
     );
     const snap = await collectMemorySnapshot({ platform: 'darwin', selfPid: 299, listProcesses, now: baseNow + 60_000 });
@@ -276,6 +298,28 @@ test('language_server restart cooldown survives a sidecar restart via the cooldo
     setLsCooldownFile('');
     resetMemoryBoosterStateForTests();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('memory snapshot RPC coalesces concurrent windows and caches ordinary refreshes', async () => {
+  const routes = new Map();
+  let dispose;
+  await registerMemoryGuard({
+    registerRpc(_module, name, handler) { routes.set(name, handler); },
+    onUnload(_module, cleanup) { dispose = cleanup; }
+  }, { pluginRoot: REPO_ROOT });
+  try {
+    const read = routes.get('memory.snapshot');
+    const [local, remote] = await Promise.all([
+      read({ conversationId: 'first', force: true }, { sshKind: 'local' }),
+      read({ conversationId: 'second', force: true }, { sshKind: 'ssh' })
+    ]);
+    assert.equal(local.updatedAtMs, remote.updatedAtMs);
+    assert.equal(local.rawRssMb, remote.rawRssMb);
+    assert.equal(remote.canRestartLs, false);
+    assert.equal((await read({ details: true })).updatedAtMs, local.updatedAtMs);
+  } finally {
+    dispose();
   }
 });
 
@@ -375,7 +419,7 @@ test('memory-orb client module renders dedicated Memory panel and settings rows 
     options: () => ({ enabled: true, memoryOrb: true, memoryOrbMode: 'float', memoryOrbUnit: 'gb', memoryEcoCss: true, memoryAutoCleanConsole: true }),
     hasModule: id => id === 'memory-guard',
     currentId: () => 'conv-1',
-    isTurnRunning: () => false,
+    isLanguageServerBusy: () => false,
     uiText: zh => zh,
     trimClientCaches: () => { trimmed++; },
     request: async method => {
@@ -383,9 +427,10 @@ test('memory-orb client module renders dedicated Memory panel and settings rows 
       if (method === 'memory.boost') {
         return {
           ok: true,
-          freedMb: 80,
+          sampledDeltaMb: -80,
           killedOrphansCount: 1,
           checkpointedWalCount: 3,
+          reclaimedWalDiskMb: 12,
           snapshot: { ...sampleSnap, totalMb: 2760, orphans: [], buckets: { ...sampleSnap.buckets, orphansMb: 0 } }
         };
       }
@@ -397,7 +442,7 @@ test('memory-orb client module renders dedicated Memory panel and settings rows 
   assert.equal(guard.getSnapshot().totalMb, 2840);
   const boostRes = await guard.triggerBoost();
   assert.equal(trimmed, 1);
-  assert.equal(boostRes.freedMb, 80);
+  assert.equal(boostRes.sampledDeltaMb, -80);
   assert.equal(guard.getSnapshot().orphans.length, 0);
 
   const h = (type, props, ...children) => ({ type, props: props || {}, children: children.flat().filter(Boolean) });
@@ -415,6 +460,9 @@ test('memory-orb client module renders dedicated Memory panel and settings rows 
     toggle: (key, label) => h('div', { 'data-testid': `agy-setting-row-${key}` }, label)
   });
   const serialized = JSON.stringify(panelVdom);
+  assert.match(serialized, /采样占用下降 80 MiB/);
+  assert.match(serialized, /回收磁盘 12 MiB/);
+  assert.doesNotMatch(serialized, /已释放|释放 80/);
   assert.equal(serialized.includes('agy-memory-panel'), true);
   assert.equal(serialized.includes('agy-memory-panel-boost'), true);
   assert.equal(serialized.includes('agy-memory-top-table'), true);
@@ -493,7 +541,7 @@ test('native-panels Page mounts the dedicated 内存优化 tab when memory-guard
     options: () => ({ ...DEFAULT_SETTINGS, enabled: true }),
     hasModule: id => activeSet.has(id),
     currentId: () => '',
-    isTurnRunning: () => false,
+    isLanguageServerBusy: () => false,
     uiText: zh => zh,
     request: async () => ({ ok: true, totalMb: 1850, rawRssMb: 2200, tone: 'healthy', processCount: 18, buckets: {}, orphans: [], topProcesses: [], walSummary: {} })
   });
@@ -654,7 +702,7 @@ test('native-panels Page switches to and from 内存优化 without changing Page
     options: () => ({ ...DEFAULT_SETTINGS, enabled: true }),
     hasModule: id => activeSet.has(id),
     currentId: () => '',
-    isTurnRunning: () => false,
+    isLanguageServerBusy: () => false,
     uiText: zh => zh,
     request: async () => ({ ok: true, totalMb: 2100, rawRssMb: 2400, tone: 'healthy', processCount: 16, buckets: {}, orphans: [], topProcesses: [], walSummary: {} })
   });
@@ -726,6 +774,10 @@ test('memory-orb marks injected DOM roots and avoids redundant DOM mutations or 
   let attrWrites = 0;
   let rafCallbacks = [];
   let rafCalls = 0;
+  let sampleCount = 0;
+  const timers = new Map();
+  const docEvents = new Map();
+  const options = { ...DEFAULT_SETTINGS, enabled: true, memoryOrb: true, memoryOrbMode: 'float' };
 
   function makeEl(tag) {
     let _text = '';
@@ -774,8 +826,8 @@ test('memory-orb marks injected DOM roots and avoids redundant DOM mutations or 
     createElement: tag => makeEl(tag),
     createElementNS: (_ns, tag) => makeEl(tag),
     querySelector: () => null,
-    addEventListener() {},
-    removeEventListener() {}
+    addEventListener(event, handler) { docEvents.set(event, handler); },
+    removeEventListener(event) { docEvents.delete(event); }
   };
   const win = {
     innerWidth: 1280,
@@ -798,8 +850,8 @@ test('memory-orb marks injected DOM roots and avoids redundant DOM mutations or 
     cancelAnimationFrame: win.cancelAnimationFrame,
     setTimeout,
     clearTimeout,
-    setInterval,
-    clearInterval
+    setInterval(handler, delay) { timers.set(handler, delay); return handler; },
+    clearInterval(handler) { timers.delete(handler); }
   });
   ctx.globalThis = ctx;
   vm.runInContext(orbSrc, ctx);
@@ -807,12 +859,12 @@ test('memory-orb marks injected DOM roots and avoids redundant DOM mutations or 
   const guard = ctx.__agyCreateMemoryGuard({
     document: doc,
     window: win,
-    options: () => ({ ...DEFAULT_SETTINGS, enabled: true, memoryOrb: true, memoryOrbMode: 'float' }),
+    options: () => options,
     hasModule: () => true,
     currentId: () => 'conv-1',
-    isTurnRunning: () => false,
+    isLanguageServerBusy: () => false,
     uiText: zh => zh,
-    request: async () => ({
+    request: async () => (++sampleCount, {
       ok: true,
       updatedAtMs: 1000,
       totalMb: 3200,
@@ -826,7 +878,10 @@ test('memory-orb marks injected DOM roots and avoids redundant DOM mutations or 
     })
   });
 
+  guard.sync();
   await guard.refreshSnapshot(true);
+  assert.equal(sampleCount, 1, 'manual and scheduled refresh share the in-flight request');
+  assert.deepEqual([...timers.values()], [60_000]);
 
   // Let initial wave settle to 0% CPU
   let steps = 0;
@@ -854,5 +909,30 @@ test('memory-orb marks injected DOM roots and avoids redundant DOM mutations or 
   assert.equal(attrWrites, 0);
   assert.equal(rafCalls, 0);
 
+  options.memoryOrb = false;
+  guard.sync();
+  assert.equal(timers.size, 0);
+  assert.equal(sampleCount, 1);
+  let closePanel;
+  guard.renderPanel({
+    active: true,
+    R: { useEffect(effect) { closePanel = effect(); } },
+    h: () => null, t: s => s, text: zh => zh, card: () => null
+  });
+  await guard.refreshSnapshot();
+  assert.deepEqual([...timers.values()], [15_000]);
+  assert.equal(sampleCount, 2, 'opening the panel refreshes immediately with the indicator hidden');
+  doc.visibilityState = 'hidden';
+  docEvents.get('visibilitychange')();
+  assert.equal(timers.size, 0);
+  doc.visibilityState = 'visible';
+  docEvents.get('visibilitychange')();
+  await guard.refreshSnapshot();
+  assert.deepEqual([...timers.values()], [15_000]);
+  assert.equal(sampleCount, 3);
+  closePanel();
+  assert.equal(timers.size, 0);
+
   guard.dispose();
+  assert.equal(docEvents.has('visibilitychange'), false);
 });
