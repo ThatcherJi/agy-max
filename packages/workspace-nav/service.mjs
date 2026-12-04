@@ -92,6 +92,13 @@ export async function registerModule(bus, ctx) {
     return { ok: true, path: sshHost ? resolveRemotePosixPath(request.uri) : await resolveVerifiedLocalFilePath(request.uri) };
   });
 
+  bus.registerRpc('workspace-nav', 'file.download', async (request, rpcCtx) => {
+    if (!ctx.settings.get().fileContextMenu && request.source !== 'file-tree') throw new Error('文件右键菜单已关闭');
+    const sshHost = await rpcCtx.resolveHost();
+    if (!sshHost) throw new Error('只有 SSH 窗口里的服务器文件需要下载');
+    return ctx.remote.download(sshHost, resolveRemotePosixPath(request.uri), { isDirectory: Boolean(request.isDirectory) });
+  });
+
   bus.registerRpc('workspace-nav', 'file.attach', async (request, rpcCtx) => {
     if (!ctx.settings.get().fileContextMenu && request.source !== 'git' && request.source !== 'file-tree') throw new Error('文件右键菜单已关闭');
     const sshHost = await rpcCtx.resolveHost();

@@ -1512,6 +1512,28 @@ test('bare Windows paths open at the requested line and column and report clipbo
   }
 });
 
+test('in SSH windows a right-clicked path offers no local viewer or editor', async () => {
+  for (const ssh of [false, true]) {
+    const dom = createMockDom();
+    const { document, context } = dom;
+    if (ssh) context.sshRemote = { kind: 'ssh' };
+    const response = document.createElement('p');
+    response.setAttribute('data-testid', 'agent-response');
+    response.appendChild(document.createTextNode('See /root/proj/train.py:12 here.'));
+    document.body.appendChild(response);
+    const wb = dom.createWorkbench({ options: () => ({ enabled: true, quickContextMenu: true, omniViewer: true }), request: async () => ({}) });
+    try {
+      response.dispatchEvent({ type: 'contextmenu', bubbles: true, clientX: 50, clientY: 20 });
+      assert.equal(Boolean(document.querySelector('[data-testid="agy-qmenu-open-builtin"]')), !ssh);
+      assert.equal(Boolean(document.querySelector('[data-testid="agy-qmenu-open-external"]')), !ssh);
+      assert.ok(document.querySelector('[data-testid="agy-qmenu-copy-link"]'));
+      assert.ok(document.querySelector('[data-testid="agy-qmenu-attach"]'));
+    } finally {
+      wb.dispose();
+    }
+  }
+});
+
 test('picked media opens without an RPC call and revokes its URL on close', async () => {
   const { File } = await import('node:buffer');
   const { context, document, createWorkbench } = createMockDom();

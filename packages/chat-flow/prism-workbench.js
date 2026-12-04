@@ -3733,8 +3733,10 @@
         event.preventDefault?.();
         const isPath = bareHit.kind === 'path';
         const target = isPath ? parseFileRef(bareHit.text).path : bareHit.text;
+        // In an SSH window a path names a server file: the viewer and editor would read this computer's disk.
+        const serverPath = isPath && (globalThis.sshRemote?.kind === 'ssh' || /\(SSH:\s*[^)]+\)/i.test(document.title || ''));
         showQuickMenu(event.clientX, event.clientY, [
-          {
+          ...(serverPath ? [] : [{
             testId: 'agy-qmenu-open-builtin',
             label: tr('内置面板打开', 'Open in built-in viewer'),
             onClick: () => { void openOmniViewer(target); }
@@ -3744,7 +3746,7 @@
             label: isPath ? tr('在编辑器中打开', 'Open in editor') : tr('系统浏览器打开', 'Open externally'),
             onClick: () => openExternalTarget(bareHit.text, bareHit.kind)
           },
-          { sep: true },
+          { sep: true }]),
           {
             testId: 'agy-qmenu-copy-link',
             label: tr('复制链接 / 路径', 'Copy link / path'),

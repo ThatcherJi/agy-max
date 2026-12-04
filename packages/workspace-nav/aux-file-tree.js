@@ -488,6 +488,7 @@
                 h('div', { className: 'truncate font-medium text-xs' }, item.name),
                 item.path ? h('div', { className: 'truncate text-xs text-muted-foreground opacity-80' }, shortPath(item.path)) : null))))));
 
+      const ssh = Boolean(env.isSsh?.());
       const renderPreviewPane = () => h('div', { className: 'flex-1 min-h-0 flex flex-col', 'data-testid': 'agy-ftree-preview' },
         h('div', { className: 'px-2.5 py-1.5 border-b border-border flex items-center justify-between gap-1.5 shrink-0' },
           h('button', {
@@ -526,14 +527,22 @@
               'data-testid': 'agy-ftree-preview-attach',
               onClick: e => { void attachUriToChat(preview.uri, false, e.currentTarget); }
             }, icon('attach_file', 14)),
-            h('button', {
+            // The server's file can't open in a local app; it can come down instead.
+            ssh && h('button', {
+              type: 'button',
+              className: 'agy-ftree-iconbtn',
+              title: uiText('下载', 'Download'),
+              'data-testid': 'agy-ftree-preview-download',
+              onClick: () => { void env.downloadFile?.(preview.uri, false); }
+            }, icon('download', 14)),
+            !ssh && h('button', {
               type: 'button',
               className: 'agy-ftree-iconbtn',
               title: uiText('在编辑器中打开', 'Open in editor'),
               'data-testid': 'agy-ftree-preview-editor',
               onClick: () => { void env.request('file.openEditor', { uri: preview.uri, source: 'file-tree' }).catch(err => env.notify?.({ title: uiText('打开失败', 'Open failed'), message: err?.message || '' })); }
             }, icon('code', 14)),
-            h('button', {
+            !ssh && h('button', {
               type: 'button',
               className: 'agy-ftree-iconbtn',
               title: uiText('用默认应用打开', 'Open with default app'),
@@ -574,11 +583,16 @@
               cell.output ? h('pre', { className: 'agy-ftree-code border-t border-border bg-secondary/40 !whitespace-pre-wrap break-words text-muted-foreground' }, cell.output) : null))),
           preview.kind === 'text' && h('div', { className: 'rounded-lg border border-border bg-card/30 overflow-hidden' },
             h('pre', { className: 'agy-ftree-code' }, preview.content || ''),
-            preview.truncated ? h('div', { className: 'px-2.5 py-1.5 border-t border-border text-xs text-muted-foreground' }, uiText('文件较大，仅展示前 192 KB，可点右上角在编辑器打开完整文件。', 'Large file truncated at 192 KB. Open in editor to view all.')) : null),
+            preview.truncated ? h('div', { className: 'px-2.5 py-1.5 border-t border-border text-xs text-muted-foreground' }, ssh ? uiText('文件较大，仅展示前 192 KB，可点右上角下载完整文件。', 'Large file truncated at 192 KB. Download to get all of it.') : uiText('文件较大，仅展示前 192 KB，可点右上角在编辑器打开完整文件。', 'Large file truncated at 192 KB. Open in editor to view all.')) : null),
           preview.kind === 'binary' && h('div', { className: 'p-4 rounded-xl border border-border bg-card/30 text-center space-y-2.5' },
             h('div', { className: 'text-xs font-medium' }, preview.name),
             h('div', { className: 'text-xs text-muted-foreground' }, formatBytes(preview.size)),
-            h('button', {
+            ssh ? h('button', {
+              type: 'button',
+              className: 'agy-ftree-primary-btn w-full',
+              'data-testid': 'agy-ftree-binary-download',
+              onClick: () => { void env.downloadFile?.(preview.uri, false); }
+            }, icon('download', 14), h('span', null, uiText('下载到本机', 'Download'))) : h('button', {
               type: 'button',
               className: 'agy-ftree-primary-btn w-full',
               onClick: () => { void env.request('file.open', { uri: preview.uri, source: 'file-tree' }).catch(err => env.notify?.({ title: uiText('打开失败', 'Open failed'), message: err?.message || '' })); }
