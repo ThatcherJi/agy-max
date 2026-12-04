@@ -37,6 +37,7 @@ export const CHAT_FLOW_DEFAULTS = Object.freeze({
   docCompact: true,
   docCompactInlineChars: 16000,
   hdImagePaste: false,
+  queueReorder: true,
   chatModeBeta: false,
   homeStudio: false
 });

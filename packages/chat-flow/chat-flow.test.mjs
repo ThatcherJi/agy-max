@@ -38,7 +38,7 @@ test('chat-flow package owns inline-images, workbench, chat-tree, and beta-ai sc
   const manifest = JSON.parse(readFileSync(join(import.meta.dirname, 'module.json'), 'utf8'));
   assert.equal(manifest.id, 'chat-flow');
   assert.equal(manifest.defaultInstalled, true);
-  assert.deepEqual(manifest.clientScripts, ['native-inline-images.js', 'prism-workbench.js', 'native-chat-tree.js', 'native-beta-ai.js', 'native-long-paste.js', 'native-hd-image-paste.js']);
+  assert.deepEqual(manifest.clientScripts, ['native-inline-images.js', 'prism-workbench.js', 'native-chat-tree.js', 'native-beta-ai.js', 'native-long-paste.js', 'native-hd-image-paste.js', 'native-queue-reorder.js']);
   assert.equal(existsSync(join(import.meta.dirname, 'native-inline-images.js')), true);
   assert.equal(existsSync(join(import.meta.dirname, 'prism-workbench.js')), true);
   assert.equal(existsSync(join(import.meta.dirname, 'native-chat-tree.js')), true);
@@ -48,6 +48,8 @@ test('chat-flow package owns inline-images, workbench, chat-tree, and beta-ai sc
   assert.equal(CHAT_FLOW_DEFAULTS.longPasteThreshold, 1000);
   assert.equal(existsSync(join(import.meta.dirname, 'native-hd-image-paste.js')), true);
   assert.equal(CHAT_FLOW_DEFAULTS.hdImagePaste, false);
+  assert.equal(existsSync(join(import.meta.dirname, 'native-queue-reorder.js')), true);
+  assert.equal(CHAT_FLOW_DEFAULTS.queueReorder, true);
   assert.equal(CHAT_FLOW_DEFAULTS.inlineImages, true);
   assert.equal(CHAT_FLOW_DEFAULTS.conversationMove, true);
   assert.equal(CHAT_FLOW_DEFAULTS.btwSubtree, true);
