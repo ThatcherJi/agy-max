@@ -41,7 +41,8 @@ function collectText(node) {
   return '';
 }
 
-function createAuxTreeHarness({ conversationId = 'conv-1', workspaceUri = '', recentWorkspaces = [], requestHandler = async () => ({}), confirm } = {}) {
+function createAuxTreeHarness({ conversationId = 'conv-1', workspaceUri = '', recentWorkspaces = [], requestHandler = async () => ({}), confirm, ssh = false } = {}) {
+  const downloads = [];
   let stateSlots = [];
   let hookIdx = 0;
   let effects = [];
@@ -113,6 +114,8 @@ function createAuxTreeHarness({ conversationId = 'conv-1', workspaceUri = '', re
     },
     request: (method, payload) => requestHandler(method, payload),
     showFileContextMenu: info => contextMenus.push(info),
+    isSsh: () => ssh,
+    downloadFile: (uri, isDirectory) => { downloads.push({ uri, isDirectory }); },
     notify() {}
   };
 
@@ -149,6 +152,7 @@ function createAuxTreeHarness({ conversationId = 'conv-1', workspaceUri = '', re
     customSidePanels,
     contextMenus,
     attachedFiles,
+    downloads,
     setConversation(nextId, nextWsUri = '') {
       conversationId = nextId;
       workspaceUri = nextWsUri;
@@ -463,6 +467,35 @@ test('aux-file-tree edits text files inline, keeps CRLF, and asks before overwri
   tree = await h.render();
   assert.ok(findByTestId(tree, 'agy-ftree-editor'));
   assert.equal(findByTestId(tree, 'agy-ftree-preview-save').props.disabled, true);
+});
+
+test('aux-file-tree swaps local-app buttons for download in SSH windows', async () => {
+  const rootUri = 'file:///root/proj';
+  const preview = async ssh => {
+    const h = createAuxTreeHarness({
+      workspaceUri: rootUri,
+      ssh,
+      requestHandler: async (method, payload) => {
+        if (method === 'workspace.listDir') return { ok: true, rootUri, rootName: 'proj', entries: [{ name: 'w.ckpt', relPath: 'w.ckpt', uri: `${rootUri}/w.ckpt`, isDirectory: false }] };
+        if (method === 'workspace.readFile') return { ok: true, kind: 'binary', name: 'w.ckpt', uri: payload.fileUri, size: 9 };
+        return { ok: true };
+      }
+    });
+    h.auxTree.sync({ enabled: true });
+    await findAllByTestId(await h.render(), 'agy-ftree-file-row')[0].props.onClick();
+    return { h, tree: await h.render() };
+  };
+
+  const local = await preview(false);
+  assert.ok(findByTestId(local.tree, 'agy-ftree-preview-editor'));
+  assert.equal(findByTestId(local.tree, 'agy-ftree-preview-download'), null);
+
+  const remote = await preview(true);
+  assert.equal(findByTestId(remote.tree, 'agy-ftree-preview-editor'), null);
+  assert.equal(findByTestId(remote.tree, 'agy-ftree-preview-open'), null);
+  findByTestId(remote.tree, 'agy-ftree-preview-download').props.onClick();
+  findByTestId(remote.tree, 'agy-ftree-binary-download').props.onClick();
+  assert.deepEqual(remote.h.downloads, [{ uri: `${rootUri}/w.ckpt`, isDirectory: false }, { uri: `${rootUri}/w.ckpt`, isDirectory: false }]);
 });
 
 test('aux-file-tree reuses Windows drive cache keys, renders malformed escapes, and searches Windows paths', async () => {

@@ -2,8 +2,8 @@ import { parseOpenSshCommand } from '../lib/ssh-config.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -291,6 +291,41 @@ test('createRemoteTelemetryBridge runs in-memory worker over child stdio, tolera
     await assert.rejects(() => changedKeyBridge.state('homelab', { conversationId: 'conv-main' }), /远端主机指纹已变化/);
   } finally {
     await changedKeyBridge.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bridge.download streams a server file, zips a folder, and keeps names inside Downloads', { skip: process.platform === 'win32' && 'needs a POSIX sh to stand in for ssh' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-ssh-download-'));
+  const server = join(dir, 'server');
+  const downloads = join(dir, 'Downloads');
+  mkdirSync(join(server, 'proj', 'sub'), { recursive: true });
+  writeFileSync(join(server, "it's.txt"), 'hello');
+  writeFileSync(join(server, 'proj', 'sub', 'b.py'), 'print(1)\n');
+  const zipTool = process.platform === 'linux' ? 'bsdtar' : 'tar';
+  const bridge = createRemoteTelemetryBridge({
+    userDataDir: dir,
+    execFileProcess: (command, args, opts, callback) => callback(null, ''),
+    // The "server" is this machine: ssh's remote `sh -s` runs here and reads the same script from stdin.
+    spawnProcess: (command, args, opts) => (command === zipTool ? spawn(command, args, opts) : spawn('sh', ['-s'], opts))
+  });
+  try {
+    const first = await bridge.download('homelab', join(server, "it's.txt"), { destDir: downloads });
+    assert.equal(readFileSync(first.path, 'utf8'), 'hello');
+    const second = await bridge.download('homelab', join(server, "it's.txt"), { destDir: downloads });
+    assert.equal(second.path, join(downloads, "it's (1).txt"), 'an existing download is never overwritten');
+    await assert.rejects(() => bridge.download('homelab', join(server, 'missing.txt'), { destDir: downloads }), /No such file/);
+    assert.deepEqual(readdirSync(downloads).sort(), ["it's (1).txt", "it's.txt"], 'a failed download leaves no partial file');
+    await assert.rejects(() => bridge.download('homelab', '/root/../etc', { destDir: downloads }), /远端文件路径无效/);
+
+    if (!/bsdtar/.test(spawnSync(zipTool, ['--version'], { encoding: 'utf8' }).stdout || '')) return;
+    const zip = await bridge.download('homelab', join(server, 'proj'), { isDirectory: true, destDir: downloads });
+    assert.equal(zip.path, join(downloads, 'proj.zip'));
+    const bytes = readFileSync(zip.path);
+    assert.equal(bytes.subarray(0, 4).toString('latin1'), 'PK\x03\x04');
+    assert.ok(bytes.includes('proj/sub/b.py'), 'the zip keeps the folder name and its tree');
+  } finally {
+    await bridge.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
